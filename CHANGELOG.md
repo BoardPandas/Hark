@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.6] - 2026-12-03
+
+### Changed
+- Updated Rust dependencies to their latest compatible releases, including `rustls` 0.23.48, `hyper` 1.13, `http` 1.6 and `zip` 9.9. This also replaces two yanked crate releases (`sha2` 0.11.2 and `pin-project-lite` 0.2.18) that `cargo audit` had been warning about.
+- CI and release workflows now use `actions/setup-node` v7.2.0 and `softprops/action-gh-release` v3.0.5, still pinned by commit SHA.
+
 ## [0.70.5] - 2026-11-25
 
 ### Changed
