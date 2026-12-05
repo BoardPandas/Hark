@@ -15,7 +15,7 @@ thiserror = "2"
 # - Win32_UI_Input_KeyboardAndMouse: VIRTUAL_KEY codes for the chord members
 # - Win32_System_Threading: GetCurrentThreadId (to PostThreadMessageW WM_QUIT for shutdown)
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
