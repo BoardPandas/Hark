@@ -66,7 +66,7 @@ tray-icon = "0.26.0"
 # - Win32_Graphics_Dwm: DwmSetWindowAttribute, the meeting prompt's Windows 11
 #   rounded corners and accent border
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
