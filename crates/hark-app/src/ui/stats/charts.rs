@@ -292,7 +292,10 @@ mod tests {
             );
             output.textures_delta.clear();
             for shape in output.shapes {
-                assert!(shape.shape.visual_bounding_rect().is_finite());
+                // egui 0.38's CollapsingHeader paints a `Frame::NONE` rect, and an
+                // invisible rect reports `Rect::NOTHING` (±inf) as its bounds by design.
+                let bounds = shape.shape.visual_bounding_rect();
+                assert!(bounds == Rect::NOTHING || bounds.is_finite());
             }
         }
     }

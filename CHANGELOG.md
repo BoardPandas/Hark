@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.70.7] - 2026-12-05
+
+### Changed
+- Updated the window toolkit to egui/eframe 0.38. egui 0.38 restyles some widgets, including collapsible sections, so parts of the window may look slightly different.
+- Updated the Windows API bindings to windows-rs 0.101 (`windows` and `windows-core` together). This affects the Windows build only.
+- Dependabot now proposes `windows` with `windows-core`, and `egui` with `eframe`, as one pull request each. Bumping either crate of a pair alone breaks the build, which is why Hark#4, #5 and #6 failed. The windows-core 0.100 ignore from 0.70.4 is gone, because a `windows` release on the new line now exists.
+
+### Fixed
+- The documentation drift check passes again. 0.70.6 changed the action pins without updating the Release and Packaging page.
+
 ## [0.70.6] - 2026-12-03
 
 ### Changed

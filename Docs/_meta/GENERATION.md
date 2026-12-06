@@ -1,5 +1,11 @@
 # Generation Metadata
 
+## egui/eframe 0.38, windows-rs 0.101 and the action-pin catch-up — 2026-12-05 (0.70.7)
+
+- **Source reviewed:** the working tree over `9ca8b47` (0.70.6): eframe and egui 0.37.0 → 0.38.0 in `crates/hark-app/Cargo.toml` (no API changes needed; the Insights chart test now accepts egui's `Rect::NOTHING` for the invisible rect a 0.38 `CollapsingHeader` paints, `charts.rs:271-301`), `windows` 0.62.2 → 0.101.0 in seven crates with `windows-core` 0.62 → 0.101 in `hark-audio` and an `unsafe impl Send/Sync for Event` in `loopback/win.rs:127-133` (windows-rs 0.101 requires `#[implement]` types to be `Send + Sync`), the `windows-rs` and `egui` Dependabot groups replacing the windows-core ignore, and the `setup-node` v7.2.0 / `action-gh-release` v3.0.5 pins from 0.70.6, which had left Release and Packaging stale on main. Global baseline `784272c` is unchanged.
+- **Scope:** Audio Capture (two `loopback/win.rs` citations shifted by eight lines, the `PROPVARIANT` note re-checked against windows 0.101.0, a new bullet on the windows/windows-core pair and `Send + Sync`), Meetings (re-run `loopback_smoke` after a windows-rs bump), Desktop UI (the Insights read-as-text headers and the chart test), Architecture (the Windows foreground probe's Win32 calls), Release and Packaging (the 0.70.6 pins, Dependabot groups, two `windows` lines in a Windows build). AUTOGEN markers are preserved.
+- **Validation:** `npm run check:docs` and `npm run check:claude` pass. The shifted `win.rs` ranges were compared line by line with the old ranges at `9ca8b47`. `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass on Linux, and `cargo clippy --workspace --all-targets -- -D warnings` on `x86_64-pc-windows-gnu`. macOS was not built here, and nothing ran on real Windows.
+
 ## Coverage cache reset and version realignment — 2026-11-21 (0.70.4)
 
 - **Source reviewed:** the coverage job's "Reset sherpa-onnx native cache" step in `.github/workflows/ci.yml` over `51b5a4d`, and `target_dir_from_out_dir` in sherpa-onnx-sys 2.0.2's `build.rs`, which puts the download cache under the first ancestor of `OUT_DIR` named `target`. Global baseline `784272c` is unchanged.
