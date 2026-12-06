@@ -124,6 +124,14 @@ impl Event {
     }
 }
 
+// SAFETY: an event HANDLE names a kernel object that is valid on every
+// thread of the process, and SetEvent/WaitForSingleObject are thread-safe.
+// The handle is closed only by Drop, which has exclusive access. windows-rs
+// 0.101 requires `#[implement]` types to be Send + Sync (the activation
+// callback runs on an MTA worker thread), and `Activated` holds an Event.
+unsafe impl Send for Event {}
+unsafe impl Sync for Event {}
+
 impl Drop for Event {
     fn drop(&mut self) {
         // SAFETY: we own the handle and nothing uses it after this. A

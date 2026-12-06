@@ -55,7 +55,7 @@ symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 # - Win32_System_Performance: QueryPerformanceCounter, the clock its packet
 #   timestamps are on, for placing silence while no packets arrive
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = [
+windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Media_Audio",
     "Win32_Security",
@@ -68,11 +68,11 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell_PropertiesSystem",
 ] }
 # `#[implement]` (the activation completion handler) expands to paths in
-# windows-core, so it must be a direct dependency. Same version the windows
-# crate already pulls in. Do not follow crates.io to windows-core 0.100: that
-# is a new windows-rs line the windows crate (0.62.2) does not use, and a
-# second windows-core makes #[implement] target the wrong traits.
-windows-core = "0.62"
+# windows-core, so it must be a direct dependency. Keep it on exactly the line
+# the `windows` dependency above uses (windows 0.101 -> windows-core 0.101),
+# and bump the two together: a second windows-core makes #[implement] target
+# the wrong traits, and it breaks only the Windows build (Hark#2, Hark#5).
+windows-core = "0.101"
 
 # Meeting-mode system-audio loopback (loopback/linux.rs): the official Rust
 # bindings, linking libpipewire-0.3 through pkg-config. v0_3_44 is the

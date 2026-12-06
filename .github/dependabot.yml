@@ -4,16 +4,22 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    ignore:
-      # windows-core 0.100 starts a new windows-rs line that ships no `windows`
-      # crate. hark-audio's `#[implement]` needs the windows-core that its
-      # `windows` dependency (0.62.2, the newest) uses, which is 0.62; a lone
-      # 0.100 bump breaks the Windows build (Hark#2). Drop this entry when
-      # hark-audio moves off the `windows` crate or a `windows` release that
-      # uses windows-core 0.100 appears.
-      - dependency-name: "windows-core"
-        versions: [">=0.100"]
+    # Coupled crates get their own groups, with no update-types limit, so a
+    # 0.x minor (which Dependabot leaves out of the minor/patch group) still
+    # arrives as one PR. A dependency joins the first group it matches, so
+    # these stay above cargo-minor-and-patch. Bumped alone, each pair breaks
+    # the build: hark-audio's `#[implement]` needs the windows-core its
+    # `windows` uses (Hark#2, Hark#5), and eframe re-exports its own egui, so
+    # a lone bump puts two egui versions in hark-app (Hark#4, Hark#6).
     groups:
+      windows-rs:
+        patterns:
+          - "windows"
+          - "windows-core"
+      egui:
+        patterns:
+          - "egui"
+          - "eframe"
       cargo-minor-and-patch:
         update-types:
           - "minor"
