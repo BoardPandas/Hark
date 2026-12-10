@@ -11,7 +11,7 @@
 //! plaintext residue remains in freelist pages or the WAL.
 
 use crate::StoreError;
-use hark_crypto::aead::KeyRing;
+use hark_crypto::aead::{KeyRing, ENVELOPE_PREFIX};
 use rusqlite::{params, Connection, OptionalExtension};
 
 pub(crate) const AAD_META_VERIFY: &[u8] = b"hark-store:v1:meta.key_verify";
@@ -151,11 +151,12 @@ pub(crate) fn ensure_encrypted(
             if plain != KEY_CHECK_SENTINEL {
                 return Err(StoreError::Crypto(hark_crypto::CryptoError::Decrypt));
             }
+            let healed = encrypt_unencrypted_rows(conn, ring)?;
             if used_legacy {
                 rotate_all_rows(conn, ring)?;
-                if file_backed {
-                    purge_freelist(conn)?;
-                }
+            }
+            if (healed || used_legacy) && file_backed {
+                purge_freelist(conn)?;
             }
             Ok(())
         }
@@ -265,6 +266,176 @@ fn migrate_plaintext_to_encrypted(conn: &mut Connection, ring: &KeyRing) -> Resu
     write_meta(&tx, ring)?;
     tx.commit()?;
     Ok(())
+}
+
+/// Fast read-only check for any plaintext cells (missing the `hark:enc:v1:`
+/// envelope prefix) or legacy plaintext shadow tables left behind when a
+/// pre-encryption build (`<= 0.72`) opened an already-migrated database.
+fn has_unencrypted_rows(conn: &Connection) -> Result<bool, StoreError> {
+    let prefix = ENVELOPE_PREFIX;
+    let prefix_len = prefix.chars().count() as i64;
+    let prefixed_checks = [
+        "SELECT EXISTS(SELECT 1 FROM entries \
+         WHERE substr(raw_text, 1, ?1) != ?2 \
+            OR substr(final_text, 1, ?1) != ?2 \
+            OR (invocation IS NOT NULL AND substr(invocation, 1, ?1) != ?2))",
+        "SELECT EXISTS(SELECT 1 FROM meetings \
+         WHERE (title IS NOT NULL AND substr(title, 1, ?1) != ?2) \
+            OR (notes_json IS NOT NULL AND substr(notes_json, 1, ?1) != ?2))",
+        "SELECT EXISTS(SELECT 1 FROM meeting_segments \
+         WHERE substr(text, 1, ?1) != ?2)",
+        "SELECT EXISTS(SELECT 1 FROM meeting_speaker_names \
+         WHERE substr(display_name, 1, ?1) != ?2)",
+    ];
+    for sql in prefixed_checks {
+        let found: i64 = conn.query_row(sql, params![prefix_len, prefix], |r| r.get(0))?;
+        if found != 0 {
+            return Ok(true);
+        }
+    }
+    let legacy_checks = [
+        "SELECT EXISTS(SELECT 1 FROM meeting_speakers)",
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'meeting_segments_fts')",
+    ];
+    for sql in legacy_checks {
+        let found: i64 = conn.query_row(sql, [], |r| r.get(0))?;
+        if found != 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Encrypt any stray unprefixed plaintext cells in an already-encrypted
+/// database (for example, rows written by a pre-0.73 Hark build that opened a
+/// `user_version = 9` database before upgrading). Already-prefixed envelopes are
+/// never touched, so tampered or swapped ciphertexts still fail closed.
+///
+/// Returns `Ok(true)` if any rows or legacy tables were cleaned up.
+fn encrypt_unencrypted_rows(conn: &mut Connection, ring: &KeyRing) -> Result<bool, StoreError> {
+    if !has_unencrypted_rows(conn)? {
+        return Ok(false);
+    }
+
+    let prefix = ENVELOPE_PREFIX;
+    let prefix_len = prefix.chars().count() as i64;
+    let tx = conn.transaction()?;
+
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS meeting_segments_ai;
+         DROP TRIGGER IF EXISTS meeting_segments_ad;
+         DROP TRIGGER IF EXISTS meeting_segments_au;
+         DROP TABLE IF EXISTS meeting_segments_fts;
+         DELETE FROM meeting_speakers;",
+    )?;
+
+    {
+        let mut stmt = tx.prepare(
+            "SELECT id, raw_text, final_text, invocation FROM entries \
+             WHERE substr(raw_text, 1, ?1) != ?2 \
+                OR substr(final_text, 1, ?1) != ?2 \
+                OR (invocation IS NOT NULL AND substr(invocation, 1, ?1) != ?2)",
+        )?;
+        let rows: Vec<(i64, String, String, Option<String>)> = stmt
+            .query_map(params![prefix_len, prefix], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut upd = tx.prepare(
+            "UPDATE entries SET raw_text = ?2, final_text = ?3, invocation = ?4 WHERE id = ?1",
+        )?;
+        for (id, raw, fin, inv) in rows {
+            let enc_raw = if KeyRing::is_encrypted(&raw) {
+                raw
+            } else {
+                ring.encrypt_str(&raw, AAD_ENTRIES_RAW)?
+            };
+            let enc_fin = if KeyRing::is_encrypted(&fin) {
+                fin
+            } else {
+                ring.encrypt_str(&fin, AAD_ENTRIES_FINAL)?
+            };
+            let enc_inv = match inv {
+                Some(s) if KeyRing::is_encrypted(&s) => Some(s),
+                Some(s) => Some(ring.encrypt_str(&s, AAD_ENTRIES_INVOCATION)?),
+                None => None,
+            };
+            upd.execute(params![id, enc_raw, enc_fin, enc_inv])?;
+        }
+    }
+
+    {
+        let mut stmt = tx.prepare(
+            "SELECT id, title, notes_json FROM meetings \
+             WHERE (title IS NOT NULL AND substr(title, 1, ?1) != ?2) \
+                OR (notes_json IS NOT NULL AND substr(notes_json, 1, ?1) != ?2)",
+        )?;
+        let rows: Vec<(String, Option<String>, Option<String>)> = stmt
+            .query_map(params![prefix_len, prefix], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut upd =
+            tx.prepare("UPDATE meetings SET title = ?2, notes_json = ?3 WHERE id = ?1")?;
+        for (id, title, notes) in rows {
+            let enc_title = match title {
+                Some(s) if KeyRing::is_encrypted(&s) => Some(s),
+                Some(s) => Some(ring.encrypt_str(&s, &aad_meeting_title(&id))?),
+                None => None,
+            };
+            let enc_notes = match notes {
+                Some(s) if KeyRing::is_encrypted(&s) => Some(s),
+                Some(s) => Some(ring.encrypt_str(&s, &aad_meeting_notes(&id))?),
+                None => None,
+            };
+            upd.execute(params![id, enc_title, enc_notes])?;
+        }
+    }
+
+    {
+        let mut stmt = tx.prepare(
+            "SELECT id, meeting_id, text FROM meeting_segments \
+             WHERE substr(text, 1, ?1) != ?2",
+        )?;
+        let rows: Vec<(i64, String, String)> = stmt
+            .query_map(params![prefix_len, prefix], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut upd = tx.prepare("UPDATE meeting_segments SET text = ?2 WHERE id = ?1")?;
+        for (id, meeting_id, text) in rows {
+            let enc = ring.encrypt_str(&text, &aad_segment_text(&meeting_id))?;
+            upd.execute(params![id, enc])?;
+        }
+    }
+
+    {
+        let mut stmt = tx.prepare(
+            "SELECT meeting_id, speaker_key, display_name FROM meeting_speaker_names \
+             WHERE substr(display_name, 1, ?1) != ?2",
+        )?;
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map(params![prefix_len, prefix], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+        let mut upd = tx.prepare(
+            "UPDATE meeting_speaker_names SET display_name = ?3 \
+             WHERE meeting_id = ?1 AND speaker_key = ?2",
+        )?;
+        for (meeting_id, speaker_key, display_name) in rows {
+            let enc =
+                ring.encrypt_str(&display_name, &aad_speaker_name(&meeting_id, &speaker_key))?;
+            upd.execute(params![meeting_id, speaker_key, enc])?;
+        }
+    }
+
+    tx.commit()?;
+    Ok(true)
 }
 
 /// Re-encrypt all rows and metadata under the current primary key during a

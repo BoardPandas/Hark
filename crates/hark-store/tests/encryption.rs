@@ -279,3 +279,248 @@ fn dual_read_key_rotation_re_encrypts_rows_under_new_primary_key() {
     assert_eq!(detail.segments[0].text, "rotate everything cleanly");
     assert_eq!(detail.speakers[0].display_name, "Alice");
 }
+
+#[test]
+fn stray_plaintext_rows_written_by_older_build_are_encrypted_on_reopen_without_residue() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hark.db");
+    let key = ring();
+
+    const STRAY_RAW: &str = "STRAY_OLDER_BUILD_RAW_401";
+    const STRAY_FINAL: &str = "STRAY_OLDER_BUILD_FINAL_402";
+    const STRAY_INV: &str = "STRAY_OLDER_BUILD_INV_403";
+    const STRAY_TITLE: &str = "STRAY_OLDER_BUILD_TITLE_404";
+    const STRAY_NOTES: &str = r#"{"summary":"STRAY_OLDER_BUILD_NOTES_405"}"#;
+    const STRAY_SEG: &str = "STRAY_OLDER_BUILD_SEGMENT_406";
+    const STRAY_SPEAKER: &str = "STRAY_OLDER_BUILD_SPEAKER_407";
+    const STRAY_LEGACY_SPEAKER: &str = "STRAY_OLDER_BUILD_FROZEN_SPEAKER_408";
+
+    {
+        let mut store = Store::open_encrypted(&db_path, &key).unwrap();
+        store
+            .record(&dictation(1_000, "enc before", "enc before", None), true)
+            .unwrap();
+        store.create_meeting(&meeting("m-enc", 1_500)).unwrap();
+        store
+            .set_meeting_title("m-enc", "Already encrypted title")
+            .unwrap();
+    }
+
+    // Simulate a pre-0.73 build opening the already-encrypted user_version=9 DB
+    // and inserting plaintext rows (including short strings, an empty string,
+    // a row sandwiched before a newer encrypted row, and partial plaintext
+    // columns on an already-encrypted meeting row).
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO entries (ts_ms, raw_text, final_text, voice, stt_provider, \
+             stt_model, cleanup_model, invocation, stt_ms, cleanup_ms, total_ms, delivered) \
+             VALUES (2000, ?1, ?2, 'direct', 'gemini', 'gemini-3.5-transcribe-live', \
+                     NULL, ?3, 100, NULL, 200, 1)",
+            rusqlite::params![STRAY_RAW, STRAY_FINAL, STRAY_INV],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO entries (ts_ms, raw_text, final_text, voice, stt_provider, \
+             stt_model, cleanup_model, invocation, stt_ms, cleanup_ms, total_ms, delivered) \
+             VALUES (2500, 'ok', '', 'direct', 'gemini', 'gemini-3.5-transcribe-live', \
+                     NULL, NULL, 100, NULL, 200, 1)",
+            [],
+        )
+        .unwrap();
+        // Partial plaintext on an existing encrypted meeting (title encrypted, notes plaintext).
+        conn.execute(
+            "UPDATE meetings SET notes_json = ?1 WHERE id = 'm-enc'",
+            rusqlite::params![STRAY_NOTES],
+        )
+        .unwrap();
+        // Full plaintext meeting + segment + speaker name + frozen meeting_speakers row.
+        conn.execute(
+            "INSERT INTO meetings (id, started_ms, trigger, stt_provider, title) \
+             VALUES ('m-plain', 2600, 'manual', 'deepgram', ?1)",
+            rusqlite::params![STRAY_TITLE],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meeting_segments (meeting_id, start_ms, end_ms, channel, speaker, text) \
+             VALUES ('m-plain', 0, 1000, 1, 0, ?1)",
+            rusqlite::params![STRAY_SEG],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meeting_speaker_names (meeting_id, speaker_key, display_name, source) \
+             VALUES ('m-plain', 'them:0', ?1, 'user')",
+            rusqlite::params![STRAY_SPEAKER],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meeting_speakers (meeting_id, speaker, display_name) \
+             VALUES ('m-plain', 0, ?1)",
+            rusqlite::params![STRAY_LEGACY_SPEAKER],
+        )
+        .unwrap();
+    }
+
+    // Wrong key MUST still fail closed before healing runs.
+    let wrong_key = ring();
+    assert!(matches!(
+        Store::open_encrypted(&db_path, &wrong_key),
+        Err(StoreError::Crypto(_))
+    ));
+
+    // Reopening with the real key heals all stray plaintext rows, preserves
+    // already-encrypted rows without double-encrypting, and scrubs disk pages.
+    {
+        let mut store = Store::open_encrypted(&db_path, &key).unwrap();
+        store
+            .record(&dictation(3_000, "enc after", "enc after", None), true)
+            .unwrap();
+        let entries = store.entries(None, 10, 0).unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].final_text, "enc after");
+        assert_eq!(entries[1].raw_text, "ok");
+        assert_eq!(entries[1].final_text, "");
+        assert_eq!(entries[2].raw_text, STRAY_RAW);
+        assert_eq!(entries[2].final_text, STRAY_FINAL);
+        assert_eq!(entries[2].invocation.as_deref(), Some(STRAY_INV));
+        assert_eq!(entries[3].final_text, "enc before");
+
+        let partial = store.meeting("m-enc").unwrap().unwrap();
+        assert_eq!(
+            partial.summary.title.as_deref(),
+            Some("Already encrypted title")
+        );
+        assert_eq!(partial.notes_json.as_deref(), Some(STRAY_NOTES));
+
+        let plain = store.meeting("m-plain").unwrap().unwrap();
+        assert_eq!(plain.summary.title.as_deref(), Some(STRAY_TITLE));
+        assert_eq!(plain.segments[0].text, STRAY_SEG);
+        assert_eq!(plain.speakers[0].display_name, STRAY_SPEAKER);
+    }
+
+    // Reopen again (clean fast path) and verify zero plaintext on disk.
+    let store = Store::open_encrypted(&db_path, &key).unwrap();
+    assert_eq!(store.entries(None, 10, 0).unwrap().len(), 4);
+    drop(store);
+
+    for suffix in ["", "-wal", "-shm"] {
+        let p = dir.path().join(format!("hark.db{suffix}"));
+        if !p.exists() {
+            continue;
+        }
+        let raw = std::fs::read(&p).unwrap();
+        for secret in [
+            STRAY_RAW,
+            STRAY_FINAL,
+            STRAY_INV,
+            STRAY_TITLE,
+            STRAY_NOTES,
+            STRAY_SEG,
+            STRAY_SPEAKER,
+            STRAY_LEGACY_SPEAKER,
+        ] {
+            assert!(
+                !raw.windows(secret.len()).any(|w| w == secret.as_bytes()),
+                "stray plaintext sentinel {secret} survived in {}",
+                p.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn corrupted_prefixed_ciphertext_is_not_overwritten_by_stray_plaintext_healing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hark.db");
+    let key = ring();
+
+    {
+        let mut store = Store::open_encrypted(&db_path, &key).unwrap();
+        store
+            .record(&dictation(1_000, "raw", "final", None), true)
+            .unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "UPDATE entries SET final_text = 'hark:enc:v1:not-valid-base64!!!'",
+            [],
+        )
+        .unwrap();
+    }
+
+    let store = Store::open_encrypted(&db_path, &key).unwrap();
+    assert!(matches!(
+        store.entries(None, 10, 0),
+        Err(StoreError::Crypto(_))
+    ));
+}
+
+#[test]
+fn newer_schema_user_version_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hark.db");
+    let key = ring();
+
+    {
+        let _store = Store::open_encrypted(&db_path, &key).unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "user_version", 999).unwrap();
+    }
+
+    assert!(matches!(
+        Store::open_encrypted(&db_path, &key),
+        Err(StoreError::UnsupportedSchemaVersion { found: 999, .. })
+    ));
+    assert!(matches!(
+        Store::open(&db_path),
+        Err(StoreError::UnsupportedSchemaVersion { found: 999, .. })
+    ));
+}
+
+#[test]
+fn stray_plaintext_healing_and_dual_read_rotation_compose_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hark.db");
+    let old_master = MasterKey::generate().unwrap();
+    let new_master = MasterKey::generate().unwrap();
+    let old_ring = KeyRing::from_master_keys(&old_master, &[]).unwrap();
+
+    {
+        let mut store = Store::open_encrypted(&db_path, &old_ring).unwrap();
+        store
+            .record(&dictation(1_000, "old key row", "old key row", None), true)
+            .unwrap();
+    }
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute(
+            "INSERT INTO entries (ts_ms, raw_text, final_text, voice, stt_provider, \
+             stt_model, cleanup_model, invocation, stt_ms, cleanup_ms, total_ms, delivered) \
+             VALUES (2000, 'stray plain', 'stray plain', 'direct', 'deepgram', 'nova-3', \
+                     NULL, NULL, 100, NULL, 200, 1)",
+            [],
+        )
+        .unwrap();
+    }
+
+    // Open with [new, old]: heals stray plaintext under new key and rotates old row.
+    {
+        let rotation_ring = KeyRing::from_master_keys(&new_master, &[old_master]).unwrap();
+        let store = Store::open_encrypted(&db_path, &rotation_ring).unwrap();
+        let entries = store.entries(None, 10, 0).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].final_text, "stray plain");
+        assert_eq!(entries[1].final_text, "old key row");
+    }
+
+    // Retired old key is no longer needed.
+    let new_only = KeyRing::from_master_keys(&new_master, &[]).unwrap();
+    let store = Store::open_encrypted(&db_path, &new_only).unwrap();
+    let entries = store.entries(None, 10, 0).unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].final_text, "stray plain");
+    assert_eq!(entries[1].final_text, "old key row");
+}

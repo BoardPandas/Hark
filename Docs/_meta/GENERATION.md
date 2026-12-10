@@ -1,5 +1,11 @@
 # Generation Metadata
 
+## Stray plaintext self-healing and schema-downgrade guard — 2026-12-10 (0.74.3)
+
+- **Source reviewed:** the working tree over `811035a` (`0.74.2`) prepared as `0.74.3`: `crates/hark-store/src/crypto.rs` (`has_unencrypted_rows` + `encrypt_unencrypted_rows` called from `ensure_encrypted` after `key_verify` sentinel verification and before `rotate_all_rows`, followed by `purge_freelist`), `crates/hark-store/src/lib.rs` (`StoreError::UnsupportedSchemaVersion` guard when `PRAGMA user_version > MIGRATIONS.len()`), and four new integration tests in `crates/hark-store/tests/encryption.rs`. Global baseline `784272c` is unchanged.
+- **Scope:** Data Storage (`Schema` section: downgrade guard and `009_encrypted_storage.sql` self-healing behavior) and `CHANGELOG.md` (`0.74.3`). AUTOGEN markers are preserved.
+- **Validation:** `npm run check:claude`, `npm run check:docs`, `cargo fmt --all -- --check`, strict all-targets Clippy on Linux and `x86_64-pc-windows-gnu`, and `cargo test --workspace` on Linux (Rust 1.100.1). Native Windows execution on Dolor remains pending release/build deployment.
+
 ## Cancel and abandoned-hold cycle-finish ordering fix — 2026-12-10 (0.74.2)
 
 - **Source reviewed:** the working tree over `98ae8d7` (`0.74.1`) prepared as `0.74.2`: `crates/hark-pipeline/src/worker.rs` now clears `worker.recording`, drops any live session, and calls `worker.control.finish_cycle()` *before* emitting `PipelineEvent::Cancelled` or `FailStage::Abandoned`, closing the race caught by `worker_reopens_admission_after_a_gated_hold` under CI `llvm-cov`. Global baseline `784272c` is unchanged.

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.3] - 2026-12-10
+
+### Fixed
+- Fixed `storage encryption error: invalid ciphertext format: missing encryption envelope prefix` on databases that already had `encryption_version = 1` when stray plaintext rows were later inserted by a pre-0.73 Hark build (for example, running an older installed binary after a newer build migrated `hark.db`). Startup now verifies the storage key, automatically encrypts any unprefixed plaintext cells across `entries`, `meetings`, `meeting_segments`, and `meeting_speaker_names`, scrubs freed pages with `VACUUM` + WAL truncate, and continues to fail closed on tampered or swapped `hark:enc:v1:` ciphertexts.
+- Guarded `hark-store` schema migration against silent downgrades: opening a database whose SQLite `user_version` is newer than the running binary supports now fails closed with `StoreError::UnsupportedSchemaVersion` instead of writing incompatible or unencrypted rows.
+
 ## [0.74.2] - 2026-12-10
 
 ### Fixed
@@ -706,7 +712,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Older releases are in [CHANGELOG-archive.md](CHANGELOG-archive.md).
 
-[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.1...HEAD
+[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.3...HEAD
+[0.74.3]: https://github.com/BoardPandas/Hark/compare/v0.74.1...v0.74.3
 [0.74.1]: https://github.com/BoardPandas/Hark/compare/v0.74.0...v0.74.1
 [0.74.0]: https://github.com/BoardPandas/Hark/compare/v0.70.2...v0.74.0
 [0.70.3]: https://github.com/BoardPandas/Hark/compare/v0.70.2...v0.70.3

@@ -73,6 +73,11 @@ pub enum StoreError {
     Crypto(#[from] hark_crypto::CryptoError),
     #[error("database is encrypted at rest and cannot be opened without its storage key")]
     EncryptedWithoutKey,
+    #[error(
+        "database schema version {found} is newer than this build supports (max {supported}); \
+         upgrade Hark before opening this database"
+    )]
+    UnsupportedSchemaVersion { found: usize, supported: usize },
 }
 
 /// One completed dictation, ready to persist. Timing fields are wall-clock
@@ -227,9 +232,16 @@ impl Store {
     }
 
     fn migrate(&mut self) -> Result<(), StoreError> {
-        let applied: usize =
-            self.conn
-                .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+        let applied_raw: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?;
+        let applied = usize::try_from(applied_raw).unwrap_or(usize::MAX);
+        if applied > MIGRATIONS.len() {
+            return Err(StoreError::UnsupportedSchemaVersion {
+                found: applied,
+                supported: MIGRATIONS.len(),
+            });
+        }
         for (idx, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
             let tx = self.conn.transaction()?;
             tx.execute_batch(sql)?;
