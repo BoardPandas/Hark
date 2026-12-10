@@ -6,6 +6,15 @@ rust-version.workspace = true
 license.workspace = true
 description = "Hark audio capture: cpal input stream, lock-free ring buffer with absolute sample counter, device-rate to 16 kHz mono resampling, pre-roll/tail window assembly, silence gate."
 
+[features]
+# The meeting MP3 archive and share export (the `mp3` module), which links LAME
+# (LGPL, statically, through mp3lame-encoder) and symphonia (MPL-2.0). On by
+# default, so Hark builds exactly as before. A program that only captures
+# dictation audio, such as Caravail's voice binary, sets
+# `default-features = false` and links neither.
+default = ["mp3"]
+mp3 = ["dep:mp3lame-encoder", "dep:symphonia"]
+
 [dependencies]
 # Pin the exact minor: WASAPI host is built in; we request F32 explicitly and
 # never trust default_input_config() heuristics (spec §2.4).
@@ -32,11 +41,11 @@ aec3 = "=0.4.0"
 # plan). LL-G HIGH `kb/rust/mp3lame-encode-to-vec-no-reserve.md`: every
 # encode_to_vec/flush_to_vec call must reserve first, or LAME treats the
 # Vec's 0 spare capacity as "unbounded" and overflows the heap.
-mp3lame-encoder = "0.3"
+mp3lame-encoder = { version = "0.3", optional = true }
 # Decodes the MP3 archive back to PCM for the compress-then-verify step and
 # for exporting audio from an already-compressed meeting. Pure Rust
 # (MPL-2.0), no native codec dependency; only the mp3 feature is enabled.
-symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
+symphonia = { version = "0.6", default-features = false, features = ["mp3"], optional = true }
 
 # cpal resolves the default capture device by the eConsole role only, but
 # Windows keeps a SECOND capture default for the eCommunications role -- the

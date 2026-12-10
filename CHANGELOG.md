@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.72.0] - 2026-12-10
+
+### Added
+- Another program built on the single-instance crate can now ask whether Hark is running without taking Hark's lock (`is_held`, plus `is_held_named` on Windows and `is_held_at` on macOS and Linux for a lock of its own). Caravail's voice binary uses it to stand aside while Hark runs. Unlike claiming the lock and letting it go, asking never makes a Hark that is starting at that moment think another copy is already open, except in one moment a few system calls wide that each function documents.
+
+### Changed
+- `hark-audio`'s meeting MP3 archive and share export are now behind an `mp3` feature that is on by default, so Hark builds and behaves exactly as before. A program that only captures dictation audio can turn it off and then links neither LAME (LGPL) nor symphonia (MPL-2.0).
+
 ## [0.71.1] - 2026-12-10
 
 ### Security

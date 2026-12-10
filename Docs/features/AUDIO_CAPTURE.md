@@ -35,6 +35,8 @@ The following files were used as evidence for this page:
 
 `hark-audio` continuously captures device-rate `f32` input into a lock-free ring. `hark-hotkey` converts a configurable chord into down/up edges. On release, the pipeline assembles pre-roll, the held interval, and a short tail; gates obvious misfires and silence; normalizes and resamples the clip to 16 kHz mono; then sends it to STT ([audio/lib.rs:1-17](../../crates/hark-audio/src/lib.rs#L1-L17), [audio/lib.rs:100-180](../../crates/hark-audio/src/lib.rs#L100-L180)).
 
+The meeting MP3 archive and share export sit behind `hark-audio`'s `mp3` feature, which is on by default, so Hark always builds them. It is the only code in the crate that links LAME (LGPL) and symphonia (MPL-2.0); a program that only needs dictation capture builds `hark-audio` with `default-features = false` and links neither ([audio/lib.rs](../../crates/hark-audio/src/lib.rs), [audio/Cargo.toml](../../crates/hark-audio/Cargo.toml)).
+
 Gemini Live adds a second reader during the hold. It reads the same ring without consuming it, so finished-clip assembly remains authoritative for gates and batch fallback ([ring.rs:96-121](../../crates/hark-audio/src/ring.rs#L96-L121)).
 
 ```mermaid
