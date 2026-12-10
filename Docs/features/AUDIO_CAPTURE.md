@@ -136,7 +136,7 @@ Meeting mode records two channels for the length of a call, beside push-to-talk'
 Audio excerpts decode the saved archive or read the original spools, select exact 16 kHz PCM frames across chunk boundaries, and then write a mono WAV or re-encode mono MP3. Selection rejects empty/reversed/overflowing ranges and preserves an existing destination on failure. The returned frame count lets the matching text stop at the actual audio end, including MP3 trimming. The Gemini final-pass worker uses the same reader for independent track windows. `stereo_chunks` also exposes saved audio in chunks of at most 4096 frames per channel; archives with an incompatible sample rate or channel count are rejected ([selection and fixtures](../../crates/hark-audio/src/mp3/excerpt.rs), [decoder](../../crates/hark-audio/src/mp3/decode.rs), [`stereo_chunks`, mp3.rs:53](../../crates/hark-audio/src/mp3.rs#L53)).
 
 When **Reduce speaker echo** is enabled for a meeting, `MeetingAec` runs Rust
-`aec3 = 0.4.0` on its worker before microphone spool/chunking. It accepts paired
+`aec3 = 0.5.0` on its worker before microphone spool/chunking. It accepts paired
 16 kHz mono render/microphone frames of exactly 160 samples, checks finite input
 and output, and leaves the caller's output unchanged on an error. Render is
 analyzed first. High-pass filtering is on; noise suppression, gain control, and

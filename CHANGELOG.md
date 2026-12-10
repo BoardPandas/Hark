@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.1] - 2026-12-10
+
+### Changed
+- Updated Rust dependencies across the workspace and `tools/meeting-aec-bakeoff` to their latest releases: `tray-icon` 0.28.0 with `gtk` 0.19.0 (`libappindicator` 0.10, `muda` 0.22, `glib` 0.22.11), `rusqlite` 0.44.0 (bundled SQLite 3.55.0), `aec3` 0.5.0, `cc` 1.13.0, `serde` 1.0.230 (replacing yanked 1.0.229), `jiff` 1.1.1, `env_logger` 0.11.13, `sherpa-onnx` 2.0.4, `rphonetic` 4.0.3, and all compatible transitive crates.
+- Grouped `tray-icon` and `gtk` in `.github/dependabot.yml` so future updates keep the Linux GTK 3 binding lines aligned.
+- Updated CI workflow pins: `cargo-deny` 0.20.2 → 0.22.3 in `.github/workflows/ci.yml`, `dtolnay/rust-toolchain` SHA to the 2026-12-10 `stable` commit across `ci.yml` and `release.yml`, and the `archlinux:base-devel` container digest to the 2026-12-07 build in `release.yml`.
+
+### Fixed
+- Fixed a macOS-only compilation error in `hark-update` where `use std::path::Path` was gated out on macOS even though `verify_release` uses `&Path` on every target.
+
+### Security
+- Retired the `RUSTSEC-2024-0429` ignore in `.cargo/audit.toml` (`glib` 0.18.5 unsound `VariantStrIter`): upgrading `tray-icon` 0.28 + `gtk` 0.19 moves Linux builds onto `glib` 0.22.11 and also removes unmaintained `proc-macro-error` (`RUSTSEC-2024-0370`), `syn` 1.x, and `winapi` 0.3 from `Cargo.lock`.
+- Updated `serde_json` in the standalone `tools/meeting-aec-bakeoff/Cargo.lock` from 1.0.151 to 1.0.157, resolving `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659` there as well.
+
 ## [0.73.0] - 2026-12-10
 
 **Known gaps:** Windows, macOS, real-microphone/hardware capture, and live signed release runs were not executed from this Linux coding environment. The production ML-DSA-87 release keypair (`025984fe5adee634`) is provisioned in `keys/release-mldsa87.pub`, Doppler (`hark/prd`), and GitHub Actions (`HARK_MLDSA87_SIGNING_KEY`).

@@ -41,8 +41,8 @@ sessions through **x11rb** (a pure-Rust X11 client; no X library is linked).
 
 ## AEC3 Rust port and WebRTC
 
-Hark's optional meeting microphone echo reduction uses **aec3 0.4.0**,
-from <https://github.com/RubyBit/aec3-rs/tree/v0.4.0>.
+Hark's optional meeting microphone echo reduction uses **aec3 0.5.0**,
+from <https://github.com/RubyBit/aec3-rs/tree/v0.5.0>.
 The package manifest declares `MIT OR BSD-3-Clause`; its LICENSE distinguishes
 new Rust contributions from WebRTC-derived portions. Both sections and the
 accompanying PATENT text are reproduced below from the distributed crate.

@@ -55,7 +55,7 @@ jiff = "1"
 log = "0.4"
 # Tray icon + menu (muda arrives re-exported as `tray_icon::menu`). Created
 # on the main thread after the event loop starts (spec §3.8).
-tray-icon = "0.26.0"
+tray-icon = "0.28.0"
 
 # Same windows-rs pin as hark-hotkey / hark-single-instance. The recording
 # overlay needs real monitor geometry to place itself:
@@ -90,14 +90,12 @@ raw-window-handle = "0.6"
 # gtk::init() plus a running GTK loop on their own thread -- winit already owns
 # the main thread's loop. hark-app therefore drives that second loop itself
 # (crates/hark-app/src/tray/surface_gtk.rs), which means calling gtk directly.
-# Same 0.18 line libappindicator pulls in, so the two unify to one gtk. Do not
-# follow crates.io to gtk 0.19 until tray-icon does: libappindicator 0.10.0
-# (2026-11-19) moved to gtk 0.19, but tray-icon 0.26.1 still requires
-# libappindicator ^0.9 and its muda dependency requires gtk ^0.18. gtk-sys
-# declares `links = "gtk-3"`, so two lines cannot coexist in one build and
-# Cargo refuses to resolve.
+# Same 0.19 line tray-icon 0.28 (libappindicator 0.10 + muda 0.22) pulls in, so
+# the two unify to one gtk (and glib 0.22, retiring RUSTSEC-2024-0429). Keep
+# tray-icon and gtk moving together: gtk-sys declares `links = "gtk-3"`, so two
+# lines cannot coexist in one build.
 [target.'cfg(target_os = "linux")'.dependencies]
-gtk = "0.18"
+gtk = "0.19"
 
 # --- Linux packaging -------------------------------------------------------
 #

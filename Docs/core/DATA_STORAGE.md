@@ -135,7 +135,7 @@ The speaker API keeps the user's choices safe: `set_speaker_name` writes a user 
 <!-- BEGIN:AUTOGEN hark_05_data_storage_history -->
 ## History API
 
-SQLite is compiled into the binary rather than taken from the system: `rusqlite` 0.43.0 with the `bundled` feature (through `libsqlite3-sys` 0.40.0), which ships SQLite 3.54.1 (the CVE-2026-119375 fix, since 0.69.2) ([hark-store/Cargo.toml](../../crates/hark-store/Cargo.toml)). Every `Store` owns one synchronous `rusqlite::Connection`. File-backed connections request WAL mode, use `synchronous = NORMAL`, and wait up to five seconds when the database is busy, which supports the app's one-writer/one-reader arrangement ([lib.rs:48](../../crates/hark-store/src/lib.rs#L48), [lib.rs:171-180](../../crates/hark-store/src/lib.rs#L171-L180)).
+SQLite is compiled into the binary rather than taken from the system: `rusqlite` 0.44.0 with the `bundled` feature (through `libsqlite3-sys` 0.41.0), which ships SQLite 3.55.0 ([hark-store/Cargo.toml](../../crates/hark-store/Cargo.toml)). Every `Store` owns one synchronous `rusqlite::Connection`. File-backed connections request WAL mode, use `synchronous = NORMAL`, and wait up to five seconds when the database is busy, which supports the app's one-writer/one-reader arrangement ([lib.rs:48](../../crates/hark-store/src/lib.rs#L48), [lib.rs:171-180](../../crates/hark-store/src/lib.rs#L171-L180)).
 
 | Method | Behavior |
 |---|---|

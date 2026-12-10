@@ -128,7 +128,7 @@ voice sounds worse. Only the meeting microphone is filtered. Them and
 push-to-talk dictation are unchanged ([settings](../../crates/hark-app/src/ui/settings/meetings.rs),
 [configuration](../../crates/hark-config/src/meeting.rs)).
 
-The worker uses Rust `aec3 = 0.4.0` with 160-sample (10 ms) mono frames at 16 kHz,
+The worker uses Rust `aec3 = 0.5.0` with 160-sample (10 ms) mono frames at 16 kHz,
 feeding render before microphone. High-pass filtering and automatic echo-delay
 estimation are enabled; separate noise suppression, gain control, and the extra
 post-filter are disabled. Processing happens before the microphone spool and

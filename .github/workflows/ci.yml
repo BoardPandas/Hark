@@ -113,7 +113,7 @@ jobs:
       # Pinned by SHA, not by the `stable` branch name: that branch is mutable, so
       # `@stable` would run whatever was last pushed to it. `toolchain: stable` is
       # what actually selects the Rust channel now that the ref no longer says so.
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
           components: rustfmt
@@ -141,7 +141,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
 
@@ -185,7 +185,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
 
@@ -199,7 +199,7 @@ jobs:
       # be able to turn this job red. 0.20.2 is the version deny.toml was written
       # and verified against; bump it on purpose.
       - name: Install cargo-deny
-        run: cargo install cargo-deny --version 0.20.2 --locked
+        run: cargo install cargo-deny --version 0.22.3 --locked
 
       # Reads deny.toml. `bans` only warns on duplicate crate versions for now
       # (see deny.toml), so the log is long but the job is green; only a license
@@ -238,7 +238,7 @@ jobs:
       # llvm-tools provides llvm-cov and llvm-profdata, which cargo-llvm-cov
       # runs to turn the raw profile data into reports. (rustup's older name for
       # this component, llvm-tools-preview, is the one cargo-llvm-cov's docs use.)
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
           components: llvm-tools
@@ -372,7 +372,7 @@ jobs:
       # The workspace rust-version = "1.100" floor makes cargo error if a runner's
       # stable ever drifts below it. The action itself is SHA-pinned; see the gate
       # job for why.
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
           components: clippy

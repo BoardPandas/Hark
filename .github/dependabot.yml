@@ -20,6 +20,10 @@ updates:
         patterns:
           - "egui"
           - "eframe"
+      tray-gtk:
+        patterns:
+          - "tray-icon"
+          - "gtk"
       cargo-minor-and-patch:
         update-types:
           - "minor"

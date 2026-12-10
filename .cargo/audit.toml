@@ -1,5 +1,10 @@
 # cargo-audit configuration (https://github.com/rustsec/rustsec/blob/main/cargo-audit/audit.toml.example)
 #
+# RE-TRIAGED 2026-12-10 (0.73.1): retired RUSTSEC-2024-0429 (glib 0.18.5
+# unsound `VariantStrIter`). Moving tray-icon 0.26 -> 0.28 and gtk 0.18 -> 0.19
+# together brings libappindicator 0.10 / muda 0.22 / glib 0.22.11, which
+# includes the upstream glib >= 0.20 fix. Removed rather than left inert.
+#
 # RE-TRIAGED 2026-11-09 (0.69.1): the seven zip / zstd / zstd-safe entries
 # (RUSTSEC-2026-0367, -0368, -0369, -0429, -0391, -0398, -0403) are retired,
 # not because the reasoning changed but because both of their triggers fired.
@@ -49,26 +54,4 @@ ignore = [
     # RE-EVALUATE IF: this is ever upgraded from informational to a real
     # advisory, or when ab_glyph releases against a maintained parser.
     "RUSTSEC-2026-0192",
-
-    # glib 0.18.5 unsound `VariantStrIter` (UNSOUND -- a warning, not a
-    # vulnerability; GHSA-wrw7-89jp-8q8g; triaged 2026-11-09, 0.69.1). The
-    # `Iterator` / `DoubleEndedIterator` impls behind
-    # `Variant::array_iter_str()` hand C an out-pointer through a shared `&p`,
-    # so an optimized build drops the write and then dereferences NULL: a
-    # crash, not memory disclosure. Fixed in glib 0.20.
-    #
-    # THIS ONE SHIPS, Linux only: glib arrives through gtk 0.18, which the
-    # Linux tray needs (tray-icon 0.26 -> libappindicator 0.9 -> gtk 0.18, and
-    # hark-app's own `gtk = "0.18"` in tray/surface_gtk.rs). The unsound code
-    # runs only if something iterates a GVariant string array through that
-    # type, and nothing does: grepping Hark's crates and the sources of
-    # tray-icon 0.26.0, muda 0.21.0, libappindicator 0.9.0, gtk 0.18.2,
-    # gdk 0.18.2 and gio 0.18.4 for `array_iter_str` / `VariantStrIter` finds
-    # no caller. No upgrade is selectable: gtk-rs ended the GTK 3 bindings at
-    # 0.18, so every GTK 3 tray stack pins glib 0.18.
-    #
-    # RE-EVALUATE IF: tray-icon (or Hark's Linux tray) moves off
-    # libappindicator / GTK 3, e.g. to a StatusNotifierItem-over-D-Bus tray;
-    # or any Hark code starts reading GVariants.
-    "RUSTSEC-2024-0429",
 ]

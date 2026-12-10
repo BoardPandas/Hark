@@ -32,7 +32,7 @@ thiserror = "2"
 # (already locked as a dev-dep for spool's own tests).
 hound = "3.5"
 # Meeting-worker acoustic echo cancellation, pinned to the evaluated Rust engine.
-aec3 = "=0.4.0"
+aec3 = "=0.5.0"
 # Meeting audio archive (D9) and sharing (D8): resolves to 0.3.0 (sys 0.2.0,
 # LAME 4.0; the CP0 spike was on 0.2.5 / LAME 3.100, and 0.3.0's lib.rs is
 # byte-identical to it -- only the vendored LAME moved, now built with `cc` on

@@ -264,7 +264,7 @@ jobs:
       # stable is ever older, which is the libsqlite3-sys MSRV trap this guards
       # against.
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -321,7 +321,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
 
@@ -682,7 +682,7 @@ jobs:
             libxkbcommon-dev libx11-dev pkg-config cmake clang
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -753,7 +753,7 @@ jobs:
             libxkbcommon-dev libx11-dev pkg-config cmake clang
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
 
@@ -1036,7 +1036,7 @@ jobs:
     # Refresh with:
     #   docker buildx imagetools inspect archlinux:base-devel
     container:
-      image: archlinux:base-devel@sha256:767de6eaa40dcfeda5263a48737ea03a782caabdf3a403b6e6a203c7fd333681 # resolved 2026-11-03
+      image: archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062 # resolved 2026-12-07
     steps:
       # Before checkout: actions/checkout needs git, and the container image
       # ships without it. A full -Syu rather than -Sy because Arch does not
@@ -1223,7 +1223,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -1260,7 +1260,7 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch @ 2026-11-15
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
 
