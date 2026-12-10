@@ -1,6 +1,7 @@
-//! "Record a shortcut" state for the push-to-talk field. egui's high-level
-//! input cannot tell left from right modifiers and does not reliably see the
-//! Win key, so recording watches real key edges from the platform hook.
+//! "Record a shortcut" state for the push-to-talk and paste-last fields.
+//! egui's high-level input cannot tell left from right modifiers and does not
+//! reliably see the Win key, so recording watches real key edges from the
+//! platform hook.
 //!
 //! It rides the *pipeline's* hook rather than installing one of its own. A
 //! second `WH_KEYBOARD_LL` hook installs, reports itself alive and pumps
@@ -22,12 +23,20 @@ use hark_hotkey::{
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
+/// Which shortcut field in Settings -> Audio & shortcut is being edited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureTarget {
+    PushToTalk,
+    PasteLast,
+}
+
 /// What a render of the hotkey section asks the page to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyAction {
     /// Nothing changed this frame.
     None,
-    /// The user asked to record; the page calls [`HotkeyCapture::begin`].
-    StartRequested,
+    /// The user asked to record a shortcut; the page calls [`HotkeyCapture::begin`].
+    StartRequested(CaptureTarget),
     /// Recording just finished, was cancelled, or died.
     Ended,
 }
@@ -48,8 +57,10 @@ enum Source {
     },
 }
 
-/// An in-progress recording: the edge source plus the chord being built.
+/// An in-progress recording: which field it targets, the edge source, and the
+/// chord being built.
 struct Recording {
+    target: CaptureTarget,
     source: Source,
     buffer: CaptureBuffer,
 }
@@ -95,15 +106,15 @@ impl Recording {
     }
 }
 
-/// The push-to-talk section's cross-frame state.
+/// Cross-frame shortcut recording state for Settings -> Audio & shortcut.
 #[derive(Default)]
 pub struct HotkeyCapture {
     recording: Option<Recording>,
-    /// Shown until the next action; e.g. "Recording isn't available here yet".
-    notice: Option<String>,
-    /// Whether the typed-chord escape hatch is showing. Off by default: a chord
-    /// typed by hand is a string nobody has validated against a real keyboard.
-    typing: bool,
+    /// Shown on the target that hit the notice; e.g. "Recording isn't available here yet".
+    notice: Option<(CaptureTarget, String)>,
+    /// Whether the typed-chord escape hatch is showing per shortcut field.
+    typing_ptt: bool,
+    typing_paste_last: bool,
 }
 
 impl HotkeyCapture {
@@ -111,49 +122,83 @@ impl HotkeyCapture {
         HotkeyCapture::default()
     }
 
-    pub fn is_recording(&self) -> bool {
-        self.recording.is_some()
+    pub fn recording_target(&self) -> Option<CaptureTarget> {
+        self.recording.as_ref().map(|r| r.target)
     }
 
-    pub fn notice(&self) -> Option<&str> {
-        self.notice.as_deref()
+    pub fn notice_for(&self, target: CaptureTarget) -> Option<&str> {
+        self.notice
+            .as_ref()
+            .filter(|(t, _)| *t == target)
+            .map(|(_, msg)| msg.as_str())
     }
 
-    /// Is the typed-chord fallback showing? Always true where the platform
-    /// cannot record, so there is never a state with no way to set a shortcut.
-    pub fn typing(&self) -> bool {
-        self.typing || !hark_hotkey::capture_supported()
+    /// Is the typed-chord fallback showing for `target`? Always true where the
+    /// platform cannot record, so there is never a state with no way to set a
+    /// shortcut.
+    pub fn typing(&self, target: CaptureTarget) -> bool {
+        let flag = match target {
+            CaptureTarget::PushToTalk => self.typing_ptt,
+            CaptureTarget::PasteLast => self.typing_paste_last,
+        };
+        flag || !hark_hotkey::capture_supported()
     }
 
-    pub fn toggle_typing(&mut self) {
-        self.typing = !self.typing;
-        self.notice = None;
+    pub fn toggle_typing(&mut self, target: CaptureTarget) {
+        match target {
+            CaptureTarget::PushToTalk => self.typing_ptt = !self.typing_ptt,
+            CaptureTarget::PasteLast => self.typing_paste_last = !self.typing_paste_last,
+        }
+        if self.notice.as_ref().is_some_and(|(t, _)| *t == target) {
+            self.notice = None;
+        }
     }
 
-    /// Start recording. Taps the running listener when there is one; otherwise
-    /// stops the (already stopped) pipeline's place in the world and installs a
-    /// hook. Returns whether recording began.
-    pub fn begin(&mut self, ctx: &Context, pipeline: &mut PipelineController) -> bool {
+    fn set_typing(&mut self, target: CaptureTarget, on: bool) {
+        match target {
+            CaptureTarget::PushToTalk => self.typing_ptt = on,
+            CaptureTarget::PasteLast => self.typing_paste_last = on,
+        }
+    }
+
+    /// Start recording for `target`. Cancels any existing recording first.
+    /// Taps the running listener when there is one; otherwise installs a
+    /// capture-only hook. Returns whether recording began.
+    pub fn begin(
+        &mut self,
+        target: CaptureTarget,
+        ctx: &Context,
+        pipeline: &mut PipelineController,
+    ) -> bool {
+        self.cancel(pipeline);
+        let buffer = match target {
+            CaptureTarget::PushToTalk => CaptureBuffer::new(),
+            CaptureTarget::PasteLast => CaptureBuffer::for_paste_last(),
+        };
         if let Some(tap) = pipeline.arm_capture() {
-            log::info!("shortcut recording: tapping the live push-to-talk hook");
+            log::info!("shortcut recording ({target:?}): tapping the live push-to-talk hook");
             self.recording = Some(Recording {
+                target,
                 source: Source::Tap(tap),
-                buffer: CaptureBuffer::new(),
+                buffer,
             });
             self.notice = None;
             return true;
         }
 
-        log::info!("shortcut recording: pipeline is stopped, installing a capture hook");
+        log::info!(
+            "shortcut recording ({target:?}): pipeline is stopped, installing a capture hook"
+        );
         let (hook_tx, hook_rx) = mpsc::channel();
         match hark_hotkey::spawn_capture(hook_tx) {
             Ok(handle) => {
                 self.recording = Some(Recording {
+                    target,
                     source: Source::OwnHook {
                         handle,
                         edges: hook_rx,
                     },
-                    buffer: CaptureBuffer::new(),
+                    buffer,
                 });
                 self.notice = None;
                 // Nothing wakes the UI for us on this path, and the recording
@@ -163,8 +208,8 @@ impl HotkeyCapture {
                 true
             }
             Err(e) => {
-                self.notice = Some(format!("Can't record a shortcut here: {e}"));
-                self.typing = true;
+                self.notice = Some((target, format!("Can't record a shortcut here: {e}")));
+                self.set_typing(target, true);
                 false
             }
         }
@@ -181,13 +226,13 @@ impl HotkeyCapture {
         }
     }
 
-    /// Drain edges. When the user completes a chord, write it to `target` and
-    /// report `Ended`. A hook that died on its own ends recording too, with the
-    /// reason on screen rather than a prompt that asks for keys forever.
-    pub fn poll_into(
+    /// Drain edges. When the user completes a chord, passes it to `apply` and
+    /// reports `Ended`. A hook that died on its own ends recording too, with
+    /// the reason on screen rather than a prompt that asks for keys forever.
+    pub fn poll_with(
         &mut self,
-        target: &mut String,
         pipeline: &mut PipelineController,
+        apply: impl FnOnce(String),
     ) -> HotkeyAction {
         let Some(rec) = self.recording.as_mut() else {
             return HotkeyAction::None;
@@ -199,24 +244,21 @@ impl HotkeyCapture {
                 c.hook,
                 c.polled
             );
-            *target = chord;
+            apply(chord);
             let rec = self.recording.take().expect("checked just above");
             self.release(rec, pipeline);
             return HotkeyAction::Ended;
         }
         if !rec.is_alive() {
             log::warn!("shortcut recording ended: the keyboard hook stopped on its own");
-            // Two different failures wear the same shape here. On Windows the
-            // OS silently unhooks a callback it thinks ran long; on Linux the
-            // evdev reader only dies if the devices went away (a keyboard
-            // unplugged mid-recording, a VT switch). Naming the wrong one
-            // sends the user hunting in the wrong place.
-            self.notice = Some(if cfg!(target_os = "linux") {
+            let target = rec.target;
+            let msg = if cfg!(target_os = "linux") {
                 "Recording stopped: Hark lost its connection to the keyboard.".to_string()
             } else {
                 "Recording stopped: the system disconnected Hark's keyboard hook.".to_string()
-            });
-            self.typing = true;
+            };
+            self.notice = Some((target, msg));
+            self.set_typing(target, true);
             let rec = self.recording.take().expect("checked just above");
             self.release(rec, pipeline);
             return HotkeyAction::Ended;
@@ -261,10 +303,22 @@ impl HotkeyCapture {
     /// does. Live while the user holds them, so they learn the combination is
     /// spoken for BEFORE they let go and set it.
     pub fn held_collision(&self) -> Option<&'static hark_hotkey::KnownShortcut> {
-        let held = self.recording.as_ref()?.buffer.held();
+        let rec = self.recording.as_ref()?;
+        let held = rec.buffer.held();
         if held.is_empty() {
             return None;
         }
-        hark_hotkey::known::lookup(held)
+        let known = hark_hotkey::known::lookup(held)?;
+        if rec.target == CaptureTarget::PasteLast && is_suppressed_windows_paste_known(known) {
+            return None;
+        }
+        Some(known)
     }
+}
+
+/// On Windows, Hark suppresses the `V` keydown when `LCtrl+LWin+V` engages so
+/// Windows 11's Quick Settings Sound Output flyout does not open and steal
+/// focus. Skip warning the user about that collision for the paste-last field.
+pub(crate) fn is_suppressed_windows_paste_known(known: &hark_hotkey::KnownShortcut) -> bool {
+    cfg!(windows) && known.chord == "Win+Ctrl+V"
 }

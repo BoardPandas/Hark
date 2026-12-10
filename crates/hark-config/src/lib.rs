@@ -200,6 +200,52 @@ impl Settings {
         Ok(())
     }
 
+    /// Resolve and validate the effective paste-last-dictation chord.
+    ///
+    /// - When `hotkey.paste_last_key` is `None` (automatic `ptt_key + V`), a
+    ///   conflict with a pre-existing `meeting.toggle_key` gracefully disables
+    ///   the automatic shortcut rather than rejecting an existing config.
+    /// - When `hotkey.paste_last_key` is explicitly configured, syntax errors
+    ///   and conflicts with push-to-talk or the meeting shortcut are returned
+    ///   as `ConfigError::Invalid`.
+    pub fn effective_paste_last_chord(&self) -> Result<Option<hark_hotkey::PttChord>, ConfigError> {
+        let is_explicit = self
+            .hotkey
+            .paste_last_key
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+        let Some(raw) = self.hotkey.effective_paste_last_key() else {
+            return Ok(None);
+        };
+        let paste = hark_hotkey::PttChord::parse(&raw)
+            .map_err(|e| ConfigError::Invalid(format!("hotkey.paste_last_key: {e}")))?;
+        let ptt = hark_hotkey::PttChord::parse(&self.hotkey.ptt_key)
+            .map_err(|e| ConfigError::Invalid(format!("hotkey.ptt_key: {e}")))?;
+        if paste.conflicts_as_paste_last(&ptt) {
+            return Err(ConfigError::Invalid(
+                "hotkey.paste_last_key cannot be the same as or a subset of push-to-talk".into(),
+            ));
+        }
+        if let Some(meeting_raw) = self.meeting.toggle_key.as_deref() {
+            if let Ok(meeting) = hark_hotkey::PttChord::parse(meeting_raw) {
+                if paste.conflicts_with(&meeting) {
+                    if is_explicit {
+                        return Err(ConfigError::Invalid(
+                            "hotkey.paste_last_key conflicts with meeting.toggle_key".into(),
+                        ));
+                    }
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(paste))
+    }
+
+    /// Validate `hotkey.paste_last_key` for Settings inline errors and `save()`.
+    pub fn validate_paste_last_shortcut(&self) -> Result<(), ConfigError> {
+        self.effective_paste_last_chord().map(|_| ())
+    }
+
     fn validate(&self) -> Result<(), ConfigError> {
         if self.provider.kind == ProviderKind::OpenaiCompatible && self.provider.base_url.is_none()
         {
@@ -231,6 +277,7 @@ impl Settings {
         voice::validate(&self.voice)?;
         local::validate(&self.local_stt)?;
         self.validate_meeting_shortcut()?;
+        self.validate_paste_last_shortcut()?;
         if self.meeting.gemini_model.trim().is_empty() {
             return Err(ConfigError::Invalid(
                 "meeting.gemini_model must not be empty".into(),

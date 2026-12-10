@@ -1,7 +1,14 @@
 //! Pure routing for the shared native keyboard hook (Windows, Linux, macOS).
-//! The meeting chord only emits a toggle on its physical engage edge;
-//! dictation keeps its full edge stream.
+//!
+//! - Dictation keeps its full press/release edge stream, plus `Cancel` when a
+//!   superset paste-last shortcut (such as `LCtrl+LWin+V` over `LCtrl+LWin`)
+//!   engages mid-hold.
+//! - The meeting chord emits a toggle once on its physical engage edge.
+//! - The paste-last chord arms on engage and emits `PasteLast` once EVERY key
+//!   of that chord has been released, so held modifiers (`LWin`, `LAlt`, ...)
+//!   cannot bleed into Hark's synthesized `Ctrl+V`.
 
+use crate::edges::swallowable_paste_trigger;
 use crate::{ChordTracker, PttChord, PttEvent, PttKeyCode};
 use std::time::Instant;
 
@@ -9,18 +16,42 @@ use std::time::Instant;
 pub enum ShortcutEvent {
     Dictation(PttEvent),
     MeetingToggle,
+    PasteLast,
 }
 
 pub(crate) struct ShortcutTracker {
     ptt: ChordTracker,
     meeting: Option<ChordTracker>,
+    paste_last: Option<ChordTracker>,
+    /// True from the moment `paste_last` engages until every key in
+    /// `paste_last` has been released (at which point `PasteLast` fires).
+    paste_pending: bool,
+    /// True while a push-to-talk hold has been superseded by `paste_last`,
+    /// suppressing the trailing `PttEvent::Up` (or same-edge `Down`).
+    ptt_suppressed: bool,
 }
 
 impl ShortcutTracker {
-    pub(crate) fn new(ptt: PttChord, swallow_locks: bool, meeting: Option<PttChord>) -> Self {
+    pub(crate) fn new(
+        ptt: PttChord,
+        swallow_locks: bool,
+        meeting: Option<PttChord>,
+        paste_last: Option<PttChord>,
+    ) -> Self {
+        let paste_tracker = paste_last.map(|chord| {
+            let swallow = if cfg!(windows) {
+                swallowable_paste_trigger(&chord)
+            } else {
+                None
+            };
+            ChordTracker::with_swallowed_index(chord, swallow)
+        });
         Self {
             ptt: ChordTracker::with_lock_suppression(ptt, swallow_locks),
             meeting: meeting.map(ChordTracker::new),
+            paste_last: paste_tracker,
+            paste_pending: false,
+            ptt_suppressed: false,
         }
     }
 
@@ -31,17 +62,64 @@ impl ShortcutTracker {
         injected: bool,
         mut physical: impl FnMut(PttKeyCode) -> bool,
         now: Instant,
-    ) -> [Option<ShortcutEvent>; 2] {
-        let ptt = self
+    ) -> [Option<ShortcutEvent>; 3] {
+        let ptt_was_engaged = self.ptt.is_engaged();
+        let mut ptt_event = self
             .ptt
             .on_event_verified(key, down, injected, &mut physical, now);
         let meeting = self
             .meeting
             .as_mut()
+            .and_then(|tracker| tracker.on_event_verified(key, down, injected, &mut physical, now));
+        let paste_edge = self
+            .paste_last
+            .as_mut()
             .and_then(|tracker| tracker.on_event_verified(key, down, injected, physical, now));
+
+        let mut paste_fire = None;
+        if let Some(paste) = &self.paste_last {
+            if paste_edge == Some(PttEvent::Down) {
+                self.paste_pending = true;
+                if ptt_event == Some(PttEvent::Down) {
+                    // Both chords completed on the same key-down (e.g. V held
+                    // first, then LCtrl, then LWin): suppress PTT completely.
+                    ptt_event = None;
+                    self.ptt_suppressed = true;
+                } else if ptt_was_engaged && !self.ptt_suppressed {
+                    // PTT was already recording when the extra key completed
+                    // paste-last: cancel the in-progress recording silently.
+                    ptt_event = Some(PttEvent::Cancel);
+                    self.ptt_suppressed = true;
+                }
+            }
+            if self.paste_pending && paste.none_down() {
+                self.paste_pending = false;
+                paste_fire = Some(ShortcutEvent::PasteLast);
+            }
+        }
+
+        // Drop trailing PTT release for a hold superseded by paste-last, and
+        // clear suppression once PTT has disengaged so the next hold works.
+        if self.ptt_suppressed {
+            match ptt_event {
+                Some(PttEvent::Up | PttEvent::UpMissed) => {
+                    ptt_event = None;
+                    self.ptt_suppressed = false;
+                }
+                Some(PttEvent::Down) => {
+                    ptt_event = None;
+                }
+                _ if !self.ptt.is_engaged() => {
+                    self.ptt_suppressed = false;
+                }
+                _ => {}
+            }
+        }
+
         [
-            ptt.map(ShortcutEvent::Dictation),
+            ptt_event.map(ShortcutEvent::Dictation),
             (meeting == Some(PttEvent::Down)).then_some(ShortcutEvent::MeetingToggle),
+            paste_fire,
         ]
     }
 
@@ -58,7 +136,7 @@ impl ShortcutTracker {
         remaining: &[(PttKeyCode, bool)],
         mut physical: impl FnMut(PttKeyCode) -> bool,
         now: Instant,
-    ) -> [Option<ShortcutEvent>; 2] {
+    ) -> [Option<ShortcutEvent>; 3] {
         self.on_event(
             key,
             down,
@@ -73,22 +151,58 @@ impl ShortcutTracker {
         )
     }
 
-    /// Heal releases for both trackers, but only dictation needs an outgoing
-    /// release event. Never invent a meeting toggle from a physical-state poll.
+    /// Heal releases for every tracker, but only an unsuppressed dictation
+    /// hold emits an outgoing release event. Never manufacture a meeting
+    /// toggle or a paste-last action from a watchdog poll.
     pub(crate) fn resync(
         &mut self,
         mut physical: impl FnMut(PttKeyCode) -> bool,
         now: Instant,
     ) -> Option<ShortcutEvent> {
-        let ptt = self.ptt.resync_released(&mut physical, now);
+        let mut ptt = self.ptt.resync_released(&mut physical, now);
+        if self.ptt_suppressed && (ptt.is_some() || !self.ptt.is_engaged()) {
+            ptt = None;
+            self.ptt_suppressed = false;
+        }
         if let Some(meeting) = &mut self.meeting {
-            meeting.resync_released(physical, now);
+            meeting.resync_released(&mut physical, now);
+        }
+        if let Some(paste) = &mut self.paste_last {
+            if (self.paste_pending || paste.is_engaged())
+                && paste.resync_held_members(physical, now)
+            {
+                self.paste_pending = false;
+            }
         }
         ptt.map(ShortcutEvent::Dictation)
     }
 
+    /// Drop any held keys when a tap is disabled or capture mode starts
+    /// (macOS): emits `Dictation(Up)` for an unsuppressed dictation hold,
+    /// without firing `MeetingToggle` or `PasteLast`.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn release_all(&mut self, now: Instant) -> Option<ShortcutEvent> {
+        self.paste_pending = false;
+        let mut ptt_out = None;
+        for key in crate::ALL_KEYS {
+            let [ptt, _, _] = self.on_event(key, false, false, |_| false, now);
+            if ptt.is_some() {
+                ptt_out = ptt;
+            }
+        }
+        self.ptt_suppressed = false;
+        self.paste_pending = false;
+        ptt_out
+    }
+
     pub(crate) fn engaged(&self) -> bool {
-        self.ptt.is_engaged() || self.meeting.as_ref().is_some_and(ChordTracker::is_engaged)
+        self.ptt.is_engaged()
+            || self.meeting.as_ref().is_some_and(ChordTracker::is_engaged)
+            || self.paste_pending
+            || self
+                .paste_last
+                .as_ref()
+                .is_some_and(ChordTracker::is_engaged)
     }
 
     // Windows-only: the Linux hook cannot swallow a key without grabbing the
@@ -96,6 +210,10 @@ impl ShortcutTracker {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn swallow(&self, key: PttKeyCode, down: bool, injected: bool) -> bool {
         self.ptt.swallow(key, down, injected)
+            || self
+                .paste_last
+                .as_ref()
+                .is_some_and(|p| p.swallow(key, down, injected))
     }
 }
 
@@ -109,6 +227,16 @@ mod tests {
             PttChord::parse("LCtrl+F12").unwrap(),
             true,
             Some(PttChord::parse("LCtrl+F11").unwrap()),
+            None,
+        )
+    }
+
+    fn tracker_with_paste(ptt: &str, paste: &str) -> ShortcutTracker {
+        ShortcutTracker::new(
+            PttChord::parse(ptt).unwrap(),
+            true,
+            Some(PttChord::parse("LCtrl+F11").unwrap()),
+            Some(PttChord::parse(paste).unwrap()),
         )
     }
 
@@ -288,7 +416,7 @@ mod tests {
         for key in [K::LCtrl, K::F11] {
             assert_eq!(
                 t.on_event(key, true, true, |_| true, Instant::now()),
-                [None, None]
+                [None, None, None]
             );
         }
         press(&mut t, K::LCtrl, true);
@@ -297,8 +425,110 @@ mod tests {
         let later = Instant::now() + crate::edges::HELD_EVIDENCE * 2;
         assert_eq!(
             t.on_event(K::F11, true, false, |_| false, later),
-            [None, None]
+            [None, None, None]
         );
+        assert!(!t.engaged());
+    }
+
+    #[test]
+    fn ptt_plus_v_cancels_recording_and_fires_paste_last_only_after_full_release() {
+        let mut t = tracker_with_paste("LCtrl+LWin", "LCtrl+LWin+V");
+        assert!(press(&mut t, K::LCtrl, true).is_empty());
+        assert_eq!(
+            press(&mut t, K::LWin, true),
+            [ShortcutEvent::Dictation(PttEvent::Down)]
+        );
+        // Pressing V cancels the in-progress PTT hold without firing PasteLast
+        // while LCtrl and LWin are still physically down.
+        assert_eq!(
+            press(&mut t, K::V, true),
+            [ShortcutEvent::Dictation(PttEvent::Cancel)]
+        );
+        if cfg!(windows) {
+            assert!(t.swallow(K::V, true, false));
+            assert!(!t.swallow(K::V, false, false));
+        }
+        // Releasing V first must neither fire PasteLast nor emit PTT Up/Down.
+        assert!(press(&mut t, K::V, false).is_empty());
+        assert!(t.engaged(), "watchdog stays armed until all keys release");
+        // Releasing LWin drops the suppressed PTT Up; LCtrl is still held.
+        assert!(press(&mut t, K::LWin, false).is_empty());
+        assert!(t.engaged());
+        // Final release fires PasteLast cleanly with no modifiers held.
+        assert_eq!(press(&mut t, K::LCtrl, false), [ShortcutEvent::PasteLast]);
+        assert!(!t.engaged());
+
+        // Subsequent ordinary PTT hold still works immediately.
+        assert!(press(&mut t, K::LCtrl, true).is_empty());
+        assert_eq!(
+            press(&mut t, K::LWin, true),
+            [ShortcutEvent::Dictation(PttEvent::Down)]
+        );
+        assert_eq!(
+            press(&mut t, K::LWin, false),
+            [ShortcutEvent::Dictation(PttEvent::Up)]
+        );
+    }
+
+    #[test]
+    fn v_held_before_ptt_suppresses_dictation_down_entirely() {
+        let mut t = tracker_with_paste("LCtrl+LWin", "LCtrl+LWin+V");
+        assert!(press(&mut t, K::V, true).is_empty());
+        assert!(!t.swallow(K::V, true, false));
+        assert!(press(&mut t, K::LCtrl, true).is_empty());
+        // LWin completes both chords on the same edge: PTT never even starts.
+        assert!(press(&mut t, K::LWin, true).is_empty());
+        assert!(press(&mut t, K::LCtrl, false).is_empty());
+        assert!(press(&mut t, K::LWin, false).is_empty());
+        assert_eq!(press(&mut t, K::V, false), [ShortcutEvent::PasteLast]);
+        assert!(!t.engaged());
+    }
+
+    #[test]
+    fn disjoint_paste_last_fires_on_final_release_without_touching_ptt() {
+        let mut t = tracker_with_paste("LCtrl+LWin", "LAlt+V");
+        assert!(press(&mut t, K::LAlt, true).is_empty());
+        assert!(press(&mut t, K::V, true).is_empty());
+        // LAlt+V has no non-menu masking key besides V, so never swallow V.
+        assert!(!t.swallow(K::V, true, false));
+        assert!(press(&mut t, K::V, false).is_empty());
+        assert_eq!(press(&mut t, K::LAlt, false), [ShortcutEvent::PasteLast]);
+        assert!(!t.engaged());
+    }
+
+    #[test]
+    fn watchdog_heals_lost_paste_last_release_without_surprise_paste() {
+        let mut t = tracker_with_paste("LCtrl+LWin", "LCtrl+LWin+V");
+        press(&mut t, K::LCtrl, true);
+        press(&mut t, K::LWin, true);
+        assert_eq!(
+            press(&mut t, K::V, true),
+            [ShortcutEvent::Dictation(PttEvent::Cancel)]
+        );
+        press(&mut t, K::V, false);
+        // Simulate missed LCtrl/LWin releases after held-evidence expires.
+        let later = Instant::now() + crate::edges::HELD_EVIDENCE * 2;
+        assert_eq!(t.resync(|_| false, later), None);
+        assert!(!t.engaged());
+
+        // Next dictation works cleanly.
+        press(&mut t, K::LCtrl, true);
+        assert_eq!(
+            press(&mut t, K::LWin, true),
+            [ShortcutEvent::Dictation(PttEvent::Down)]
+        );
+    }
+
+    #[test]
+    fn release_all_never_fires_paste_last_or_suppressed_ptt_up() {
+        let mut t = tracker_with_paste("LCtrl+LWin", "LCtrl+LWin+V");
+        press(&mut t, K::LCtrl, true);
+        press(&mut t, K::LWin, true);
+        assert_eq!(
+            press(&mut t, K::V, true),
+            [ShortcutEvent::Dictation(PttEvent::Cancel)]
+        );
+        assert_eq!(t.release_all(Instant::now()), None);
         assert!(!t.engaged());
     }
 }

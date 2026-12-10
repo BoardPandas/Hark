@@ -6,17 +6,31 @@ use hark_hotkey::PttEvent;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
+/// Ordered inputs arriving from the hotkey listener for the dictation worker.
+/// Keeping push-to-talk edges and `PasteLast` on one FIFO channel guarantees
+/// a `PttEvent::Cancel` emitted on key-down is always processed before the
+/// `PasteLast` emitted on key-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DictationInput {
+    Ptt(PttEvent),
+    PasteLast,
+}
+
 pub(crate) struct Edge {
     pub event: PttEvent,
     pub at_abs: u64,
 }
 
-/// Everything the worker thread blocks on: an admitted push-to-talk edge, or a
-/// request from the UI about the one clip the worker may be holding after a
-/// failed transcription. One merged channel, because std's `mpsc` has no
+/// Everything the worker thread blocks on: an admitted push-to-talk edge, a
+/// paste-last trigger from the hotkey listener, or a request from the UI about
+/// the held clip / last text. One merged channel, because std's `mpsc` has no
 /// select and the worker must wake for either.
 pub(crate) enum WorkerInput {
     Edge(Edge),
+    /// Re-inject the last dictated transcript (honoured only while idle).
+    PasteLast,
+    /// Forget any cached last dictation text (e.g. after clearing History).
+    ClearLastText,
     /// Transcribe the held clip again (honoured only while idle).
     RetryHeld,
     /// The user gave up on the held clip; drop it.
@@ -44,7 +58,7 @@ impl Admission {
                 self.held = Some(accepted);
                 accepted
             }
-            PttEvent::Up | PttEvent::UpMissed => self.held.take() == Some(true),
+            PttEvent::Up | PttEvent::UpMissed | PttEvent::Cancel => self.held.take() == Some(true),
             PttEvent::Intercepted(_) => true,
         };
         accepted.then_some(Edge { event, at_abs })
@@ -55,7 +69,7 @@ impl Admission {
 /// same channel for recovery requests; whoever keeps that sender must drop it
 /// before waiting for the worker, or the worker's `recv` never disconnects.
 pub(crate) fn route(
-    input: Receiver<PttEvent>,
+    input: Receiver<DictationInput>,
     clock: Consumer,
     run: Arc<RunControl>,
 ) -> std::io::Result<(Receiver<WorkerInput>, Sender<WorkerInput>)> {
@@ -65,12 +79,18 @@ pub(crate) fn route(
         .name("hark-dictation-input".into())
         .spawn(move || {
             let mut admission = Admission::default();
-            for event in input {
+            for item in input {
                 if run.is_cancelled() {
                     break;
                 }
-                if let Some(edge) = admission.observe(event, clock.total_written(), &run) {
-                    if tx.send(WorkerInput::Edge(edge)).is_err() {
+                let out = match item {
+                    DictationInput::Ptt(event) => admission
+                        .observe(event, clock.total_written(), &run)
+                        .map(WorkerInput::Edge),
+                    DictationInput::PasteLast => Some(WorkerInput::PasteLast),
+                };
+                if let Some(msg) = out {
+                    if tx.send(msg).is_err() {
                         break;
                     }
                 }
@@ -94,6 +114,20 @@ mod tests {
             !run.start_cycle(),
             "queued work is already busy before the worker reads Up"
         );
+    }
+
+    #[test]
+    fn cancel_closes_the_held_slot_so_paste_last_can_follow_in_order() {
+        let run = RunControl::default();
+        let mut admission = Admission::default();
+        assert!(admission.observe(PttEvent::Down, 10, &run).is_some());
+        let cancel = admission.observe(PttEvent::Cancel, 20, &run).unwrap();
+        assert_eq!(cancel.event, PttEvent::Cancel);
+        // A stray Cancel with no active hold is dropped.
+        assert!(admission.observe(PttEvent::Cancel, 30, &run).is_none());
+        // Once the worker finishes the cancelled cycle, the next Down admits.
+        run.finish_cycle();
+        assert!(admission.observe(PttEvent::Down, 40, &run).is_some());
     }
 
     #[test]
@@ -136,28 +170,33 @@ mod tests {
             WorkerInput::Edge(edge) => edge,
             _ => panic!("expected an edge"),
         };
-        tx.send(PttEvent::Down).unwrap();
+        tx.send(DictationInput::Ptt(PttEvent::Down)).unwrap();
         assert_eq!(edge(output.recv().unwrap()).at_abs, 0);
         producer.push(&[0.2; 100]);
-        tx.send(PttEvent::Up).unwrap();
+        tx.send(DictationInput::Ptt(PttEvent::Up)).unwrap();
         assert_eq!(edge(output.recv().unwrap()).at_abs, 100);
 
-        tx.send(PttEvent::Down).unwrap();
+        tx.send(DictationInput::Ptt(PttEvent::Down)).unwrap();
         // Advisory events are an ordered barrier proving the busy Down
         // was consumed before completion, without timing assumptions.
         let warning = PttEvent::Intercepted(hark_hotkey::PttKeyCode::LCtrl);
-        tx.send(warning).unwrap();
+        tx.send(DictationInput::Ptt(warning)).unwrap();
         assert!(matches!(
             edge(output.recv().unwrap()).event,
             PttEvent::Intercepted(_)
         ));
         run.finish_cycle();
         producer.push(&[0.2; 100]);
-        tx.send(PttEvent::Up).unwrap();
-        tx.send(PttEvent::Down).unwrap();
+        tx.send(DictationInput::Ptt(PttEvent::Up)).unwrap();
+        tx.send(DictationInput::Ptt(PttEvent::Down)).unwrap();
         let next = edge(output.recv().unwrap());
         assert!(matches!(next.event, PttEvent::Down));
         assert_eq!(next.at_abs, 200);
+        // Cancel followed by PasteLast preserves strict FIFO order.
+        tx.send(DictationInput::Ptt(PttEvent::Cancel)).unwrap();
+        tx.send(DictationInput::PasteLast).unwrap();
+        assert_eq!(edge(output.recv().unwrap()).event, PttEvent::Cancel);
+        assert!(matches!(output.recv().unwrap(), WorkerInput::PasteLast));
         // Recovery requests share the worker's channel with the edges.
         commands.send(WorkerInput::RetryHeld).unwrap();
         assert!(matches!(output.recv().unwrap(), WorkerInput::RetryHeld));

@@ -346,7 +346,7 @@ impl EventSink {
         match self {
             Self::Dictation(tx) => match event {
                 ShortcutEvent::Dictation(event) => tx.send(event).is_err(),
-                ShortcutEvent::MeetingToggle => false,
+                ShortcutEvent::MeetingToggle | ShortcutEvent::PasteLast => false,
             },
             Self::Shared(tx) => tx.send(event).is_err(),
         }
@@ -527,22 +527,30 @@ pub(crate) fn spawn_listener(
     swallow_locks: bool,
     tx: Sender<PttEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(chord, swallow_locks, None, EventSink::Dictation(tx))
+    spawn_routed(chord, swallow_locks, None, None, EventSink::Dictation(tx))
 }
 
 pub(crate) fn spawn_shared_listener(
     chord: PttChord,
     swallow_locks: bool,
     meeting: Option<PttChord>,
+    paste_last: Option<PttChord>,
     tx: Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(chord, swallow_locks, meeting, EventSink::Shared(tx))
+    spawn_routed(
+        chord,
+        swallow_locks,
+        meeting,
+        paste_last,
+        EventSink::Shared(tx),
+    )
 }
 
 fn spawn_routed(
     chord: PttChord,
     swallow_locks: bool,
     meeting: Option<PttChord>,
+    paste_last: Option<PttChord>,
     tx: EventSink,
 ) -> Result<ListenerHandle, HotkeyError> {
     let (capture_tx, capture_rx) = mpsc::channel();
@@ -554,7 +562,12 @@ fn spawn_routed(
         "hark-hotkey",
         HookState::Ptt {
             // Allocate once before installing the hook; key callbacks only borrow it.
-            tracker: Box::new(ShortcutTracker::new(chord, swallow_locks, meeting)),
+            tracker: Box::new(ShortcutTracker::new(
+                chord,
+                swallow_locks,
+                meeting,
+                paste_last,
+            )),
             tx,
             tap: shared.clone(),
         },

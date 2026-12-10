@@ -1,9 +1,11 @@
-//! The push-to-talk shortcut control. Lives beside `capture.rs` (which owns
-//! the recording state) rather than in `form.rs`, because it is the one
-//! section of the settings form that is a small interaction of its own rather
-//! than a row of fields.
+//! The push-to-talk and paste-last shortcut controls. Lives beside
+//! `capture.rs` (which owns the recording state) rather than in `form.rs`,
+//! because shortcut recording is a small interaction of its own rather than a
+//! row of fields.
 
-use super::capture::{HotkeyAction, HotkeyCapture};
+use super::capture::{
+    is_suppressed_windows_paste_known, CaptureTarget, HotkeyAction, HotkeyCapture,
+};
 use super::form::{inline_error, subhead};
 use crate::pipeline::PipelineController;
 use crate::theme;
@@ -15,25 +17,30 @@ fn default_ptt_key() -> String {
     hark_config::Hotkey::default().ptt_key
 }
 
-/// Push-to-talk shortcut. The chord is *recorded*, not typed: clicking the
-/// field captures held keys through the same low-level hook the pipeline uses
-/// (egui's own input can't tell left from right modifiers or reliably see the
-/// Win key), and the combination is committed once every key has been let go.
-/// Release-to-commit rather than the commit-on-first-non-modifier rule most
-/// shortcut recorders use, because a PTT chord is usually modifier-only and
-/// that rule could never record Ctrl+Win; all-released rather than
-/// first-released, because a hand that lets go a few milliseconds apart would
-/// otherwise record half the combination.
-///
-/// Typing the chord as text stays available behind a link, for the platforms
-/// where recording is not wired up yet and for the day a hook refuses to
-/// install; it is not the default because a hand-typed string is one nobody
-/// has ever pressed.
-///
-/// Recording taps the running listener in place rather than stopping the
-/// pipeline and installing a second hook, so dictation is never torn down to
-/// change a shortcut and the recorder rides the code path dictation proves.
+/// Push-to-talk and Paste-last-dictation shortcuts. Chords are *recorded*, not
+/// typed: clicking a field captures held keys through the same low-level hook
+/// the pipeline uses (egui's own input can't tell left from right modifiers or
+/// reliably see the Win key), and the combination is committed once every key
+/// has been let go.
 pub fn section(
+    ui: &mut Ui,
+    draft: &mut Settings,
+    capture: &mut HotkeyCapture,
+    pipeline: &mut PipelineController,
+) -> HotkeyAction {
+    let ptt_action = push_to_talk_section(ui, draft, capture, pipeline);
+    ui.add_space(theme::GAP);
+    ui.separator();
+    ui.add_space(theme::GAP);
+    let paste_action = paste_last_section(ui, draft, capture, pipeline);
+    if !matches!(ptt_action, HotkeyAction::None) {
+        ptt_action
+    } else {
+        paste_action
+    }
+}
+
+fn push_to_talk_section(
     ui: &mut Ui,
     draft: &mut Settings,
     capture: &mut HotkeyCapture,
@@ -41,36 +48,38 @@ pub fn section(
 ) -> HotkeyAction {
     subhead(ui, "Push-to-talk");
 
-    if capture.is_recording() {
-        return recording_box(ui, draft, capture, pipeline);
+    if capture.recording_target() == Some(CaptureTarget::PushToTalk) {
+        return recording_box(
+            ui,
+            capture,
+            pipeline,
+            "Let go of everything to set it. Hold a modifier with any key, or pick an F-key — Esc to cancel.",
+            |chord| draft.hotkey.ptt_key = chord,
+        );
     }
 
     let mut action = HotkeyAction::None;
+    let typing = capture.typing(CaptureTarget::PushToTalk);
     ui.horizontal(|ui| {
-        if capture.typing() {
+        if typing {
             ui.add(
                 TextEdit::singleline(&mut draft.hotkey.ptt_key)
                     .hint_text(default_ptt_key())
                     .desired_width(160.0),
             );
         } else {
-            // The chord display is the record button: clicking the thing you
-            // want to change is how every shortcut editor works, and it leaves
-            // no way to read the field as an editable text box.
             let shortcut = hark_hotkey::pretty_chord(&draft.hotkey.ptt_key);
-            if chord_display(ui, &shortcut).clicked() {
-                action = HotkeyAction::StartRequested;
+            if chord_display(ui, &shortcut, false).clicked() {
+                action = HotkeyAction::StartRequested(CaptureTarget::PushToTalk);
             }
         }
-        // No button where recording cannot work: one that can only ever report
-        // an error is worse than none at all.
         if hark_hotkey::capture_supported()
             && ui
-                .button(if capture.typing() { "Record" } else { "Change" })
+                .button(if typing { "Record" } else { "Change" })
                 .on_hover_text("Press and hold the keys you want; Hark captures them")
                 .clicked()
         {
-            action = HotkeyAction::StartRequested;
+            action = HotkeyAction::StartRequested(CaptureTarget::PushToTalk);
         }
         if draft.hotkey.ptt_key != default_ptt_key()
             && ui
@@ -85,13 +94,9 @@ pub fn section(
         }
     });
 
-    if let Some(notice) = capture.notice() {
+    if let Some(notice) = capture.notice_for(CaptureTarget::PushToTalk) {
         inline_error(ui, notice);
     }
-    // The recorder refuses a lone modifier outright, but the typed field has to
-    // allow anything that parses -- it is the escape hatch. It must still say
-    // what a bare Ctrl will do, because the consequence lands in every other app
-    // and the fix has to be made in the one it just broke.
     match hark_hotkey::PttChord::parse(&draft.hotkey.ptt_key) {
         Ok(chord) => match chord.rejection() {
             Some(why) => {
@@ -119,16 +124,173 @@ pub fn section(
         Err(e) => inline_error(ui, &e.to_string()),
     }
 
-    // Only offered where recording works; where it does not, the text field is
-    // already the only path and a "type it instead" link would be nonsense.
     if hark_hotkey::capture_supported() {
-        let link = if capture.typing() {
+        let link = if typing {
             "Record it instead"
         } else {
             "Type it instead"
         };
         if ui.link(RichText::new(link).small()).clicked() {
-            capture.toggle_typing();
+            capture.toggle_typing(CaptureTarget::PushToTalk);
+        }
+    }
+    action
+}
+
+fn paste_last_section(
+    ui: &mut Ui,
+    draft: &mut Settings,
+    capture: &mut HotkeyCapture,
+    pipeline: &mut PipelineController,
+) -> HotkeyAction {
+    subhead(ui, "Paste last dictation");
+
+    let auto_default = draft.hotkey.default_paste_last_key();
+
+    if capture.recording_target() == Some(CaptureTarget::PasteLast) {
+        return recording_box(
+            ui,
+            capture,
+            pipeline,
+            "Let go of everything to set it. Push-to-talk + V works here — Esc to cancel.",
+            |chord| {
+                // Keep linked to push-to-talk + V when the user records the default.
+                if auto_default.as_deref() == Some(chord.as_str()) {
+                    draft.hotkey.paste_last_key = None;
+                } else {
+                    draft.hotkey.paste_last_key = Some(chord);
+                }
+            },
+        );
+    }
+
+    let mut action = HotkeyAction::None;
+    let typing = capture.typing(CaptureTarget::PasteLast);
+    let effective = draft.hotkey.effective_paste_last_key();
+
+    ui.horizontal(|ui| {
+        if typing {
+            let mut text = match &draft.hotkey.paste_last_key {
+                Some(s) => s.clone(),
+                None => auto_default.clone().unwrap_or_default(),
+            };
+            let hint = auto_default
+                .as_deref()
+                .unwrap_or("Unassigned, e.g. LCtrl+LWin+V");
+            if ui
+                .add(
+                    TextEdit::singleline(&mut text)
+                        .id_salt("paste-last-key-input")
+                        .hint_text(hint)
+                        .desired_width(160.0),
+                )
+                .changed()
+            {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    draft.hotkey.paste_last_key = Some(String::new());
+                } else if auto_default.as_deref() == Some(trimmed) {
+                    draft.hotkey.paste_last_key = None;
+                } else {
+                    draft.hotkey.paste_last_key = Some(text);
+                }
+            }
+        } else {
+            let (label, empty) = match &effective {
+                Some(raw) => (hark_hotkey::pretty_chord(raw), false),
+                None => ("Unassigned".to_string(), true),
+            };
+            if chord_display(ui, &label, empty).clicked() {
+                action = HotkeyAction::StartRequested(CaptureTarget::PasteLast);
+            }
+        }
+
+        if hark_hotkey::capture_supported()
+            && ui
+                .button(if typing { "Record" } else { "Change" })
+                .on_hover_text("Press and hold the keys you want; Hark captures them")
+                .clicked()
+        {
+            action = HotkeyAction::StartRequested(CaptureTarget::PasteLast);
+        }
+
+        if effective.is_some()
+            && ui
+                .button("Clear")
+                .on_hover_text("Disable the paste-last shortcut")
+                .clicked()
+        {
+            draft.hotkey.paste_last_key = Some(String::new());
+        }
+
+        if draft.hotkey.paste_last_key.is_some() {
+            let hover = match &auto_default {
+                Some(def) => format!(
+                    "Back to {} (push-to-talk + V)",
+                    hark_hotkey::pretty_chord(def)
+                ),
+                None => "Follow push-to-talk + V".to_string(),
+            };
+            if ui.button("Reset").on_hover_text(hover).clicked() {
+                draft.hotkey.paste_last_key = None;
+            }
+        }
+    });
+
+    if let Some(notice) = capture.notice_for(CaptureTarget::PasteLast) {
+        inline_error(ui, notice);
+    }
+
+    if let Err(err) = draft.validate_paste_last_shortcut() {
+        inline_error(ui, &err.to_string());
+    } else if let Some(raw) = &effective {
+        match hark_hotkey::PttChord::parse(raw) {
+            Ok(chord) => match chord.paste_last_rejection() {
+                Some(why) => {
+                    ui.label(
+                        RichText::new(why.message())
+                            .small()
+                            .color(theme::warning(ui.visuals())),
+                    );
+                }
+                None => {
+                    let desc = if draft.hotkey.paste_last_key.is_none() {
+                        "Re-pastes your last dictation without overwriting your clipboard (follows push-to-talk + V)."
+                    } else {
+                        "Re-pastes your last dictation at the cursor without overwriting your clipboard."
+                    };
+                    ui.label(RichText::new(desc).small().weak());
+                    if let Some(known) = chord
+                        .known_shortcut()
+                        .filter(|k| !is_suppressed_windows_paste_known(k))
+                    {
+                        ui.label(
+                            RichText::new(known.message())
+                                .small()
+                                .color(theme::warning(ui.visuals())),
+                        );
+                    }
+                }
+            },
+            Err(e) => inline_error(ui, &e.to_string()),
+        }
+    } else {
+        let desc = if draft.hotkey.paste_last_key.is_some() {
+            "Unassigned. Click Change to set a shortcut, or Reset to follow push-to-talk + V."
+        } else {
+            "Push-to-talk + V isn't available for this chord; click Change to set a custom shortcut."
+        };
+        ui.label(RichText::new(desc).small().weak());
+    }
+
+    if hark_hotkey::capture_supported() {
+        let link = if typing {
+            "Record it instead"
+        } else {
+            "Type it instead"
+        };
+        if ui.link(RichText::new(link).small()).clicked() {
+            capture.toggle_typing(CaptureTarget::PasteLast);
         }
     }
     action
@@ -139,13 +301,12 @@ pub fn section(
 /// know that.
 fn recording_box(
     ui: &mut Ui,
-    draft: &mut Settings,
     capture: &mut HotkeyCapture,
     pipeline: &mut PipelineController,
+    hint: &str,
+    apply: impl FnOnce(String),
 ) -> HotkeyAction {
-    // A completed chord lands straight in the draft and ends recording; the
-    // idle field renders with the new value on the next pass.
-    let mut action = capture.poll_into(&mut draft.hotkey.ptt_key, pipeline);
+    let mut action = capture.poll_with(pipeline, apply);
 
     egui::Frame::default()
         .fill(theme::surface(ui.visuals()))
@@ -167,19 +328,7 @@ fn recording_box(
                         .color(theme::accent(ui.visuals())),
                 );
             }
-            ui.label(
-                RichText::new(
-                    "Let go of everything to set it. Modifier keys (Ctrl, Shift, Alt, \
-                     Win), Caps Lock, and F1..F24 only — Esc to cancel.",
-                )
-                .small()
-                .weak(),
-            );
-            // What the combination already does elsewhere, while it is still
-            // being held. Hark observes keys and never swallows them, so this
-            // is "both things happen", not "this will not work" -- and knowing
-            // it before letting go is the difference between choosing a
-            // shortcut and discovering one.
+            ui.label(RichText::new(hint).small().weak());
             if let Some(known) = capture.held_collision() {
                 ui.add_space(4.0);
                 ui.label(
@@ -188,9 +337,6 @@ fn recording_box(
                         .color(theme::warning(ui.visuals())),
                 );
             }
-            // A combination that cannot be a shortcut says why and lets the
-            // user try again, rather than silently setting something else or
-            // -- as it used to -- silently setting a bare modifier.
             if let Some(rejected) = capture.rejected() {
                 ui.add_space(4.0);
                 ui.label(
@@ -199,12 +345,6 @@ fn recording_box(
                         .color(theme::warning(ui.visuals())),
                 );
             }
-            // Split on purpose. "I press keys and nothing happens" has several
-            // very different causes, and these two numbers separate them on
-            // sight: nothing at all means the keys never reached Hark; hook
-            // events alone means the normal path is healthy; scanner events
-            // filling in means the keyboard hook is dropping edges and the
-            // backstop is carrying the recording.
             let c = capture.counts();
             if nothing_held && c.hook + c.polled > 0 {
                 ui.label(
@@ -221,16 +361,10 @@ fn recording_box(
             }
         });
 
-    // Escape comes from egui, not the hook: it is not a chord-capable key, so
-    // the recorder never sees it and it can never end up in a shortcut.
     let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
     if (ui.button("Cancel").clicked() || escaped) && !matches!(action, HotkeyAction::Ended) {
         action = capture.cancel(pipeline);
     }
-    // Pressing a key with Hark focused wakes winit on its own, so this tick is
-    // a backstop rather than the mechanism: it covers a chord recorded while
-    // the window is not focused, and a hook Windows has dropped (which sends
-    // nothing at all, so without a pass nothing would ever notice).
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(250));
     action
@@ -238,10 +372,15 @@ fn recording_box(
 
 /// The current chord rendered as a clickable field. Looks like the read-only
 /// value it is, but senses clicks so the whole control is the record affordance.
-fn chord_display(ui: &mut Ui, shortcut: &str) -> egui::Response {
+fn chord_display(ui: &mut Ui, shortcut: &str, weak: bool) -> egui::Response {
+    let text = if weak {
+        RichText::new(shortcut).weak()
+    } else {
+        RichText::new(shortcut)
+    };
     let response = ui.add_sized(
-        [160.0, 24.0],
-        egui::Button::new(RichText::new(shortcut))
+        [180.0, 24.0],
+        egui::Button::new(text)
             .fill(theme::surface(ui.visuals()))
             .stroke(ui.visuals().widgets.inactive.bg_stroke),
     );

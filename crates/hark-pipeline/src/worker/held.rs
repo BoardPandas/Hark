@@ -123,6 +123,9 @@ fn retry_clip(worker: &mut Worker, clip: &HeldClip) -> bool {
             foreground_app: clip.foreground_app.clone(),
         },
     );
+    if !record.final_text.is_empty() {
+        worker.last_text = Some(record.final_text.clone());
+    }
     log::info!(
         "held clip recovered: {} chars; not pasted",
         record.final_text.chars().count()

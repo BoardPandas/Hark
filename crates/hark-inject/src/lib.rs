@@ -11,6 +11,12 @@
 //! falling back on error.
 
 mod clipboard;
+#[cfg(not(any(windows, target_os = "macos")))]
+mod clipboard_arboard;
+#[cfg(any(target_os = "macos", test))]
+mod clipboard_mac;
+#[cfg(any(windows, test))]
+mod clipboard_win;
 mod keys;
 #[cfg(target_os = "linux")]
 mod uinput_linux;

@@ -29,6 +29,11 @@ pub enum PttEvent {
     /// so the pipeline treats an over-long one as abandoned rather than
     /// injecting whatever the room said after the user let go.
     UpMissed,
+    /// An in-progress hold was superseded by a longer shortcut sharing
+    /// push-to-talk's keys (for example `LCtrl+LWin+V` pressed while
+    /// `LCtrl+LWin` was held). Cancel the recording silently without
+    /// transcribing or injecting.
+    Cancel,
     /// Not an edge: this chord member is being intercepted by another
     /// program. The hook saw it auto-repeat, which a released key cannot do,
     /// while the platform's key state said it was up. That happens when a hook
@@ -69,6 +74,57 @@ fn swallowable_lock(chord: &PttChord, enabled: bool) -> Option<usize> {
     found
 }
 
+/// Which chord member, if any, Hark may swallow (down-only) on Windows when
+/// `paste_last` engages so the OS does not act on the trigger key (for example
+/// Windows 11 opening Quick Settings Sound Output on `Ctrl+Win+V` and stealing
+/// focus right before Hark pastes, or `Ctrl+F12+V` firing a normal `Ctrl+V`).
+///
+/// Mirrors the LL-G `ll-hook-swallow-blind-spots` safety rules:
+/// - fewer than 2 keys: never swallow a lone key globally.
+/// - never swallow a modifier key: modifiers stay truthful watchdog anchors.
+/// - menu modifiers (`Alt`/`Win`) need at least one OTHER non-menu, non-swallowed
+///   key in the chord (such as `LCtrl` in `LCtrl+LWin+V`) so Windows still sees
+///   a masking key and does not open the Start menu or menu bar on release.
+/// - Num Lock cannot be effectively swallowed (toggle applied above the hook).
+pub(crate) fn swallowable_paste_trigger(chord: &PttChord) -> Option<usize> {
+    if chord.keys.len() < 2 {
+        return None;
+    }
+    // Prefer `V` when present (the default PTT + V trigger); otherwise a single
+    // non-modifier, non-NumLock key.
+    let target = chord
+        .keys
+        .iter()
+        .position(|k| *k == PttKeyCode::V)
+        .or_else(|| {
+            let mut non_mod = chord
+                .keys
+                .iter()
+                .enumerate()
+                .filter(|(_, k)| !k.is_modifier() && **k != PttKeyCode::NumLock);
+            let first = non_mod.next()?;
+            if non_mod.next().is_some() {
+                return None;
+            }
+            Some(first.0)
+        })?;
+
+    if chord.keys.iter().any(|k| k.is_menu_modifier()) {
+        // Another non-menu key besides `target` must remain unswallowed to mask
+        // Alt/Win from opening a menu on release.
+        let has_other_mask = chord
+            .keys
+            .iter()
+            .enumerate()
+            .any(|(i, k)| i != target && !k.is_menu_modifier());
+        if !has_other_mask {
+            return None;
+        }
+    }
+
+    Some(target)
+}
+
 /// How long the hook's evidence that a key is held outranks the key state.
 ///
 /// A held key auto-repeats through the hook: first after the keyboard delay
@@ -93,11 +149,10 @@ pub struct ChordTracker {
     /// Members already reported as intercepted, so each is reported once.
     intercepted: Vec<bool>,
     engaged: bool,
-    /// The one member whose lock toggle may be suppressed. A pure function of
-    /// the chord, fixed at construction: there is deliberately NO per-press
-    /// bookkeeping, so there is no flag to strand and no way to represent a
-    /// key stuck swallowed. That is what makes a second return path in the
-    /// hook defensible at all.
+    /// The one member whose key-down may be suppressed on Windows (a lock key
+    /// on push-to-talk, or the trigger key on paste-last). Fixed at
+    /// construction: there is deliberately NO per-press bookkeeping, so there
+    /// is no flag to strand and no way to represent a key stuck swallowed.
     lock: Option<usize>,
 }
 
@@ -106,13 +161,21 @@ impl ChordTracker {
         self.engaged
     }
 
+    pub(crate) fn none_down(&self) -> bool {
+        self.member_down.iter().all(|d| !*d)
+    }
+
     pub fn new(chord: PttChord) -> ChordTracker {
         ChordTracker::with_lock_suppression(chord, false)
     }
 
     pub fn with_lock_suppression(chord: PttChord, swallow_locks: bool) -> ChordTracker {
-        let n = chord.keys.len();
         let lock = swallowable_lock(&chord, swallow_locks);
+        ChordTracker::with_swallowed_index(chord, lock)
+    }
+
+    pub(crate) fn with_swallowed_index(chord: PttChord, lock: Option<usize>) -> ChordTracker {
+        let n = chord.keys.len();
         ChordTracker {
             chord,
             member_down: vec![false; n],
@@ -296,6 +359,49 @@ impl ChordTracker {
         // the chord — the same "first release wins" rule `on_event` applies.
         self.engaged = false;
         Some(PttEvent::UpMissed)
+    }
+
+    /// Reconcile any still-marked-down members even after the chord itself
+    /// disengaged (used while waiting for all keys of a paste-last chord to
+    /// release before synthesizing Ctrl+V). Returns true when every member is
+    /// now up.
+    pub(crate) fn resync_held_members(
+        &mut self,
+        mut physically_down: impl FnMut(PttKeyCode) -> bool,
+        now: Instant,
+    ) -> bool {
+        for (idx, key) in self.chord.keys.iter().enumerate() {
+            if !self.member_down[idx] {
+                continue;
+            }
+            if Some(idx) == self.lock {
+                let hook_says_held = self.last_down[idx]
+                    .is_some_and(|at| now.saturating_duration_since(at) < HELD_EVIDENCE);
+                if hook_says_held {
+                    continue;
+                }
+                self.member_down[idx] = false;
+                self.confirmed[idx] = false;
+                self.last_down[idx] = None;
+                continue;
+            }
+            if physically_down(*key) {
+                self.confirmed[idx] = true;
+                continue;
+            }
+            let hook_says_held = self.last_down[idx]
+                .is_some_and(|at| now.saturating_duration_since(at) < HELD_EVIDENCE);
+            if !self.confirmed[idx] && hook_says_held {
+                continue;
+            }
+            self.member_down[idx] = false;
+            self.confirmed[idx] = false;
+            self.last_down[idx] = None;
+        }
+        if !self.member_down.iter().all(|d| *d) {
+            self.engaged = false;
+        }
+        self.none_down()
     }
 
     /// An auto-repeat just proved this member is held. If the key state

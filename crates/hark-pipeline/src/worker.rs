@@ -119,6 +119,10 @@ pub(crate) struct Worker {
     /// retry from History instead of re-speaking. Memory only: never written
     /// to disk, never logged. At most one; see [`HeldClip`].
     pub held: Option<HeldClip>,
+    /// The final text of the most recent dictation (seeded from history at
+    /// startup when available), re-injected by the paste-last shortcut. Never
+    /// logged.
+    pub last_text: Option<String>,
 }
 
 /// The one long-lived worker loop. Exits when the hotkey listener drops its
@@ -182,6 +186,14 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
         }
         let edge = match input {
             WorkerInput::Edge(edge) => edge,
+            WorkerInput::PasteLast => {
+                paste_last_requested(&mut worker, state, hark_inject::inject);
+                continue;
+            }
+            WorkerInput::ClearLastText => {
+                worker.last_text = None;
+                continue;
+            }
             WorkerInput::RetryHeld => {
                 retry_requested(&mut worker, state);
                 continue;
@@ -213,6 +225,15 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
                 Event::Aborted
             }
             PttEvent::UpMissed => Event::PttUp { at_abs },
+            PttEvent::Cancel => {
+                if matches!(state, PipelineState::Recording { .. }) {
+                    log::debug!("push-to-talk hold cancelled by superseding shortcut");
+                    let _ = worker.events.send(PipelineEvent::Cancelled);
+                    Event::Aborted
+                } else {
+                    continue;
+                }
+            }
             // Advisory, not an edge: the state machine never sees it.
             PttEvent::Intercepted(key) => {
                 log::warn!(
@@ -560,6 +581,9 @@ fn dictate(
         return PipelineState::Idle;
     };
     let cleaned = shaped.cleaned;
+    if !cleaned.text.is_empty() {
+        worker.last_text = Some(cleaned.text.clone());
+    }
     let Some(result) = worker
         .control
         .inject(|| inject(&cleaned.text, &worker.inject))
@@ -606,6 +630,54 @@ fn dictate(
                 detail: e.to_string(),
             });
             advance(state, Event::Aborted).0
+        }
+    }
+}
+
+/// Re-inject the last dictated transcript when the paste-last shortcut fires.
+/// Serialized through `RunControl::inject` so it cannot race a live dictation's
+/// clipboard transaction. Never duplicates history or stats.
+pub(super) fn paste_last_requested(
+    worker: &mut Worker,
+    state: PipelineState,
+    inject: impl FnOnce(&str, &InjectSettings) -> Result<(), hark_inject::InjectError>,
+) {
+    if !matches!(state, PipelineState::Idle) {
+        log::debug!("paste-last ignored while pipeline is busy");
+        return;
+    }
+    let Some(text) = worker.last_text.clone().filter(|t| !t.is_empty()) else {
+        log::info!("paste-last shortcut pressed with no prior dictation");
+        return;
+    };
+    if !worker.control.start_cycle() {
+        log::debug!("paste-last declined: another dictation cycle is active");
+        return;
+    }
+    let chars = text.chars().count();
+    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        worker.control.inject(|| inject(&text, &worker.inject))
+    }));
+    worker.control.finish_cycle();
+    match attempt {
+        Ok(Some(Ok(()))) => {
+            log::info!("re-injected last dictation: {chars} chars");
+            let _ = worker.events.send(PipelineEvent::PastedLast);
+        }
+        Ok(Some(Err(e))) => {
+            log::error!("re-injecting last dictation failed ({chars} chars): {e}");
+            let _ = worker.events.send(PipelineEvent::Failed {
+                stage: FailStage::Inject,
+                detail: e.to_string(),
+            });
+        }
+        Ok(None) => {}
+        Err(_) => {
+            log::error!("re-injecting last dictation panicked");
+            let _ = worker.events.send(PipelineEvent::Failed {
+                stage: FailStage::Internal,
+                detail: "pasting the last dictation failed unexpectedly".to_string(),
+            });
         }
     }
 }

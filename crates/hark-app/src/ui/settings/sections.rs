@@ -192,11 +192,10 @@ impl SettingsPage {
 
     pub(super) fn audio_section(&mut self, ui: &mut Ui, pipeline: &mut PipelineController) {
         theme::card(ui, |ui| {
-            if matches!(
-                hotkey::section(ui, &mut self.draft, &mut self.hotkey, pipeline),
-                capture::HotkeyAction::StartRequested
-            ) {
-                self.hotkey.begin(ui.ctx(), pipeline);
+            if let capture::HotkeyAction::StartRequested(target) =
+                hotkey::section(ui, &mut self.draft, &mut self.hotkey, pipeline)
+            {
+                self.hotkey.begin(target, ui.ctx(), pipeline);
             }
         });
         ui.add_space(theme::SECTION_GAP);

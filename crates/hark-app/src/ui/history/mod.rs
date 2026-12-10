@@ -34,6 +34,8 @@ pub enum Intent {
     UndoAdd,
     /// Stop reporting that add.
     DismissAdded,
+    /// User cleared all history entries; forget cached last-dictation text.
+    Cleared,
 }
 
 pub struct HistoryPage {
@@ -146,16 +148,21 @@ impl HistoryPage {
         {
             self.expanded = None;
         }
+        let mut cleared = false;
         if let Some(confirm) = &mut self.confirm {
             match confirm.show(ui, "history-clear") {
                 Some(true) => {
                     storage.send(StorageCmd::ClearEntries);
                     self.expanded = None;
                     self.confirm = None;
+                    cleared = true;
                 }
                 Some(false) => self.confirm = None,
                 None => {}
             }
+        }
+        if cleared {
+            return Some(Intent::Cleared);
         }
         match (requested_term, notice) {
             (Some(term), _) => Some(Intent::AddTerm(term)),

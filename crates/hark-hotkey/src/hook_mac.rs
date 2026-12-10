@@ -59,14 +59,8 @@ impl State {
     /// Only releases are manufactured; another physical press is required.
     fn release_all(&mut self) {
         if let Some(tracker) = &mut self.tracker {
-            for key in crate::ALL_KEYS {
-                for event in tracker
-                    .on_event(key, false, false, |_| false, Instant::now())
-                    .into_iter()
-                    .flatten()
-                {
-                    self.disconnected |= !self.sink.send(event);
-                }
+            if let Some(event) = tracker.release_all(Instant::now()) {
+                self.disconnected |= !self.sink.send(event);
             }
         }
     }
@@ -158,27 +152,32 @@ pub(crate) fn spawn_listener(
     swallow_locks: bool,
     tx: mpsc::Sender<PttEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(chord, swallow_locks, None, Sink::Dictation(tx))
+    spawn_routed(chord, swallow_locks, None, None, Sink::Dictation(tx))
 }
 
 pub(crate) fn spawn_shared_listener(
     chord: PttChord,
     swallow_locks: bool,
     meeting: Option<PttChord>,
+    paste_last: Option<PttChord>,
     tx: mpsc::Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(chord, swallow_locks, meeting, Sink::Shared(tx))
+    spawn_routed(chord, swallow_locks, meeting, paste_last, Sink::Shared(tx))
 }
 
 fn spawn_routed(
     chord: PttChord,
     swallow_locks: bool,
     meeting: Option<PttChord>,
+    paste_last: Option<PttChord>,
     sink: Sink,
 ) -> Result<ListenerHandle, HotkeyError> {
     validate_chord(&chord)?;
     if let Some(meeting) = &meeting {
         validate_chord(meeting)?;
+    }
+    if let Some(paste_last) = &paste_last {
+        validate_chord(paste_last)?;
     }
     if swallow_locks {
         log::debug!("macOS observes shortcuts without changing system lock-key behavior");
@@ -187,7 +186,7 @@ fn spawn_routed(
     let (capture_tx, capture_rx) = mpsc::channel();
     let tap = Arc::new(CaptureTap::new(capture_tx, alive.clone()));
     let mut handle = spawn_hook(
-        Some(ShortcutTracker::new(chord, false, meeting)),
+        Some(ShortcutTracker::new(chord, false, meeting, paste_last)),
         sink,
         Some(tap.clone()),
         alive,
@@ -362,6 +361,7 @@ mod tests {
                     PttChord::parse("F12").unwrap(),
                     false,
                     Some(PttChord::parse("F13").unwrap()),
+                    None,
                 )),
                 sink: Sink::Shared(tx),
                 tap: Some(tap),

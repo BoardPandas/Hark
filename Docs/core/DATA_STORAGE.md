@@ -21,7 +21,7 @@ The following files were used as evidence for this page:
 - [crates/hark-store/tests/store.rs:1-557](../../crates/hark-store/tests/store.rs#L1-L557)
 - [crates/hark-app/src/storage/mod.rs:1-297](../../crates/hark-app/src/storage/mod.rs#L1-L297)
 - [crates/hark-app/src/storage/meetings.rs](../../crates/hark-app/src/storage/meetings.rs)
-- [crates/hark-app/src/pipeline.rs:504-563](../../crates/hark-app/src/pipeline.rs#L504-L563)
+- [crates/hark-app/src/pipeline.rs:541-600](../../crates/hark-app/src/pipeline.rs#L541-L600)
 - [crates/hark-app/src/app.rs](../../crates/hark-app/src/app.rs)
 - [crates/hark-config/src/lib.rs](../../crates/hark-config/src/lib.rs)
 - [crates/hark-config/src/load_save.rs](../../crates/hark-config/src/load_save.rs)
@@ -66,9 +66,9 @@ The same database also holds meeting transcripts and notes (migration 004; see [
 | macOS | `~/Library/Application Support/hark` |
 | Linux | `$XDG_DATA_HOME/hark` when that variable is absolute; otherwise `~/.local/share/hark` |
 
-The platform resolution lives in `default_data_dir`; if no OS data directory can be resolved, startup disables history and stats for that session without disabling dictation ([hark-config lib.rs:286-316](../../crates/hark-config/src/lib.rs#L286-L316), [app.rs](../../crates/hark-app/src/app.rs)).
+The platform resolution lives in `default_data_dir`; if no OS data directory can be resolved, startup disables history and stats for that session without disabling dictation ([hark-config lib.rs:336-363](../../crates/hark-config/src/lib.rs#L336-L363), [app.rs](../../crates/hark-app/src/app.rs)).
 
-Sources: [crates/hark-store/src/lib.rs:1-17](../../crates/hark-store/src/lib.rs#L1-L17), [crates/hark-store/src/lib.rs:148-265](../../crates/hark-store/src/lib.rs#L148-L265), [crates/hark-config/src/lib.rs:286-316](../../crates/hark-config/src/lib.rs#L286-L316), [crates/hark-app/src/app.rs](../../crates/hark-app/src/app.rs)
+Sources: [crates/hark-store/src/lib.rs:1-17](../../crates/hark-store/src/lib.rs#L1-L17), [crates/hark-store/src/lib.rs:148-265](../../crates/hark-store/src/lib.rs#L148-L265), [crates/hark-config/src/lib.rs:336-363](../../crates/hark-config/src/lib.rs#L336-L363), [crates/hark-app/src/app.rs](../../crates/hark-app/src/app.rs)
 <!-- END:AUTOGEN hark_05_data_storage_overview -->
 
 ---
@@ -185,7 +185,7 @@ Sources: [store lifecycle](../../crates/hark-store/src/lib.rs), [Insights types]
 <!-- BEGIN:AUTOGEN hark_05_data_storage_retention -->
 ## Retention and Pruning
 
-`Retention` combines `max_entries` and `max_age_days`; configuration validation requires both to be at least one, while the store simply executes the supplied policy. Defaults are 1,000 entries and 90 days ([lib.rs:134-142](../../crates/hark-store/src/lib.rs#L134-L142), [hark-config lib.rs:221-230](../../crates/hark-config/src/lib.rs#L221-L230), [hark-config history.rs:18-28](../../crates/hark-config/src/history.rs#L18-L28)).
+`Retention` combines `max_entries` and `max_age_days`; configuration validation requires both to be at least one, while the store simply executes the supplied policy. Defaults are 1,000 entries and 90 days ([lib.rs:134-142](../../crates/hark-store/src/lib.rs#L134-L142), [hark-config lib.rs:267-276](../../crates/hark-config/src/lib.rs#L267-L276), [hark-config history.rs:18-28](../../crates/hark-config/src/history.rs#L18-L28)).
 
 `Store::prune` applies both rules in one transaction:
 
@@ -212,7 +212,7 @@ Sources: [crates/hark-store/src/lib.rs:134-142](../../crates/hark-store/src/lib.
 
 `Record` carries the capture and retention policy from the pipeline run that produced it. The worker stamps the record at persistence time, writes it, then prunes. The numeric correction and optional app fields are carried directly with `DictationRecord`. A `Record` originates only from the post-injection `PipelineEvent::Injected`, so a storage failure cannot undo or block text that has already reached the focused application ([storage/mod.rs:35-96](../../crates/hark-app/src/storage/mod.rs#L35-L96), [storage/mod.rs:230-293](../../crates/hark-app/src/storage/mod.rs#L230-L293), [events.rs:95-96](../../crates/hark-pipeline/src/events.rs#L95-L96)).
 
-Two other events carry a record whose text never reached the cursor: `NotPasted` (the paste failed) and `Recovered` (a retry of a held clip, which is never pasted). The event pump's `storage_command` turns those into `StorageCmd::RecordUndelivered`, which the worker writes with `delivered = false` and then prunes. It is sent only when history capture is on, so it has no `capture` flag: with capture off nothing is stored, and the History banner's Copy button works from memory instead. An `Injected` record is sent whatever the capture setting, because its counters still tick ([pipeline.rs:504-526](../../crates/hark-app/src/pipeline.rs#L504-L526), [storage/mod.rs:45-53](../../crates/hark-app/src/storage/mod.rs#L45-L53), [storage/mod.rs:244-249](../../crates/hark-app/src/storage/mod.rs#L244-L249), [events.rs:99-118](../../crates/hark-pipeline/src/events.rs#L99-L118)). The worker's tests pin both halves: an undelivered record is a flagged row and no statistic, and an ordinary record is marked delivered ([storage/mod.rs:392-427](../../crates/hark-app/src/storage/mod.rs#L392-L427)).
+Two other events carry a record whose text never reached the cursor: `NotPasted` (the paste failed) and `Recovered` (a retry of a held clip, which is never pasted). The event pump's `storage_command` turns those into `StorageCmd::RecordUndelivered`, which the worker writes with `delivered = false` and then prunes. It is sent only when history capture is on, so it has no `capture` flag: with capture off nothing is stored, and the History banner's Copy button works from memory instead. An `Injected` record is sent whatever the capture setting, because its counters still tick (`PastedLast` and `Cancelled` emit no storage command so re-pasting the last dictation never duplicates history or stats) ([pipeline.rs:546-563](../../crates/hark-app/src/pipeline.rs#L546-L563), [storage/mod.rs:45-53](../../crates/hark-app/src/storage/mod.rs#L45-L53), [storage/mod.rs:244-249](../../crates/hark-app/src/storage/mod.rs#L244-L249), [events.rs:97-126](../../crates/hark-pipeline/src/events.rs#L97-L126)). Startup also reads the single newest History entry when `history.capture` is enabled to seed the pipeline's in-memory last dictation for the paste-last shortcut, and clearing History clears that cached text ([app.rs](../../crates/hark-app/src/app.rs), [pipeline.rs](../../crates/hark-app/src/pipeline.rs)). The worker's tests pin both halves: an undelivered record is a flagged row and no statistic, and an ordinary record is marked delivered ([storage/mod.rs:392-427](../../crates/hark-app/src/storage/mod.rs#L392-L427)).
 
 Home/Insights caches re-query when generation, selected range, local date, or text-analysis choice changes. An obsolete reply is discarded rather than overwriting a newer range. Foreground-app collection is a separate opt-in one-shot worker query at engagement; injection never waits for it. Late, unavailable, unsupported, or disabled app identity remains unknown. No extra permissions, window titles, or provider calls are introduced for Insights ([cache](../../crates/hark-app/src/ui/insights_cache.rs), [app probe](../../crates/hark-pipeline/src/foreground.rs)).
 
@@ -224,7 +224,7 @@ Shutdown is bounded. Dropping `StorageHandle` removes its sender and normally jo
 
 Meeting deletion has an explicit reply channel. The worker deletes the recording directory before the database row, treating only an already-absent recording directory as benign. Filesystem failure preserves the meeting row and its relation to any remaining audio, permitting a retry instead of leaving unknown orphaned audio. Filesystem removal and the database write are not one transaction: partial audio removal cannot be undone, and a later database failure is reported separately so a retry can finish the row deletion. The worker wakes the root viewport even when deletion fails without changing the generation; the detail view waits for acknowledgement before claiming success ([deletion implementation and fixtures](../../crates/hark-app/src/storage/meetings.rs), [worker wakeup](../../crates/hark-app/src/storage/mod.rs), [UI reply handling](../../crates/hark-app/src/ui/meetings/detail.rs)).
 
-Sources: [crates/hark-app/src/storage/mod.rs:1-297](../../crates/hark-app/src/storage/mod.rs#L1-L297), [crates/hark-app/src/storage/mod.rs:340-427](../../crates/hark-app/src/storage/mod.rs#L340-L427), [crates/hark-app/src/storage/meetings.rs](../../crates/hark-app/src/storage/meetings.rs), [crates/hark-app/src/pipeline.rs:504-563](../../crates/hark-app/src/pipeline.rs#L504-L563), [crates/hark-pipeline/src/events.rs:82-124](../../crates/hark-pipeline/src/events.rs#L82-L124)
+Sources: [crates/hark-app/src/storage/mod.rs:1-297](../../crates/hark-app/src/storage/mod.rs#L1-L297), [crates/hark-app/src/storage/mod.rs:340-427](../../crates/hark-app/src/storage/mod.rs#L340-L427), [crates/hark-app/src/storage/meetings.rs](../../crates/hark-app/src/storage/meetings.rs), [crates/hark-app/src/pipeline.rs:541-600](../../crates/hark-app/src/pipeline.rs#L541-L600), [crates/hark-pipeline/src/events.rs:82-132](../../crates/hark-pipeline/src/events.rs#L82-L132)
 <!-- END:AUTOGEN hark_05_data_storage_integration -->
 
 ---

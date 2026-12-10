@@ -84,11 +84,15 @@ fn meeting_toggle_never_waits_for_dictation_to_drain_its_input() {
     let (ptt_tx, ptt_rx) = mpsc::channel();
     let meetings = spawn_shortcut_pump(rx, ptt_tx, egui::Context::default()).unwrap();
     tx.send(ShortcutEvent::Dictation(PttEvent::Down)).unwrap();
+    tx.send(ShortcutEvent::Dictation(PttEvent::Cancel)).unwrap();
+    tx.send(ShortcutEvent::PasteLast).unwrap();
     tx.send(ShortcutEvent::MeetingToggle).unwrap();
     meetings
         .recv_timeout(std::time::Duration::from_secs(1))
         .unwrap();
-    assert_eq!(ptt_rx.try_recv(), Ok(PttEvent::Down));
+    assert_eq!(ptt_rx.try_recv(), Ok(DictationInput::Ptt(PttEvent::Down)));
+    assert_eq!(ptt_rx.try_recv(), Ok(DictationInput::Ptt(PttEvent::Cancel)));
+    assert_eq!(ptt_rx.try_recv(), Ok(DictationInput::PasteLast));
     drop(tx);
     assert_eq!(
         ptt_rx.recv_timeout(std::time::Duration::from_secs(1)),
@@ -429,4 +433,43 @@ fn pump_without_storage_still_forwards_events() {
     pipeline_tx.send(PipelineEvent::Injected(record())).unwrap();
     drop(pipeline_tx);
     assert_eq!(ui_rx.iter().count(), 1);
+}
+
+#[test]
+fn paste_last_and_cancel_return_to_idle_without_writing_history_or_stats() {
+    let policy = RecordPolicy {
+        capture: true,
+        retention: hark_store::Retention {
+            max_entries: 100,
+            max_age_days: 30,
+        },
+    };
+    assert!(storage_command(&PipelineEvent::PastedLast, &policy).is_none());
+    assert!(storage_command(&PipelineEvent::Cancelled, &policy).is_none());
+    assert!(matches!(
+        next_status(PipelineEvent::PastedLast),
+        Some(PipelineStatus::Idle)
+    ));
+    assert!(matches!(
+        next_status(PipelineEvent::Cancelled),
+        Some(PipelineStatus::Idle)
+    ));
+
+    let (tx, rx) = mpsc::channel();
+    let mut controller = PipelineController::new(None);
+    controller.events = Some(rx);
+    tx.send(PipelineEvent::Injected(record())).unwrap();
+    controller.drain_events();
+    assert_eq!(controller.last_text.as_deref(), Some("final"));
+    assert_eq!(controller.injected_count(), 1);
+
+    // PastedLast does not increment injected_count; stop() preserves last_text;
+    // clear_last_text() forgets it.
+    tx.send(PipelineEvent::PastedLast).unwrap();
+    controller.drain_events();
+    assert_eq!(controller.injected_count(), 1);
+    controller.stop();
+    assert_eq!(controller.last_text.as_deref(), Some("final"));
+    controller.clear_last_text();
+    assert_eq!(controller.last_text, None);
 }

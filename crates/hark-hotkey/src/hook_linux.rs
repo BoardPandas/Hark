@@ -505,6 +505,7 @@ pub(crate) fn spawn_shared_listener(
     chord: PttChord,
     swallow_locks: bool,
     meeting: Option<PttChord>,
+    paste_last: Option<PttChord>,
     tx: Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
     if swallow_locks {
@@ -516,6 +517,7 @@ pub(crate) fn spawn_shared_listener(
     for (label, chord) in [("push-to-talk", &chord)]
         .into_iter()
         .chain(meeting.as_ref().map(|c| ("meeting", c)))
+        .chain(paste_last.as_ref().map(|c| ("paste-last", c)))
     {
         for key in unmappable(chord) {
             log::warn!(
@@ -529,7 +531,7 @@ pub(crate) fn spawn_shared_listener(
     let mut handle = spawn_loop(
         "hark-hotkey",
         Mode::Shortcuts {
-            tracker: ShortcutTracker::new(chord, swallow_locks, meeting),
+            tracker: ShortcutTracker::new(chord, swallow_locks, meeting, paste_last),
             tx,
             tap: shared.clone(),
         },
@@ -857,6 +859,7 @@ mod tests {
                 PttChord::parse("LCtrl+F12").unwrap(),
                 false,
                 Some(PttChord::parse("LCtrl+F11").unwrap()),
+                None,
             ),
             tx,
             tap: Arc::new(std::sync::OnceLock::new()),

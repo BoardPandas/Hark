@@ -44,7 +44,7 @@ pub enum HotkeyError {
     Chord(#[from] ChordParseError),
     #[error("cannot install the keyboard hook: {0}")]
     Install(String),
-    #[error("meeting shortcut conflicts with push-to-talk; neither chord may contain all keys of the other")]
+    #[error("shortcuts conflict with each other; adjust the overlapping keybind")]
     ConflictingChords,
     #[error("push-to-talk is not implemented for this platform yet")]
     UnsupportedPlatform,
@@ -284,35 +284,45 @@ pub fn spawn_listener(
     }
 }
 
-/// One native listener for dictation and the optional meeting toggle. The
-/// caller owns routing, so an unavailable dictation provider cannot disable
-/// meeting shortcuts. Meeting capture is supported on Windows, Linux, and
-/// macOS; other platforms keep their existing dictation listener and never
-/// emit meeting toggles.
+/// One native listener for dictation, the optional meeting toggle, and the
+/// optional paste-last shortcut. The caller owns routing, so an unavailable
+/// dictation provider cannot disable meeting shortcuts.
 pub fn spawn_shared_listener(
     chord: PttChord,
     swallow_locks: bool,
     meeting: Option<PttChord>,
+    paste_last: Option<PttChord>,
     tx: Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
     if meeting.as_ref().is_some_and(|m| chord.conflicts_with(m)) {
         return Err(HotkeyError::ConflictingChords);
     }
+    if paste_last
+        .as_ref()
+        .is_some_and(|p| p.conflicts_as_paste_last(&chord))
+    {
+        return Err(HotkeyError::ConflictingChords);
+    }
+    if let (Some(m), Some(p)) = (&meeting, &paste_last) {
+        if m.conflicts_with(p) {
+            return Err(HotkeyError::ConflictingChords);
+        }
+    }
     #[cfg(windows)]
     {
-        hook_win::spawn_shared_listener(chord, swallow_locks, meeting, tx)
+        hook_win::spawn_shared_listener(chord, swallow_locks, meeting, paste_last, tx)
     }
     #[cfg(target_os = "macos")]
     {
-        hook_mac::spawn_shared_listener(chord, swallow_locks, meeting, tx)
+        hook_mac::spawn_shared_listener(chord, swallow_locks, meeting, paste_last, tx)
     }
     #[cfg(target_os = "linux")]
     {
-        hook_linux::spawn_shared_listener(chord, swallow_locks, meeting, tx)
+        hook_linux::spawn_shared_listener(chord, swallow_locks, meeting, paste_last, tx)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        let _ = meeting;
+        let _ = (meeting, paste_last);
         let (ptt_tx, ptt_rx) = std::sync::mpsc::channel();
         let listener = spawn_listener(chord, swallow_locks, ptt_tx)?;
         std::thread::Builder::new()

@@ -45,6 +45,10 @@ kind = "deepgram"    # deepgram | openai | gemini | openai-compatible
 # Push-to-talk chord: hold ALL listed keys to record, release any to stop.
 # "+"-separated key names, e.g. "LCtrl+LWin", "RCtrl", "F13".
 ptt_key = "LCtrl+LWin"
+# Optional shortcut to re-paste the last dictation without overwriting your
+# clipboard. Omit to follow push-to-talk + V (LCtrl+LWin+V above); set to ""
+# to disable.
+# paste_last_key = "LCtrl+LWin+V"
 
 [audio]
 preroll_ms = 300      # audio kept from before the chord registers

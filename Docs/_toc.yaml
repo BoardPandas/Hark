@@ -890,6 +890,9 @@ pages:
     source_files:
       - "crates/hark-inject/src/lib.rs"
       - "crates/hark-inject/src/clipboard.rs"
+      - "crates/hark-inject/src/clipboard_win.rs"
+      - "crates/hark-inject/src/clipboard_mac.rs"
+      - "crates/hark-inject/src/clipboard_arboard.rs"
       - "crates/hark-inject/src/keys.rs"
     sections:
       - id: hark_10_text_injection_overview
@@ -902,6 +905,9 @@ pages:
         autogen: true
         source_files:
           - "crates/hark-inject/src/clipboard.rs"
+          - "crates/hark-inject/src/clipboard_win.rs"
+          - "crates/hark-inject/src/clipboard_mac.rs"
+          - "crates/hark-inject/src/clipboard_arboard.rs"
         diagrams_needed: false
         diagram_types: []
       - id: hark_10_text_injection_keys
@@ -1010,6 +1016,9 @@ pages:
       - "crates/hark-app/src/pipeline.rs"
       - "crates/hark-app/src/ui/stats.rs"
       - "crates/hark-app/src/ui/settings/mod.rs"
+      - "crates/hark-app/src/ui/settings/hotkey.rs"
+      - "crates/hark-app/src/ui/settings/capture.rs"
+      - "crates/hark-app/src/ui/settings/sections.rs"
       - "crates/hark-app/src/ui/settings/live_rows.rs"
       - "crates/hark-app/src/theme/*.rs"
       - "crates/hark-app/assets/README.md"

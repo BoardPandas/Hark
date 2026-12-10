@@ -23,6 +23,7 @@ mod worker;
 
 pub use events::{DictationRecord, FailStage, PipelineEvent};
 pub use hark_audio::LevelMeter;
+pub use input::DictationInput;
 pub use retry::should_retry;
 pub use route::{batch_stt_route, provider_config, stt_route};
 pub use state::{advance, Action, Event, PipelineState};
@@ -100,6 +101,12 @@ impl PipelineHandle {
     /// Drop the held clip. No reply: the UI has already let go of it.
     pub fn dismiss_held_clip(&self) {
         self.send_command(input::WorkerInput::DismissHeld);
+    }
+
+    /// Forget the cached last dictation text (for example after clearing
+    /// History).
+    pub fn clear_last_text(&self) {
+        self.send_command(input::WorkerInput::ClearLastText);
     }
 
     fn send_command(&self, command: input::WorkerInput) {
@@ -202,26 +209,30 @@ pub fn run(
     api_key: String,
     events: mpsc::Sender<PipelineEvent>,
 ) -> Result<PipelineHandle, PipelineError> {
-    run_inner(settings, api_key, events, None)
+    run_inner(settings, api_key, events, None, None)
 }
 
 /// Start dictation with an externally owned shortcut source. The desktop app
-/// uses this to share one hook with meetings, even when dictation is unavailable.
+/// uses this to share one hook with meetings and paste-last, even when
+/// dictation is unavailable. `initial_last_text` seeds the paste-last slot so
+/// it survives restarts and settings saves.
 /// The caller must close the input sender before dropping the returned handle.
 pub fn run_with_input(
     settings: &Settings,
     api_key: String,
     events: mpsc::Sender<PipelineEvent>,
-    input: mpsc::Receiver<hark_hotkey::PttEvent>,
+    input: mpsc::Receiver<DictationInput>,
+    initial_last_text: Option<String>,
 ) -> Result<PipelineHandle, PipelineError> {
-    run_inner(settings, api_key, events, Some(input))
+    run_inner(settings, api_key, events, Some(input), initial_last_text)
 }
 
 fn run_inner(
     settings: &Settings,
     api_key: String,
     events: mpsc::Sender<PipelineEvent>,
-    input: Option<mpsc::Receiver<hark_hotkey::PttEvent>>,
+    input: Option<mpsc::Receiver<DictationInput>>,
+    initial_last_text: Option<String>,
 ) -> Result<PipelineHandle, PipelineError> {
     let chord = hark_hotkey::PttChord::parse(&settings.hotkey.ptt_key)
         .map_err(hark_hotkey::HotkeyError::from)?;
@@ -288,10 +299,34 @@ fn run_inner(
     let (listener, ptt_rx) = match input {
         Some(input) => (None, input),
         None => {
-            let (ptt_tx, ptt_rx) = mpsc::channel();
-            let listener =
-                hark_hotkey::spawn_listener(chord, settings.hotkey.swallow_lock_keys, ptt_tx)?;
-            (Some(listener), ptt_rx)
+            let paste_last = settings
+                .effective_paste_last_chord()
+                .map_err(|e| PipelineError::Config(e.to_string()))?;
+            let (shortcut_tx, shortcut_rx) = mpsc::channel();
+            let listener = hark_hotkey::spawn_shared_listener(
+                chord,
+                settings.hotkey.swallow_lock_keys,
+                None,
+                paste_last,
+                shortcut_tx,
+            )?;
+            let (dict_tx, dict_rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("hark-standalone-shortcuts".into())
+                .spawn(move || {
+                    for ev in shortcut_rx {
+                        let mapped = match ev {
+                            hark_hotkey::ShortcutEvent::Dictation(e) => DictationInput::Ptt(e),
+                            hark_hotkey::ShortcutEvent::PasteLast => DictationInput::PasteLast,
+                            hark_hotkey::ShortcutEvent::MeetingToggle => continue,
+                        };
+                        if dict_tx.send(mapped).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .map_err(|e| PipelineError::Config(format!("cannot route shortcuts: {e}")))?;
+            (Some(listener), dict_rx)
         }
     };
 
@@ -324,6 +359,7 @@ fn run_inner(
         control: control.clone(),
         discontinuities,
         held: None,
+        last_text: initial_last_text.filter(|t| !t.is_empty()),
     };
     let (done_tx, worker_done) = mpsc::channel();
     let worker = std::thread::Builder::new()

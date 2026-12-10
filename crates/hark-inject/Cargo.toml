@@ -4,13 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Hark text injection: clipboard stash/set/paste/restore with bounded retries, plus an enigo char-typing fallback for paste-hostile fields."
+description = "Hark text injection: full-fidelity clipboard stash/set/paste/restore with bounded retries, plus an enigo char-typing fallback for paste-hostile fields."
 
 [dependencies]
-# Text-only clipboard round-trip; image-data (a default feature) is unused, so
-# drop it. Known v1 limitation: set_text clears non-text formats, so images/
-# RTF/HTML on the clipboard before dictation are not preserved (spec §12).
-arboard = { version = "3.7.0", default-features = false }
 # default-features = false drops the X11 stack on Windows/macOS (spec §2.4).
 # Pinned: the LLKHF_INJECTED contract has regressed across enigo versions
 # before (RustDesk #14667); a real-HW test asserts our hook ignores our own
@@ -18,6 +14,34 @@ arboard = { version = "3.7.0", default-features = false }
 enigo = { version = "0.6.1", default-features = false }
 log = "0.4"
 thiserror = "2"
+
+# Native Win32 clipboard APIs for full-fidelity multi-format snapshot/restore
+# (text, images, files, HTML/RTF, custom formats) and Win+V history control on
+# restore. Same windows-rs pin as the rest of the workspace.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+] }
+
+# Native NSPasteboard multi-item snapshot/restore on macOS. Same objc2 pins as
+# hark-pipeline / hark-autostart.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSPasteboard",
+    "NSPasteboardItem",
+] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSData",
+    "NSEnumerator",
+    "NSString",
+] }
 
 # Linux is a ship target as of 0.36.0. enigo refuses to build unless a backend
 # is named, so name the pure-Rust one (x11rb needs no C libraries); it drives
@@ -29,12 +53,11 @@ thiserror = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 enigo = { version = "0.6.1", default-features = false, features = ["x11rb"] }
 evdev = "0.13.2"
-
 # The clipboard itself is display-server-specific too: arboard's default build
 # speaks X11 only, and a Wayland-native app that never touched X would find the
 # clipboard empty. `wayland-data-control` adds the wlr-data-control path, which
 # arboard prefers when WAYLAND_DISPLAY is set and falls back from on X11.
-[target.'cfg(target_os = "linux")'.dependencies.arboard]
-version = "3.6.1"
-default-features = false
-features = ["wayland-data-control"]
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+
+[target.'cfg(not(any(windows, target_os = "macos", target_os = "linux")))'.dependencies]
+arboard = { version = "3.7.0", default-features = false }

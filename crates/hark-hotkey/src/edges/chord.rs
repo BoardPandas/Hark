@@ -60,11 +60,91 @@ impl PttChord {
         &self.keys
     }
 
+    /// Return a new chord with `key` appended, if it is not already present
+    /// and the resulting chord stays within the 4-key maximum.
+    pub fn with_key(&self, key: PttKeyCode) -> Option<PttChord> {
+        if self.keys.contains(&key) || self.keys.len() >= 4 {
+            return None;
+        }
+        let mut keys = self.keys.clone();
+        keys.push(key);
+        Some(PttChord { keys })
+    }
+
     /// Whether either chord can engage while pressing the other. Trackers
     /// ignore unrelated keys, so equality and subset/superset both conflict.
     pub fn conflicts_with(&self, other: &Self) -> bool {
         self.keys.iter().all(|key| other.keys.contains(key))
             || other.keys.iter().all(|key| self.keys.contains(key))
+    }
+
+    /// Whether `self` (as a paste-last shortcut) conflicts with push-to-talk.
+    ///
+    /// Equality and subsets of `ptt` conflict (pressing push-to-talk would
+    /// always trigger paste-last instead). A strict *superset* of `ptt` (such
+    /// as `LCtrl+LWin+V` over `LCtrl+LWin`) is explicitly allowed: pressing the
+    /// extra key cancels the in-progress push-to-talk hold and triggers
+    /// paste-last once every key is released.
+    pub fn conflicts_as_paste_last(&self, ptt: &Self) -> bool {
+        self.keys.iter().all(|key| ptt.keys.contains(key))
+    }
+
+    /// Whether this chord is bare system paste (`Ctrl+V` on Windows/Linux,
+    /// `Command+V` on macOS) with no extra modifier/key.
+    pub fn is_bare_system_paste(&self) -> bool {
+        let has_paste_modifier = self.keys.iter().any(|k| {
+            if cfg!(target_os = "macos") {
+                matches!(k, PttKeyCode::LWin | PttKeyCode::RWin)
+            } else {
+                matches!(k, PttKeyCode::LCtrl | PttKeyCode::RCtrl)
+            }
+        });
+        self.keys.len() == 2 && has_paste_modifier && self.keys.contains(&PttKeyCode::V)
+    }
+
+    /// Whether a paste-last chord is safe to bind.
+    ///
+    /// Differs from [`Self::rejection`] in two deliberate ways:
+    /// - 3+ key chords that include `Ctrl+V` / `Command+V` (such as the
+    ///   default `LCtrl+LWin+V`) are allowed because paste-last fires only
+    ///   after all keys are released and Hark ignores its own injected `Ctrl+V`.
+    ///   Bare `Ctrl+V` / `Command+V` is still refused so system paste stays
+    ///   intact.
+    /// - A dedicated key (F-key or lock key) combined with a letter (such as
+    ///   `F13+V` derived from an `F13` push-to-talk chord) is allowed because
+    ///   nobody holds F13 while writing prose.
+    pub fn paste_last_rejection(&self) -> Option<Rejected> {
+        if let [only] = self.keys[..] {
+            if only.is_modifier() {
+                return Some(Rejected::LoneModifier(only));
+            }
+        }
+        if self.is_bare_system_paste() {
+            return Some(Rejected::CollidesWithInjection);
+        }
+        if self
+            .keys
+            .iter()
+            .any(|k| k.is_command_modifier() || matches!(k.class(), KeyClass::Dedicated))
+        {
+            return None;
+        }
+        let with_shift = self.keys.iter().any(|k| k.is_modifier());
+        if let Some(&key) = self
+            .keys
+            .iter()
+            .find(|k| matches!(k.class(), KeyClass::Typing))
+        {
+            return Some(Rejected::TypesText { key, with_shift });
+        }
+        if let Some(&key) = self
+            .keys
+            .iter()
+            .find(|k| matches!(k.class(), KeyClass::Navigation))
+        {
+            return Some(Rejected::MovesTheCaret { key, with_shift });
+        }
+        None
     }
 
     /// Why this chord cannot be bound, if it cannot.
@@ -315,5 +395,38 @@ mod tests {
         let c = PttChord::from_keys(vec![PttKeyCode::LCtrl, PttKeyCode::LWin]);
         assert_eq!(c.to_string(), "LCtrl+LWin");
         assert_eq!(PttChord::parse(&c.to_string()).unwrap(), c);
+    }
+
+    #[test]
+    fn paste_last_allows_ptt_plus_v_superset_and_refuses_bare_system_paste() {
+        let ptt = chord("LCtrl+LWin");
+        let paste = ptt.with_key(PttKeyCode::V).unwrap();
+        assert_eq!(paste.to_string(), "LCtrl+LWin+V");
+        assert!(!paste.conflicts_as_paste_last(&ptt));
+        assert_eq!(paste.paste_last_rejection(), None);
+
+        // Equality and subsets still conflict.
+        assert!(ptt.conflicts_as_paste_last(&ptt));
+        assert!(chord("LCtrl").conflicts_as_paste_last(&ptt));
+
+        // Bare system paste is still refused.
+        let bare = if cfg!(target_os = "macos") {
+            chord("LWin+V")
+        } else {
+            chord("LCtrl+V")
+        };
+        assert!(bare.is_bare_system_paste());
+        assert_eq!(
+            bare.paste_last_rejection(),
+            Some(Rejected::CollidesWithInjection)
+        );
+
+        // Dedicated key + V (e.g. F13 push-to-talk + V) is allowed.
+        let f13_v = chord("F13").with_key(PttKeyCode::V).unwrap();
+        assert_eq!(f13_v.paste_last_rejection(), None);
+
+        // 4-key PTT or PTT already containing V cannot append V.
+        assert_eq!(chord("LCtrl+LWin+LAlt+F12").with_key(PttKeyCode::V), None);
+        assert_eq!(chord("LAlt+V").with_key(PttKeyCode::V), None);
     }
 }

@@ -179,11 +179,21 @@ pub struct CaptureBuffer {
     down: Vec<PttKeyCode>,
     saw_any: bool,
     rejected: Option<Rejected>,
+    /// Whether this recorder is capturing the paste-last shortcut (which
+    /// permits 3+ key chords built on Ctrl+V / Cmd+V such as LCtrl+LWin+V).
+    paste_last: bool,
 }
 
 impl CaptureBuffer {
     pub fn new() -> CaptureBuffer {
         CaptureBuffer::default()
+    }
+
+    pub fn for_paste_last() -> CaptureBuffer {
+        CaptureBuffer {
+            paste_last: true,
+            ..CaptureBuffer::default()
+        }
     }
 
     /// Feed one raw edge. Returns `Some(chord)` once the user has pressed a
@@ -218,7 +228,12 @@ impl CaptureBuffer {
 
         let chord = PttChord::from_keys(std::mem::take(&mut self.held));
         self.saw_any = false;
-        if let Some(why) = chord.rejection() {
+        let rejection = if self.paste_last {
+            chord.paste_last_rejection()
+        } else {
+            chord.rejection()
+        };
+        if let Some(why) = rejection {
             self.rejected = Some(why);
             return None;
         }
@@ -586,5 +601,30 @@ mod tests {
         // Recording then proceeds normally.
         assert_eq!(b.on_event(PttKeyCode::F9, true), None);
         assert_eq!(b.on_event(PttKeyCode::F9, false), Some(chord("F9")));
+    }
+
+    #[test]
+    fn paste_last_capture_accepts_ptt_plus_v_and_refuses_bare_paste() {
+        let mut b = CaptureBuffer::for_paste_last();
+        b.on_event(PttKeyCode::LCtrl, true);
+        b.on_event(PttKeyCode::LWin, true);
+        b.on_event(PttKeyCode::V, true);
+        b.on_event(PttKeyCode::V, false);
+        b.on_event(PttKeyCode::LWin, false);
+        assert_eq!(
+            b.on_event(PttKeyCode::LCtrl, false),
+            Some(chord("LCtrl+LWin+V"))
+        );
+
+        let bare_mod = if cfg!(target_os = "macos") {
+            PttKeyCode::LWin
+        } else {
+            PttKeyCode::LCtrl
+        };
+        b.on_event(bare_mod, true);
+        b.on_event(PttKeyCode::V, true);
+        b.on_event(PttKeyCode::V, false);
+        assert_eq!(b.on_event(bare_mod, false), None);
+        assert_eq!(b.rejected(), Some(Rejected::CollidesWithInjection));
     }
 }

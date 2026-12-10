@@ -171,6 +171,7 @@ pub fn show(
                             }
                         }
                         Some(HistoryIntent::DismissAdded) => views.spellbook.dismiss_added(),
+                        Some(HistoryIntent::Cleared) => pipeline.clear_last_text(),
                         None => {}
                     }
                 }

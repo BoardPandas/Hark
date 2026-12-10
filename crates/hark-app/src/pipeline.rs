@@ -5,7 +5,7 @@
 use crate::storage::{self, RecordPolicy, StorageCmd};
 use crate::ui::history::recovery::{self, Recovery, Request};
 use hark_config::Settings;
-use hark_pipeline::{FailStage, LevelMeter, PipelineEvent, PipelineHandle};
+use hark_pipeline::{DictationInput, FailStage, LevelMeter, PipelineEvent, PipelineHandle};
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
@@ -73,10 +73,19 @@ pub struct PipelineController {
     /// the event stream and carries the page's retry/dismiss requests to the
     /// pipeline, which only this controller can reach.
     recovery: Arc<Recovery>,
+    /// Final text of the most recent dictation (seeded from history at startup
+    /// when capture is enabled), preserved across pipeline restarts so the
+    /// paste-last shortcut stays ready after settings saves. Never logged.
+    last_text: Option<String>,
 }
 
 impl PipelineController {
+    #[cfg(test)]
     pub fn new(storage: Option<Sender<StorageCmd>>) -> Self {
+        Self::with_last_text(storage, None)
+    }
+
+    pub fn with_last_text(storage: Option<Sender<StorageCmd>>, last_text: Option<String>) -> Self {
         PipelineController {
             listener: None,
             handle: None,
@@ -93,6 +102,15 @@ impl PipelineController {
             feedback: None,
             shortcut_warning: None,
             recovery: Arc::new(Recovery::default()),
+            last_text: last_text.filter(|t| !t.is_empty()),
+        }
+    }
+
+    /// Clear any cached last dictation text (e.g. after clearing History).
+    pub fn clear_last_text(&mut self) {
+        self.last_text = None;
+        if let Some(handle) = &self.handle {
+            handle.clear_last_text();
         }
     }
 
@@ -144,6 +162,9 @@ impl PipelineController {
         settings
             .validate_meeting_shortcut()
             .map_err(|e| e.to_string())?;
+        let paste_last = settings
+            .effective_paste_last_chord()
+            .map_err(|e| e.to_string())?;
         let chord =
             hark_hotkey::PttChord::parse(&settings.hotkey.ptt_key).map_err(|e| e.to_string())?;
         let meeting = meeting_chord(settings)?;
@@ -157,6 +178,7 @@ impl PipelineController {
                 // suppressing its lock key. The meeting chord always observes.
                 settings.hotkey.swallow_lock_keys && self.handle.is_some(),
                 meeting,
+                paste_last,
                 shortcut_tx,
             )
             .map_err(|e| e.to_string())?,
@@ -172,7 +194,7 @@ impl PipelineController {
         &mut self,
         settings: &Settings,
         ctx: &egui::Context,
-        input: Receiver<hark_hotkey::PttEvent>,
+        input: Receiver<DictationInput>,
     ) {
         // Every (re)start is a policy application point: retention changed
         // in a save takes effect now, and app startup prunes old entries
@@ -202,7 +224,7 @@ impl PipelineController {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        match hark_pipeline::run_with_input(settings, api_key, tx, input) {
+        match hark_pipeline::run_with_input(settings, api_key, tx, input, self.last_text.clone()) {
             Ok(handle) => {
                 // The record policy travels with this pipeline run: settings
                 // changes restart the pipeline, so the pump never needs a
@@ -293,8 +315,19 @@ impl PipelineController {
         self.forward_recovery_request();
         let Some(rx) = &self.events else { return };
         while let Ok(event) = rx.try_recv() {
-            if matches!(event, PipelineEvent::Injected(_)) {
-                self.injected += 1;
+            match &event {
+                PipelineEvent::Injected(record) => {
+                    self.injected += 1;
+                    if !record.final_text.is_empty() {
+                        self.last_text = Some(record.final_text.clone());
+                    }
+                }
+                PipelineEvent::NotPasted { record, .. } | PipelineEvent::Recovered(record)
+                    if !record.final_text.is_empty() =>
+                {
+                    self.last_text = Some(record.final_text.clone());
+                }
+                _ => {}
             }
             self.recovery.observe(&event);
             if let PipelineEvent::ShortcutIntercepted { key } = &event {
@@ -406,7 +439,7 @@ fn meeting_chord(settings: &Settings) -> Result<Option<hark_hotkey::PttChord>, S
 /// on meeting toggles; each toggle wakes the root UI even while it is hidden.
 fn spawn_shortcut_pump(
     rx: Receiver<hark_hotkey::ShortcutEvent>,
-    dictation: Sender<hark_hotkey::PttEvent>,
+    dictation: Sender<DictationInput>,
     ctx: egui::Context,
 ) -> std::io::Result<Receiver<()>> {
     let (meetings, ui_rx) = mpsc::channel();
@@ -416,7 +449,10 @@ fn spawn_shortcut_pump(
             for event in rx {
                 match event {
                     hark_hotkey::ShortcutEvent::Dictation(event) => {
-                        let _ = dictation.send(event);
+                        let _ = dictation.send(DictationInput::Ptt(event));
+                    }
+                    hark_hotkey::ShortcutEvent::PasteLast => {
+                        let _ = dictation.send(DictationInput::PasteLast);
                     }
                     hark_hotkey::ShortcutEvent::MeetingToggle => {
                         if meetings.send(()).is_err() {
@@ -454,7 +490,9 @@ fn next_status(event: PipelineEvent) -> Option<PipelineStatus> {
         PipelineEvent::LoadingLocalModel => PipelineStatus::LoadingModel,
         // CP4 forwards the record to the storage thread; for now reaching
         // Idle is the whole story the footer needs.
-        PipelineEvent::Injected(_) => PipelineStatus::Idle,
+        PipelineEvent::Injected(_) | PipelineEvent::PastedLast | PipelineEvent::Cancelled => {
+            PipelineStatus::Idle
+        }
         PipelineEvent::ShortcutIntercepted { .. } => return None,
         // The words exist; only the paste failed. The detail stays out of the
         // line: it is an OS error summary, and the useful part is where the

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-10
+
+### Added
+- **Paste last dictation shortcut:** press push-to-talk + `V` (default `LCtrl+LWin+V`, automatically tracking custom push-to-talk chords) to re-insert your most recent dictation at the cursor without overwriting your clipboard or duplicating History/Insights stats. Customizable (record, type, clear, or reset) under **Settings → Audio & shortcut**.
+
+### Changed
+- **Full-fidelity clipboard preservation during dictation paste:** Hark now snapshots and restores all safe clipboard formats (plain text, HTML, RTF, screenshots/images, copied files, and custom app formats) on Windows and macOS, preserves rich formats/files on Linux, and re-clears an originally empty clipboard. Dictated pastes remain visible in Windows `Win+V` clipboard history while restoring your previous clipboard back onto `Ctrl+V` without duplicating it in `Win+V`. Concurrent user copies during the paste window are detected and never overwritten.
+
 ## [0.73.1] - 2026-12-10
 
 ### Changed
@@ -688,7 +696,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Older releases are in [CHANGELOG-archive.md](CHANGELOG-archive.md).
 
-[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.70.3...HEAD
+[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.0...HEAD
+[0.74.0]: https://github.com/BoardPandas/Hark/compare/v0.70.2...v0.74.0
 [0.70.3]: https://github.com/BoardPandas/Hark/compare/v0.70.2...v0.70.3
 [0.70.2]: https://github.com/BoardPandas/Hark/compare/v0.70.0...v0.70.2
 [0.70.0]: https://github.com/BoardPandas/Hark/compare/v0.69.3...v0.70.0

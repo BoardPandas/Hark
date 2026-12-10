@@ -77,7 +77,8 @@ impl Feedback {
             PipelineEvent::Recording => State::Listening,
             PipelineEvent::Processing => State::Processing,
             PipelineEvent::LoadingLocalModel => State::LoadingModel,
-            PipelineEvent::Injected(_) => State::Inserted,
+            PipelineEvent::Injected(_) | PipelineEvent::PastedLast => State::Inserted,
+            PipelineEvent::Cancelled => State::Hidden,
             PipelineEvent::NotPasted { .. } => State::NotPasted,
             PipelineEvent::ClipHeld { held: true } => State::TranscriptionHeld,
             // The worker's bookkeeping, not a result for the pill: the words

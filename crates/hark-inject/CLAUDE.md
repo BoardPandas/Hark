@@ -9,11 +9,21 @@
   ClipboardOccupied while another process holds it: every clipboard operation
   runs inside the bounded `with_retries` loop. On exhaustion, fall back to
   char typing rather than failing the dictation.
-- **Text-only round-trip is the accepted v1 limitation.** arboard's
-  `set_text` clears all other clipboard formats: images/RTF/HTML present
-  before dictation are NOT preserved by stash/restore. Documented behavior,
-  not a bug; full fidelity needs per-format EnumClipboardFormats work that is
-  out of scope until it hurts.
+- **Full-fidelity snapshot/restore on Windows and macOS.** Windows uses native
+  Win32 `EnumClipboardFormats` / `GetClipboardData` / `SetClipboardData`
+  (`clipboard_win.rs`) to preserve all safe HGLOBAL formats (text, HTML, RTF,
+  PNG/DIB screenshots, `CF_HDROP` copied files, custom app formats) and
+  re-empties an originally empty clipboard. Never call `GlobalLock` on GDI/
+  private handles (`CF_BITMAP`, `CF_ENHMETAFILE`, etc.) or re-inject OLE
+  wrappers (`DataObject`, `Ole Private Data`). Dictated pastes stay visible in
+  Windows `Win+V` history; restores set `CanIncludeInClipboardHistory = 0` and
+  `CanUploadToCloudClipboard = 0` so the restored item is active on `Ctrl+V`
+  without duplicating in `Win+V`. macOS snapshots/restores all
+  `NSPasteboardItem` representations (`clipboard_mac.rs`) and tags restores
+  with `org.nspasteboard.TransientType`. Before restoring, Windows and macOS
+  check the OS clipboard sequence/change count so a concurrent user copy is
+  never clobbered. If a non-empty clipboard cannot be safely captured, abort
+  before touching it and fall back to typing.
 - **enigo stays pinned (0.6.1).** Its synthesized events must carry the
   injected flag (`LLKHF_INJECTED`) that `hark-hotkey` filters on, and that
   contract has regressed across enigo versions before (RustDesk #14667). On

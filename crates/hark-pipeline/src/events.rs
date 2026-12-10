@@ -94,6 +94,14 @@ pub enum PipelineEvent {
     LoadingLocalModel,
     /// The dictation injected successfully; the record goes to history.
     Injected(Box<DictationRecord>),
+    /// The last dictated transcript was re-injected via the paste-last
+    /// shortcut. Shows brief insertion feedback without recording a duplicate
+    /// history row or inflating stats.
+    PastedLast,
+    /// An in-progress hold was cancelled because a longer shortcut sharing
+    /// push-to-talk's keys took over (e.g. `LCtrl+LWin+V`). Returns status and
+    /// overlay to idle silently.
+    Cancelled,
     /// The dictation ended without injecting.
     Failed { stage: FailStage, detail: String },
     /// The words were transcribed, spellbook-corrected and cleaned, but the

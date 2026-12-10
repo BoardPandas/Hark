@@ -337,7 +337,7 @@ fn dismiss_and_retry_arrive_over_the_worker_input_channel() {
     };
     rig.worker.held = Some(clip());
     let control = rig.worker.control.clone();
-    let (tx, raw) = mpsc::channel();
+    let (tx, raw) = mpsc::channel::<crate::DictationInput>();
     let (routed, commands) =
         crate::input::route(raw, rig.worker.consumer.reader(), control).unwrap();
     let events = rig.events;
@@ -371,7 +371,7 @@ fn a_dismissed_clip_cannot_be_retried() {
         foreground_app: None,
     });
     let control = rig.worker.control.clone();
-    let (tx, raw) = mpsc::channel();
+    let (tx, raw) = mpsc::channel::<crate::DictationInput>();
     let (routed, commands) =
         crate::input::route(raw, rig.worker.consumer.reader(), control).unwrap();
     let events = rig.events;

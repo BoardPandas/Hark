@@ -78,7 +78,19 @@ impl HarkApp {
         let (settings, load_error) = load_settings();
         reconcile_autostart(settings.startup.launch_at_login);
         let (storage, storage_error) = open_storage(&cc.egui_ctx);
-        let mut pipeline = PipelineController::new(storage.as_ref().map(|s| s.sender()));
+        let initial_last_text = if settings.history.capture {
+            storage
+                .as_ref()
+                .and_then(|s| s.reader().entries(None, 1, 0).ok())
+                .and_then(|mut rows| rows.pop())
+                .map(|entry| entry.final_text)
+        } else {
+            None
+        };
+        let mut pipeline = PipelineController::with_last_text(
+            storage.as_ref().map(|s| s.sender()),
+            initial_last_text,
+        );
         let mut meetings = MeetingController::new(
             storage.as_ref().map(|s| s.sender()),
             storage.as_ref().and_then(|s| s.audio_key().cloned()),

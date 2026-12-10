@@ -63,6 +63,7 @@ pub(super) fn worker(provider: Box<dyn SttProvider>, control: Arc<RunControl>) -
         control,
         discontinuities: Arc::new(AtomicU64::new(0)),
         held: None,
+        last_text: None,
     }
 }
 
@@ -349,9 +350,9 @@ fn worker_reopens_admission_after_a_gated_hold() {
     let (tx, raw) = mpsc::channel();
     let (routed, commands) = crate::input::route(raw, worker.consumer.reader(), control).unwrap();
     let thread = std::thread::spawn(move || run(worker, routed));
-    tx.send(PttEvent::Down).unwrap();
+    tx.send(crate::DictationInput::Ptt(PttEvent::Down)).unwrap();
     assert!(matches!(receive(), PipelineEvent::Recording));
-    tx.send(PttEvent::Up).unwrap();
+    tx.send(crate::DictationInput::Ptt(PttEvent::Up)).unwrap();
     assert!(matches!(receive(), PipelineEvent::Processing));
     assert!(matches!(
         receive(),
@@ -360,15 +361,67 @@ fn worker_reopens_admission_after_a_gated_hold() {
             ..
         }
     ));
-    tx.send(PttEvent::Intercepted(hark_hotkey::PttKeyCode::LCtrl))
-        .unwrap();
+    tx.send(crate::DictationInput::Ptt(PttEvent::Intercepted(
+        hark_hotkey::PttKeyCode::LCtrl,
+    )))
+    .unwrap();
     assert!(matches!(
         receive(),
         PipelineEvent::ShortcutIntercepted { .. }
     ));
-    tx.send(PttEvent::Down).unwrap();
+    tx.send(crate::DictationInput::Ptt(PttEvent::Down)).unwrap();
+    assert!(matches!(receive(), PipelineEvent::Recording));
+    // Cancel ends the hold silently without transcribing, returning to Idle.
+    tx.send(crate::DictationInput::Ptt(PttEvent::Cancel))
+        .unwrap();
+    assert!(matches!(receive(), PipelineEvent::Cancelled));
+    // Subsequent Down admits cleanly after Cancel finished the cycle.
+    tx.send(crate::DictationInput::Ptt(PttEvent::Down)).unwrap();
     assert!(matches!(receive(), PipelineEvent::Recording));
     drop(tx);
     drop(commands);
     thread.join().unwrap();
+}
+
+#[test]
+fn paste_last_reinjects_saved_text_and_handles_empty_or_error() {
+    let control = Arc::new(RunControl::default());
+    let mut worker = worker(
+        Box::new(RetiringProvider {
+            control: control.clone(),
+            calls: Arc::new(AtomicU64::new(0)),
+            timeout: false,
+        }),
+        control,
+    );
+    let (events, received) = mpsc::channel();
+    worker.events = events;
+
+    // No prior dictation: silent no-op.
+    paste_last_requested(&mut worker, PipelineState::Idle, |_, _| {
+        panic!("must not inject when no last dictation exists")
+    });
+    assert!(received.try_recv().is_err());
+
+    // Stored text is injected and emits PastedLast.
+    worker.last_text = Some("remember this".into());
+    let mut pasted = String::new();
+    paste_last_requested(&mut worker, PipelineState::Idle, |text, _| {
+        pasted = text.to_string();
+        Ok(())
+    });
+    assert_eq!(pasted, "remember this");
+    assert!(matches!(received.try_recv(), Ok(PipelineEvent::PastedLast)));
+
+    // Injection error reports FailStage::Inject.
+    paste_last_requested(&mut worker, PipelineState::Idle, |_, _| {
+        Err(hark_inject::InjectError::Typing("denied".into()))
+    });
+    assert!(matches!(
+        received.try_recv(),
+        Ok(PipelineEvent::Failed {
+            stage: FailStage::Inject,
+            ..
+        })
+    ));
 }
