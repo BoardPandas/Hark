@@ -42,6 +42,14 @@ impl Scope {
         let claimed = hark_single_instance::acquire_named(&format!("{}-{lock}", self.prefix));
         claimed.expect("the lock check itself must not fail")
     }
+
+    fn probe(&self, lock: &str) -> bool {
+        #[cfg(unix)]
+        let held = hark_single_instance::is_held_at(&self.dir.path().join(lock).join("app.lock"));
+        #[cfg(windows)]
+        let held = hark_single_instance::is_held_named(&format!("{}-{lock}", self.prefix));
+        held.expect("the probe itself must not fail")
+    }
 }
 
 #[test]
@@ -67,4 +75,21 @@ fn locks_with_different_names_do_not_contend() {
         scope.claim("b").is_some(),
         "a lock under another name must be independent"
     );
+}
+
+#[test]
+fn a_probe_reports_a_caller_named_lock_without_taking_it() {
+    let scope = Scope::new();
+    assert!(!scope.probe("a"), "nobody holds a fresh lock");
+    let holder = scope
+        .claim("a")
+        .expect("a probe must leave a free lock free");
+    assert!(scope.probe("a"), "the probe must see the holder");
+    assert!(!scope.probe("b"), "a lock under another name is not held");
+    assert!(
+        scope.claim("a").is_none(),
+        "the probe must leave the holder holding"
+    );
+    drop(holder);
+    assert!(!scope.probe("a"), "a released lock is not held");
 }

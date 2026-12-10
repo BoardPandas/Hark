@@ -114,8 +114,8 @@ Hark is one Cargo workspace with 16 member crates and one application binary ([C
 
 | Area | Crates | Responsibility |
 |---|---|---|
-| Shell | `hark-app`, `hark-single-instance` | Native UI/tray orchestration and the one-process guard (Hark's own lock, or one another program built on the crate claims under its own name) |
-| Input | `hark-hotkey`, `hark-audio` | Chord observation, continuous microphone capture, and (for meetings) per-process system-audio loopback, WAV spooling, and MP3 archiving |
+| Shell | `hark-app`, `hark-single-instance` | Native UI/tray orchestration and the one-process guard (Hark's own lock, or one another program built on the crate claims under its own name; another program can also ask whether Hark holds its lock without taking it) |
+| Input | `hark-hotkey`, `hark-audio` | Chord observation, continuous microphone capture, and (for meetings) per-process system-audio loopback, WAV spooling, and MP3 archiving (behind `hark-audio`'s default-on `mp3` feature) |
 | Recognition | `hark-stt`, `hark-local-stt` | Cloud adapters, live streaming, optional Parakeet decoding, and the meeting-only Deepgram/Gemini final passes |
 | Text | `hark-spellbook`, `hark-voice` | Correction, invocations, cleanup, meeting-notes summarization with speaker tokens, and provider name guessing |
 | Output | `hark-inject` | Clipboard and synthesized-key text injection |

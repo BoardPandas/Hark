@@ -29,6 +29,16 @@
 //! functions with a throwaway name, so they never contend with an installed
 //! Hark (LL-G `kb/rust/test-claims-production-os-singleton.md`).
 //!
+//! # Asking without claiming
+//!
+//! A program that must stand aside while Hark runs, rather than take its
+//! place (Caravail's voice binary registers no hotkeys of its own then), asks
+//! with [`is_held`]. A probe never takes the lock, so it cannot make a Hark
+//! that starts later think another copy is running. [`is_held_named`] and
+//! [`is_held_at`] ask about a lock named by the caller, for the same reasons
+//! the `acquire_*` pair exists. Each documents the one narrow moment in which
+//! a probe and a launch can still collide.
+//!
 //! # Activation
 //!
 //! Refusing to start is only half the job. Launching Hark from the Start menu
@@ -61,6 +71,9 @@ pub enum Error {
     #[cfg(windows)]
     #[error("cannot create the instance mutex: {0}")]
     Mutex(#[source] windows::core::Error),
+    #[cfg(windows)]
+    #[error("cannot check for the instance mutex: {0}")]
+    Probe(#[source] windows::core::Error),
     #[cfg(windows)]
     #[error("cannot create the activation event: {0}")]
     Event(#[source] windows::core::Error),
@@ -139,6 +152,42 @@ pub fn acquire_at(path: &std::path::Path) -> Result<Option<InstanceGuard>, Error
     Ok(imp::acquire_at(path)?.map(InstanceGuard))
 }
 
+/// Whether another process holds Hark's single-instance lock, asked without
+/// claiming it.
+///
+/// `Ok(true)`: a Hark is running. `Ok(false)`: none is. `Err(_)`: the check
+/// itself failed and decided nothing; the caller picks a side, as it does on
+/// [`acquire`]'s `Err`.
+pub fn is_held() -> Result<bool, Error> {
+    imp::is_held()
+}
+
+/// [`is_held`] for a lock named by the caller, as [`acquire_named`] claims it.
+///
+/// Opens the named mutex and never creates it, so a name nobody holds is
+/// `Ok(false)` and stays free. The probe's handle keeps the object alive while
+/// it is open, so if the holder exits in that instant, a launch in the same
+/// instant still finds the name taken. Any failure other than "no such
+/// object" is an `Err`, never `Ok(false)`.
+#[cfg(windows)]
+pub fn is_held_named(name: &str) -> Result<bool, Error> {
+    imp::is_held_named(name)
+}
+
+/// [`is_held`] for a lock file named by the caller, as [`acquire_at`] claims
+/// it.
+///
+/// Never creates the file or its folder: a missing file is `Ok(false)`. An
+/// existing file is probed with a non-blocking *shared* `flock`, released
+/// before this returns on every path. For that instant an [`acquire_at`] of
+/// the same file in another process is refused, so a launch that lands
+/// exactly then exits as if the app were running. The window is a couple of
+/// system calls wide.
+#[cfg(unix)]
+pub fn is_held_at(path: &std::path::Path) -> Result<bool, Error> {
+    imp::is_held_at(path)
+}
+
 /// Proof that this process is listening for activation requests.
 ///
 /// Like [`InstanceGuard`], it must be bound to a live variable: dropping it
@@ -190,11 +239,12 @@ mod imp {
     use std::thread::JoinHandle;
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE,
+        WAIT_OBJECT_0,
     };
     use windows::Win32::System::Threading::{
-        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
-        INFINITE,
+        CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, SetEvent, WaitForSingleObject,
+        EVENT_MODIFY_STATE, INFINITE, SYNCHRONIZATION_SYNCHRONIZE,
     };
 
     /// `Local\` scopes the object to the logon session (see module docs). The
@@ -253,6 +303,30 @@ mod imp {
             return Ok(None);
         }
         Ok(Some(guard))
+    }
+
+    pub(super) fn is_held() -> Result<bool, Error> {
+        is_held_named(MUTEX_NAME)
+    }
+
+    /// The holder never owns the mutex (see `acquire_named`), so the named
+    /// object existing is what "held" means, and opening it is the whole
+    /// question. `SYNCHRONIZE` is the least access a mutex handle can carry.
+    pub(super) fn is_held_named(name: &str) -> Result<bool, Error> {
+        match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(name)) } {
+            Ok(handle) => {
+                // Closing our handle leaves the holder's, which keeps the
+                // object alive; nothing actionable if the close fails.
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+                Ok(true)
+            }
+            Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(false),
+            // Access denied, or the name belonging to another kind of object,
+            // says nothing reliable about the lock.
+            Err(e) => Err(Error::Probe(e)),
+        }
     }
 
     /// Owns the event handle and the waiting thread. `Drop` signals the event
@@ -374,6 +448,22 @@ mod imp {
         }
 
         #[test]
+        fn a_probe_sees_the_holder_and_never_takes_or_makes_the_mutex() {
+            let name = unique_name();
+            assert!(!is_held_named(&name).expect("probe"), "nobody holds it yet");
+            let holder = acquire_named(&name)
+                .expect("acquire")
+                .expect("the probe must not have left the mutex behind");
+            assert!(is_held_named(&name).expect("probe"), "the holder is seen");
+            assert!(
+                acquire_named(&name).expect("second acquire").is_none(),
+                "the probe must leave the holder holding"
+            );
+            drop(holder);
+            assert!(!is_held_named(&name).expect("probe"), "released means free");
+        }
+
+        #[test]
         fn second_acquire_sees_the_first() {
             let name = unique_name();
             let first = acquire_named(&name)
@@ -445,6 +535,46 @@ mod imp {
         // failure; anything else means the check itself broke.
         if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
             Ok(None)
+        } else {
+            Err(Error::Flock {
+                path: path.to_path_buf(),
+                source: e,
+            })
+        }
+    }
+
+    pub(super) fn is_held() -> Result<bool, Error> {
+        let dir = hark_config::default_data_dir().ok_or(Error::NoDataDir)?;
+        is_held_at(&dir.join(LOCK_FILE))
+    }
+
+    pub(super) fn is_held_at(path: &Path) -> Result<bool, Error> {
+        // Read-only and never `create`: a probe must not make the file or its
+        // folder, and a file nobody has created has never been locked.
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(source) => {
+                return Err(Error::LockFile {
+                    path: path.to_path_buf(),
+                    source,
+                })
+            }
+        };
+        let fd = file.as_raw_fd();
+        // The holder's exclusive lock refuses a shared one; nothing else does.
+        if unsafe { libc::flock(fd, libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+            // Release explicitly rather than only by closing: a flock belongs
+            // to the open file description, which a fork in another thread
+            // could share, and then closing our fd alone would not free it.
+            unsafe {
+                libc::flock(fd, libc::LOCK_UN);
+            }
+            return Ok(false);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            Ok(true)
         } else {
             Err(Error::Flock {
                 path: path.to_path_buf(),
@@ -612,6 +742,50 @@ mod imp {
             drop(listener);
             assert!(!path.exists(), "Drop must unlink the socket");
             assert!(!signal_at(&path), "a dropped listener answers nothing");
+        }
+
+        #[test]
+        fn a_probe_sees_the_holder_and_leaves_it_holding() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join(LOCK_FILE);
+
+            let holder = acquire_at(&path).expect("acquire").expect("free");
+            assert!(is_held_at(&path).expect("probe"), "the holder is seen");
+            assert!(
+                acquire_at(&path).expect("second acquire").is_none(),
+                "the probe must leave the holder holding"
+            );
+            drop(holder);
+            assert!(!is_held_at(&path).expect("probe"), "released means free");
+        }
+
+        #[test]
+        fn a_probe_of_a_free_lock_does_not_keep_it() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join(LOCK_FILE);
+            // An exited Hark's file: present on disk, locked by nobody.
+            drop(acquire_at(&path).expect("acquire").expect("free"));
+
+            assert!(!is_held_at(&path).expect("probe"));
+            assert!(
+                acquire_at(&path).expect("acquire after probe").is_some(),
+                "a probe must release its shared lock before returning"
+            );
+        }
+
+        #[test]
+        fn a_probe_never_creates_the_lock_file_or_its_folder() {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let path = dir.path().join("hark").join(LOCK_FILE);
+
+            assert!(
+                !is_held_at(&path).expect("probe"),
+                "no file means no holder"
+            );
+            assert!(
+                !path.parent().expect("parent").exists(),
+                "the probe must not create the data folder"
+            );
         }
 
         #[test]

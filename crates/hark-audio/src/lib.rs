@@ -14,6 +14,9 @@
 //! spool pair as one stereo WAV for the Deepgram final pass), and `mp3`
 //! (the D8 share export and the D9 archive, both pure `std`/`symphonia`
 //! decode + `mp3lame-encoder` encode, so they build and test on any OS).
+//! `mp3` is behind the default-on `mp3` feature: it is the only code that
+//! links LAME (LGPL) and symphonia (MPL-2.0), and a dictation-only user of
+//! this crate turns it off.
 
 pub mod capture_win;
 #[cfg(target_os = "macos")]
@@ -22,6 +25,7 @@ pub mod gain;
 pub mod level;
 pub mod loopback;
 pub mod meeting_aec;
+#[cfg(feature = "mp3")]
 pub mod mp3;
 pub mod resample;
 pub mod ring;
@@ -34,6 +38,7 @@ pub use capture_win::{
 };
 pub use level::LevelMeter;
 pub use loopback::{start_process_loopback, LoopbackError, LoopbackHandle, LoopbackTarget};
+#[cfg(feature = "mp3")]
 pub use mp3::{
     compress_meeting_dir, export_mono_mp3, export_mono_wav, meeting_audio, recover_meeting_dir,
     verify_mp3, CompressOutcome, EncodeError, MeetingAudio, RecoverAction, ARCHIVE_FILE,
