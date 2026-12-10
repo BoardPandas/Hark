@@ -1,0 +1,30 @@
+[package]
+name = "hark-crypto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hark post-quantum and at-rest cryptography: TLS 1.3 + ML-KEM hybrid config, FIPS 204 ML-DSA-87 release signing, HKDF-SHA512 + AES-256-GCM field and streaming file encryption."
+
+[dependencies]
+# Already locked in the workspace via rustls: provides FIPS 203 ML-KEM,
+# FIPS 204 ML-DSA-87, AES-256-GCM, HKDF-SHA512, SHA-512, and SystemRandom.
+aws-lc-rs = { version = "1.19", default-features = false, features = [
+    "aws-lc-sys",
+    "prebuilt-nasm",
+] }
+base64 = "0.23"
+rustls = { version = "0.23", default-features = false, features = [
+    "aws-lc-rs",
+    "std",
+] }
+thiserror = "2"
+webpki-root-certs = "1"
+zeroize = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "hark-pq-sign"
+path = "src/bin/hark_pq_sign.rs"

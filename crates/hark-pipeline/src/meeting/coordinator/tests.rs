@@ -94,6 +94,7 @@ fn offline(dir: &std::path::Path) -> (Coordinator, Receiver<MeetingEvent>) {
         self_exe: "x".to_string(),
         events: tx,
         meetings_dir: dir.to_path_buf(),
+        audio_key: None,
         active: None,
         prompted: None,
         protected: Arc::new(Mutex::new(Vec::new())),

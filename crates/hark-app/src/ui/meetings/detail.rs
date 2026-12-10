@@ -246,9 +246,16 @@ impl DetailView {
             ui.label(RichText::new(status).small().weak());
         }
         if let Some(action) = action {
-            self.run_share(ui.ctx(), action, detail, id, tz);
+            self.run_share(
+                ui.ctx(),
+                action,
+                detail,
+                id,
+                tz,
+                storage.audio_key().cloned(),
+            );
         }
-        self.sharing.show(ui.ctx());
+        self.sharing.show(ui.ctx(), storage.audio_key().cloned());
         ui.add_space(theme::SECTION_GAP);
 
         if let (Some(stored), Some(roster)) = (&self.notes, &self.roster) {
@@ -371,9 +378,10 @@ impl DetailView {
         detail: &MeetingDetail,
         id: &str,
         tz: &TimeZone,
+        audio_key: Option<hark_crypto::AudioKey>,
     ) {
         let export = share::export_of(detail, self.notes.as_ref(), &self.title, tz);
-        self.sharing.run(ctx, action, id, export);
+        self.sharing.run(ctx, action, id, export, audio_key);
     }
 }
 

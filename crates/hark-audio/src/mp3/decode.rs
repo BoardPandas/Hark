@@ -1,12 +1,51 @@
 //! The decode side: a saved meeting MP3 as bounded (left, right) i16 chunks.
 
+use hark_crypto::stream::{is_encrypted_file, ChunkedDecryptReader};
+use hark_crypto::AudioKey;
+use std::io::{Read, Seek, SeekFrom};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
 use super::*;
+
+enum ArchiveMediaSource {
+    Plain(File, u64),
+    Encrypted(ChunkedDecryptReader),
+}
+
+impl Read for ArchiveMediaSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(f, _) => f.read(buf),
+            Self::Encrypted(r) => r.read(buf),
+        }
+    }
+}
+
+impl Seek for ArchiveMediaSource {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Plain(f, _) => f.seek(pos),
+            Self::Encrypted(r) => r.seek(pos),
+        }
+    }
+}
+
+impl MediaSource for ArchiveMediaSource {
+    fn is_seekable(&self) -> bool {
+        true
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        match self {
+            Self::Plain(_, len) => Some(*len),
+            Self::Encrypted(r) => Some(r.plaintext_len()),
+        }
+    }
+}
 
 /// Decodes an MP3 archive to (left, right) i16 chunks. Mono files (should
 /// not occur for our own archives, but a defensive read) duplicate channel 0
@@ -22,9 +61,28 @@ pub(super) struct ArchiveDecoder {
 }
 
 impl ArchiveDecoder {
+    #[cfg(test)]
     pub(super) fn open(path: &Path) -> Result<Self, EncodeError> {
-        let file = File::open(path)?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
+        Self::open_with_key(path, None)
+    }
+
+    pub(super) fn open_with_key(
+        path: &Path,
+        audio_key: Option<&AudioKey>,
+    ) -> Result<Self, EncodeError> {
+        let source: Box<dyn MediaSource> = if is_encrypted_file(path)? {
+            let key = audio_key.ok_or_else(|| {
+                EncodeError::Decode("encrypted archive requires a storage key".into())
+            })?;
+            let reader = ChunkedDecryptReader::open(path, key)
+                .map_err(|e| EncodeError::Decode(e.to_string()))?;
+            Box::new(ArchiveMediaSource::Encrypted(reader))
+        } else {
+            let file = File::open(path)?;
+            let len = file.metadata()?.len();
+            Box::new(ArchiveMediaSource::Plain(file, len))
+        };
+        let mss = MediaSourceStream::new(source, Default::default());
         let mut hint = Hint::new();
         hint.with_extension("mp3");
         let format = symphonia::default::get_probe()

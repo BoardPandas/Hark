@@ -93,7 +93,12 @@ pub(super) fn save_text(name: String, body: String, filter: &str, ext: &str) -> 
     }
 }
 
-pub(super) fn save_audio(dir: Option<PathBuf>, name: String, mp3: bool) -> String {
+pub(super) fn save_audio(
+    dir: Option<PathBuf>,
+    name: String,
+    mp3: bool,
+    audio_key: Option<&hark_crypto::AudioKey>,
+) -> String {
     let Some(source) = dir.as_deref().and_then(hark_audio::meeting_audio) else {
         return "This meeting's audio is no longer on this device.".to_string();
     };
@@ -109,9 +114,9 @@ pub(super) fn save_audio(dir: Option<PathBuf>, name: String, mp3: bool) -> Strin
         return format!("Could not save the audio: {error}");
     }
     let result = if mp3 {
-        hark_audio::export_mono_mp3(&source, &path)
+        hark_audio::export_mono_mp3_with_key(&source, &path, audio_key)
     } else {
-        hark_audio::export_mono_wav(&source, &path)
+        hark_audio::export_mono_wav_with_key(&source, &path, audio_key)
     };
     match result {
         Ok(()) => format!("Saved to {}.", path.display()),

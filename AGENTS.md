@@ -90,8 +90,9 @@ The Cargo workspace has one application binary and focused library crates:
 | Text | `hark-spellbook`, `hark-voice` | Correction, invocation matching, and optional cleanup |
 | Output | `hark-inject` | Clipboard paste and platform key synthesis |
 | Orchestration | `hark-pipeline` | Release-to-inject state machine, retries, fallbacks, reporting |
-| State | `hark-config`, `hark-keychain`, `hark-store` | TOML settings, OS keychain access, SQLite history/stats |
-| Desktop integration | `hark-autostart`, `hark-update` | Login startup and platform-appropriate update handoff |
+| State | `hark-config`, `hark-keychain`, `hark-store` | TOML settings, OS keychain access (API keys + storage master key), AES-256-GCM encrypted SQLite history/stats/meetings |
+| Cryptography | `hark-crypto` | Post-quantum hybrid TLS 1.3 policy, 256-bit AES-256-GCM AEAD & chunked streams, HKDF-SHA512, ML-DSA-87 release signing/verification |
+| Desktop integration | `hark-autostart`, `hark-update` | Login startup and platform-appropriate update handoff with OS + ML-DSA-87 signature verification |
 
 The workspace membership in `Cargo.toml` is authoritative when crates are added
 or removed.
@@ -104,8 +105,12 @@ or removed.
 - Never block the Windows low-level keyboard hook or stop its message pump.
 - Observe hotkeys by default. Lock-key swallowing is a narrow, tested Windows
   exception; Linux never grabs an input device.
-- Never log API keys, raw audio, transcript text, invocation phrases, expansion
-  text, or cleanup prompts. Log counts, labels, durations, and status instead.
+- Never log API keys, storage encryption keys, raw audio, transcript text,
+  invocation phrases, expansion text, or cleanup prompts. Log counts, labels,
+  durations, and status instead.
+- All outbound HTTP and WebSocket connections use `hark-crypto`'s TLS 1.3-only
+  provider (`X25519MLKEM768` / `SECP256R1MLKEM768` preferred, 256-bit AEAD
+  suites, static Mozilla roots). Do not introduce unhardened TLS builders.
 - Preserve the ring-buffer batch path when adding streaming optimizations. A
   failed optimization must not lose the user's dictation.
 - Keep provider runtimes scoped to their adapters. Blocking HTTP remains on

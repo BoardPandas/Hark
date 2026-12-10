@@ -18,7 +18,7 @@
 //!   the only fields safe to log ad hoc, and even those go through explicit
 //!   `id`/count fields in call sites, never a `Debug` dump of the struct.
 
-use crate::{escape_like, Store, StoreError};
+use crate::{crypto, escape_like, Store, StoreError};
 use rusqlite::params;
 
 /// A new meeting, ready to open. No `Debug`: `app_hint` and `stt_provider`
@@ -164,6 +164,15 @@ fn fts_query(query: &str) -> String {
         .join(" ")
 }
 
+/// Unicode word tokenizer mirroring FTS5's unicode61 word boundaries for
+/// encrypted meeting search (case-folded alphanumeric tokens).
+fn search_tokens(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
 impl Store {
     /// Open a new meeting. `ended_ms`, `title`, `notes_json` and
     /// `audio_bytes`/`audio_evicted_ms` start unset/zero.
@@ -182,10 +191,13 @@ impl Store {
         id: &str,
         s: &MeetingSegment,
     ) -> Result<(), StoreError> {
+        let text = self
+            .cipher
+            .encrypt(&s.text, &crypto::aad_segment_text(id))?;
         self.conn.execute(
             "INSERT INTO meeting_segments (meeting_id, start_ms, end_ms, channel, speaker, text) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![id, s.start_ms, s.end_ms, s.channel, s.speaker, s.text],
+            params![id, s.start_ms, s.end_ms, s.channel, s.speaker, text],
         )?;
         Ok(())
     }
@@ -225,8 +237,21 @@ impl Store {
         refined: bool,
         reset_speakers: Option<Option<&str>>,
     ) -> Result<(), StoreError> {
+        let encrypted_baked = match reset_speakers {
+            Some(baked) => Some(
+                self.cipher
+                    .encrypt_opt(baked, &crypto::aad_meeting_notes(id))?,
+            ),
+            None => None,
+        };
+        let seg_aad = crypto::aad_segment_text(id);
+        let mut encrypted_texts = Vec::with_capacity(segments.len());
+        for s in segments {
+            encrypted_texts.push(self.cipher.encrypt(&s.text, &seg_aad)?);
+        }
+
         let tx = self.conn.transaction()?;
-        if let Some(baked_notes) = reset_speakers {
+        if let Some(baked_notes) = encrypted_baked {
             tx.execute(
                 "DELETE FROM meeting_speaker_names WHERE meeting_id = ?1",
                 params![id],
@@ -248,11 +273,11 @@ impl Store {
             "DELETE FROM meeting_segments WHERE meeting_id = ?1",
             params![id],
         )?;
-        for s in segments {
+        for (s, text) in segments.iter().zip(&encrypted_texts) {
             tx.execute(
                 "INSERT INTO meeting_segments (meeting_id, start_ms, end_ms, channel, speaker, text) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, s.start_ms, s.end_ms, s.channel, s.speaker, s.text],
+                params![id, s.start_ms, s.end_ms, s.channel, s.speaker, text],
             )?;
         }
         tx.execute(
@@ -274,9 +299,10 @@ impl Store {
 
     /// Set a meeting's title. `false` when `id` does not exist.
     pub fn set_meeting_title(&mut self, id: &str, title: &str) -> Result<bool, StoreError> {
+        let enc = self.cipher.encrypt(title, &crypto::aad_meeting_title(id))?;
         let n = self.conn.execute(
             "UPDATE meetings SET title = ?1 WHERE id = ?2",
-            params![title, id],
+            params![enc, id],
         )?;
         Ok(n > 0)
     }
@@ -287,9 +313,12 @@ impl Store {
         id: &str,
         notes_json: Option<&str>,
     ) -> Result<(), StoreError> {
+        let enc = self
+            .cipher
+            .encrypt_opt(notes_json, &crypto::aad_meeting_notes(id))?;
         self.conn.execute(
             "UPDATE meetings SET notes_json = ?1 WHERE id = ?2",
-            params![notes_json, id],
+            params![enc, id],
         )?;
         Ok(())
     }
@@ -338,12 +367,15 @@ impl Store {
                 params![id, key],
             )?;
         } else {
+            let enc = self
+                .cipher
+                .encrypt(trimmed, &crypto::aad_speaker_name(id, key))?;
             self.conn.execute(
                 "INSERT INTO meeting_speaker_names (meeting_id, speaker_key, display_name, source) \
                  SELECT ?1, ?2, ?3, 'user' WHERE EXISTS (SELECT 1 FROM meetings WHERE id = ?1) \
                  ON CONFLICT (meeting_id, speaker_key) DO UPDATE SET \
                  display_name = excluded.display_name, source = 'user', evidence_ms = NULL",
-                params![id, key, trimmed],
+                params![id, key, enc],
             )?;
         }
         Ok(())
@@ -359,13 +391,20 @@ impl Store {
         id: &str,
         names: &[SpeakerName],
     ) -> Result<usize, StoreError> {
-        let tx = self.conn.transaction()?;
-        let mut written = 0;
+        let mut prepared = Vec::with_capacity(names.len());
         for n in names {
             let name = n.display_name.trim();
             if name.is_empty() {
                 continue;
             }
+            let enc = self
+                .cipher
+                .encrypt(name, &crypto::aad_speaker_name(id, &n.key))?;
+            prepared.push((n.key.as_str(), enc, n.source.as_str(), n.evidence_ms));
+        }
+        let tx = self.conn.transaction()?;
+        let mut written = 0;
+        for (key, enc, source, evidence_ms) in prepared {
             written += tx.execute(
                 "INSERT INTO meeting_speaker_names \
                  (meeting_id, speaker_key, display_name, source, evidence_ms) \
@@ -374,7 +413,7 @@ impl Store {
                  display_name = excluded.display_name, source = excluded.source, \
                  evidence_ms = excluded.evidence_ms \
                  WHERE meeting_speaker_names.source = 'guess'",
-                params![id, n.key, name, n.source.as_str(), n.evidence_ms],
+                params![id, key, enc, source, evidence_ms],
             )?;
         }
         tx.commit()?;
@@ -419,11 +458,14 @@ impl Store {
         notes_json: &str,
         requested_ms: i64,
     ) -> Result<bool, StoreError> {
+        let enc = self
+            .cipher
+            .encrypt(notes_json, &crypto::aad_meeting_notes(id))?;
         let n = self.conn.execute(
             "UPDATE meetings SET notes_json = ?2, notes_stale_ms = \
              CASE WHEN notes_stale_ms <= ?3 THEN NULL ELSE notes_stale_ms END \
              WHERE id = ?1",
-            params![id, notes_json, requested_ms],
+            params![id, enc, requested_ms],
         )?;
         Ok(n > 0)
     }
@@ -439,11 +481,68 @@ impl Store {
     }
 
     /// List meetings newest first. `search`, when non-blank, matches
-    /// segment text via FTS5 OR the title as a case-insensitive substring.
-    /// Hostile input (quotes, `AND`, `*`, parentheses) never produces an
-    /// FTS syntax error: see [`fts_query`].
+    /// segment text OR the title case-insensitively. Hostile input (quotes,
+    /// `AND`, `*`, parentheses) never produces a syntax error.
     pub fn meetings(&self, search: Option<&str>) -> Result<Vec<MeetingSummary>, StoreError> {
-        let rows = match search.map(str::trim).filter(|s| !s.is_empty()) {
+        let query = search.map(str::trim).filter(|s| !s.is_empty());
+        if self.cipher.is_encrypted() {
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT {SUMMARY_COLS} FROM meetings m ORDER BY m.started_ms DESC, m.id DESC"
+            ))?;
+            let raw_rows = stmt
+                .query_map([], map_summary)?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut summaries = Vec::with_capacity(raw_rows.len());
+            for mut s in raw_rows {
+                s.title = self
+                    .cipher
+                    .decrypt_opt(s.title.take(), &crypto::aad_meeting_title(&s.id))?;
+                summaries.push(s);
+            }
+            let Some(q) = query else {
+                return Ok(summaries);
+            };
+            let title_needle = q.to_lowercase();
+            let query_tokens = search_tokens(q);
+            let mut seg_stmt = self
+                .conn
+                .prepare("SELECT text FROM meeting_segments WHERE meeting_id = ?1")?;
+            let mut matched = Vec::new();
+            for summary in summaries {
+                let title_hit = summary
+                    .title
+                    .as_deref()
+                    .is_some_and(|t| t.to_lowercase().contains(&title_needle));
+                if title_hit {
+                    matched.push(summary);
+                    continue;
+                }
+                if query_tokens.is_empty() {
+                    continue;
+                }
+                let aad = crypto::aad_segment_text(&summary.id);
+                let mut rows = seg_stmt.query(params![summary.id])?;
+                let mut found_tokens = vec![false; query_tokens.len()];
+                while let Some(row) = rows.next()? {
+                    let text = self.cipher.decrypt(&row.get::<_, String>(0)?, &aad)?;
+                    let seg_tokens = search_tokens(&text);
+                    for (idx, qt) in query_tokens.iter().enumerate() {
+                        if !found_tokens[idx] && seg_tokens.iter().any(|st| st == qt) {
+                            found_tokens[idx] = true;
+                        }
+                    }
+                    if found_tokens.iter().all(|&ok| ok) {
+                        break;
+                    }
+                }
+                if found_tokens.iter().all(|&ok| ok) {
+                    matched.push(summary);
+                }
+            }
+            return Ok(matched);
+        }
+
+        let rows = match query {
             Some(q) => {
                 // meeting_segments_fts MATCH must reference the virtual
                 // table's real name, not an alias: SQLite resolves the
@@ -491,17 +590,24 @@ impl Store {
                 ))
             },
         );
-        let (summary, stt_provider, notes_json, notes_stale_ms) = match found {
+        let (mut summary, stt_provider, notes_json, notes_stale_ms) = match found {
             Ok(v) => v,
             Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
             Err(e) => return Err(e.into()),
         };
+        summary.title = self
+            .cipher
+            .decrypt_opt(summary.title.take(), &crypto::aad_meeting_title(id))?;
+        let notes_json = self
+            .cipher
+            .decrypt_opt(notes_json, &crypto::aad_meeting_notes(id))?;
 
         let mut seg_stmt = self.conn.prepare(
             "SELECT id, start_ms, end_ms, channel, speaker, speaker_override, text \
              FROM meeting_segments WHERE meeting_id = ?1 ORDER BY start_ms, channel, id",
         )?;
-        let segments = seg_stmt
+        let seg_aad = crypto::aad_segment_text(id);
+        let raw_segments = seg_stmt
             .query_map(params![id], |r| {
                 Ok(StoredSegment {
                     id: r.get(0)?,
@@ -514,12 +620,17 @@ impl Store {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut segments = Vec::with_capacity(raw_segments.len());
+        for mut seg in raw_segments {
+            seg.text = self.cipher.decrypt(&seg.text, &seg_aad)?;
+            segments.push(seg);
+        }
 
         let mut spk_stmt = self.conn.prepare(
             "SELECT speaker_key, display_name, source, evidence_ms FROM meeting_speaker_names \
              WHERE meeting_id = ?1 ORDER BY speaker_key",
         )?;
-        let speakers = spk_stmt
+        let raw_speakers = spk_stmt
             .query_map(params![id], |r| {
                 Ok(SpeakerName {
                     key: r.get(0)?,
@@ -529,6 +640,13 @@ impl Store {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut speakers = Vec::with_capacity(raw_speakers.len());
+        for mut spk in raw_speakers {
+            spk.display_name = self
+                .cipher
+                .decrypt(&spk.display_name, &crypto::aad_speaker_name(id, &spk.key))?;
+            speakers.push(spk);
+        }
 
         Ok(Some(MeetingDetail {
             summary,

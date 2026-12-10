@@ -40,12 +40,16 @@ pub use level::LevelMeter;
 pub use loopback::{start_process_loopback, LoopbackError, LoopbackHandle, LoopbackTarget};
 #[cfg(feature = "mp3")]
 pub use mp3::{
-    compress_meeting_dir, export_mono_mp3, export_mono_wav, meeting_audio, recover_meeting_dir,
-    verify_mp3, CompressOutcome, EncodeError, MeetingAudio, RecoverAction, ARCHIVE_FILE,
+    compress_meeting_dir, compress_meeting_dir_with_key, export_mono_mp3, export_mono_mp3_with_key,
+    export_mono_wav, export_mono_wav_with_key, meeting_audio, migrate_meeting_dir,
+    open_archive_reader, recover_meeting_dir, recover_meeting_dir_with_key, verify_mp3,
+    verify_mp3_with_key, CompressOutcome, EncodeError, MeetingAudio, RecoverAction, ARCHIVE_FILE,
 };
 pub use resample::TARGET_RATE;
 pub use ring::{Consumer, Producer, RangeError};
-pub use stereo::{spool_pair_frames, stereo_wav_reader};
+pub use stereo::{
+    spool_pair_frames, spool_pair_frames_with_key, stereo_wav_reader, stereo_wav_reader_with_key,
+};
 pub use window::{GateVerdict, WindowParams};
 
 use std::time::{Duration, Instant};

@@ -198,7 +198,8 @@ impl Updater {
             .spawn(move || {
                 let result = (|| {
                     let staged = StagedUpdate::new(hark_update::download(&client, &job)?);
-                    hark_update::verify(&staged.path)?;
+                    let sig = hark_update::download_signature(&client, &job)?;
+                    hark_update::verify_release(&staged.path, &job.asset_name, sig.as_deref())?;
                     Ok(staged)
                 })()
                 .map_err(|e: hark_update::UpdateError| e.to_string());
@@ -339,6 +340,8 @@ mod tests {
                 html_url: String::new(),
                 asset_name: String::new(),
                 asset_url: String::new(),
+                signature_name: String::new(),
+                signature_url: String::new(),
             },
             staged,
         };

@@ -44,8 +44,22 @@ use serde::Deserialize;
 #[cfg(target_os = "macos")]
 mod macos;
 
+mod pq;
 mod verify;
+pub use pq::{download_signature, signature_asset_name, verify_pq, verify_pq_with_keys};
 pub use verify::verify;
+
+/// Verify a downloaded update with BOTH gates: OS native code signing
+/// (Windows Authenticode + signer-subject match, or macOS Developer ID +
+/// notarization) AND Hark's post-quantum FIPS 204 ML-DSA-87 detached signature.
+pub fn verify_release(
+    staged: &Path,
+    asset_name: &str,
+    signature_text: Option<&str>,
+) -> Result<(), UpdateError> {
+    verify(staged)?;
+    verify_pq(staged, asset_name, signature_text)
+}
 
 /// GitHub repository that publishes Hark releases.
 const REPO_OWNER: &str = "BoardPandas";
@@ -136,6 +150,10 @@ pub struct ReleaseInfo {
     pub asset_name: String,
     /// Direct download URL for the current platform asset, empty if none.
     pub asset_url: String,
+    /// Detached ML-DSA-87 signature filename (`<asset>.mldsa87.sig`), empty if absent.
+    pub signature_name: String,
+    /// Direct download URL for the detached ML-DSA-87 signature, empty if absent.
+    pub signature_url: String,
 }
 
 impl ReleaseInfo {
@@ -201,9 +219,14 @@ pub fn check(
         .assets
         .iter()
         .find(|a| platform_asset_suffix().is_some_and(|suffix| a.name.ends_with(suffix)));
+    let sig_asset = asset.and_then(|a| {
+        let wanted = signature_asset_name(&a.name);
+        release.assets.iter().find(|s| s.name == wanted)
+    });
     log::info!(
-        "update check: {latest} available (running {current}); platform asset: {}",
-        asset.is_some()
+        "update check: {latest} available (running {current}); platform asset: {}, pq sig: {}",
+        asset.is_some(),
+        sig_asset.is_some(),
     );
 
     Ok(Some(ReleaseInfo {
@@ -214,6 +237,10 @@ pub fn check(
         asset_name: asset.map(|a| a.name.clone()).unwrap_or_default(),
         asset_url: asset
             .map(|a| a.browser_download_url.clone())
+            .unwrap_or_default(),
+        signature_name: sig_asset.map(|s| s.name.clone()).unwrap_or_default(),
+        signature_url: sig_asset
+            .map(|s| s.browser_download_url.clone())
             .unwrap_or_default(),
     }))
 }
@@ -372,6 +399,8 @@ mod tests {
             html_url: String::new(),
             asset_name: "Hark-9.9.9-windows-x64-setup.exe".into(),
             asset_url: "https://example.invalid/a.exe".into(),
+            signature_name: "Hark-9.9.9-windows-x64-setup.exe.mldsa87.sig".into(),
+            signature_url: "https://example.invalid/a.exe.mldsa87.sig".into(),
         }
     }
 

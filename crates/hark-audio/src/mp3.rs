@@ -13,8 +13,13 @@
 //! `Vec`'s spare capacity straight to LAME, and LAME reads a spare capacity
 //! of 0 as "unbounded" rather than "none available".
 
+use hark_crypto::stream::{
+    encrypt_file_in_place, is_encrypted_file, ChunkedDecryptReader, ChunkedEncryptWriter,
+    ARCHIVE_CHUNK_SIZE, SPOOL_CHUNK_SIZE,
+};
+use hark_crypto::AudioKey;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use mp3lame_encoder::{Bitrate, DualPcm, Encoder as LameEncoder, FlushGap, Mode, MonoPcm, Quality};
@@ -26,7 +31,10 @@ mod decode;
 mod excerpt;
 mod pending;
 use decode::ArchiveDecoder;
-pub use excerpt::{export_excerpt_mp3, export_excerpt_wav};
+pub use excerpt::{
+    export_excerpt_mp3, export_excerpt_mp3_with_key, export_excerpt_wav,
+    export_excerpt_wav_with_key,
+};
 use pending::PendingFile;
 
 /// The archive file name inside a meeting's directory.
@@ -51,10 +59,41 @@ pub struct MeetingAudioChunks {
 }
 
 pub fn stereo_chunks(src: &MeetingAudio) -> Result<MeetingAudioChunks, EncodeError> {
+    stereo_chunks_with_key(src, None)
+}
+
+/// [`stereo_chunks`] supporting `HARKENC1` encrypted meeting audio.
+pub fn stereo_chunks_with_key(
+    src: &MeetingAudio,
+    audio_key: Option<&AudioKey>,
+) -> Result<MeetingAudioChunks, EncodeError> {
     Ok(MeetingAudioChunks {
-        source: MixSource::open(src, CHUNK_FRAMES)?,
+        source: MixSource::open_with_key(src, CHUNK_FRAMES, audio_key)?,
         finished: false,
     })
+}
+
+/// Stream a saved MP3 archive (`audio.mp3`, either `HARKENC1` encrypted or
+/// legacy plaintext) as decrypted MP3 bytes with exact `Content-Length`.
+pub fn open_archive_reader(
+    path: &Path,
+    audio_key: Option<&AudioKey>,
+) -> io::Result<(Box<dyn Read + Send>, u64)> {
+    if is_encrypted_file(path)? {
+        let key = audio_key.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "encrypted archive requires a storage key",
+            )
+        })?;
+        let reader = ChunkedDecryptReader::open(path, key)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let len = reader.plaintext_len();
+        return Ok((Box::new(reader), len));
+    }
+    let file = File::open(path)?;
+    let len = file.metadata()?.len();
+    Ok((Box::new(file), len))
 }
 
 impl Iterator for MeetingAudioChunks {
@@ -116,8 +155,17 @@ pub fn meeting_audio(dir: &Path) -> Option<MeetingAudio> {
 /// Shareable mono mixdown ((L + R) / 2, never clips: an i16 average of two
 /// i16s always fits an i16) at 40 kbps, with gapless timing metadata.
 pub fn export_mono_mp3(src: &MeetingAudio, out: &Path) -> Result<(), EncodeError> {
+    export_mono_mp3_with_key(src, out, None)
+}
+
+/// [`export_mono_mp3`] supporting `HARKENC1` encrypted meeting audio.
+pub fn export_mono_mp3_with_key(
+    src: &MeetingAudio,
+    out: &Path,
+    audio_key: Option<&AudioKey>,
+) -> Result<(), EncodeError> {
     let mut encoder = lame_builder(1, Mode::Mono, MONO_EXPORT_BITRATE)?;
-    let mut mix = MixSource::open(src, CHUNK_FRAMES)?;
+    let mut mix = MixSource::open_with_key(src, CHUNK_FRAMES, audio_key)?;
     let mut buf = Vec::new();
     while let Some((l, r)) = mix.next_chunk()? {
         let mono = mix_mono(&l, &r);
@@ -136,6 +184,15 @@ pub fn export_mono_mp3(src: &MeetingAudio, out: &Path) -> Result<(), EncodeError
 
 /// Shareable mono 16 kHz i16 WAV mixdown, same mix as [`export_mono_mp3`].
 pub fn export_mono_wav(src: &MeetingAudio, out: &Path) -> Result<(), EncodeError> {
+    export_mono_wav_with_key(src, out, None)
+}
+
+/// [`export_mono_wav`] supporting `HARKENC1` encrypted meeting audio.
+pub fn export_mono_wav_with_key(
+    src: &MeetingAudio,
+    out: &Path,
+    audio_key: Option<&AudioKey>,
+) -> Result<(), EncodeError> {
     let (pending, file) = PendingFile::new(out)?;
     {
         let spec = hound::WavSpec {
@@ -145,7 +202,7 @@ pub fn export_mono_wav(src: &MeetingAudio, out: &Path) -> Result<(), EncodeError
             sample_format: hound::SampleFormat::Int,
         };
         let mut writer = hound::WavWriter::new(file, spec).map_err(io::Error::other)?;
-        let mut mix = MixSource::open(src, CHUNK_FRAMES)?;
+        let mut mix = MixSource::open_with_key(src, CHUNK_FRAMES, audio_key)?;
         while let Some((l, r)) = mix.next_chunk()? {
             for s in mix_mono(&l, &r) {
                 writer.write_sample(s).map_err(io::Error::other)?;
@@ -174,6 +231,16 @@ pub enum CompressOutcome {
 /// `audio.mp3`, then delete the WAVs. Any failure leaves the WAVs untouched
 /// and removes the `.tmp`.
 pub fn compress_meeting_dir(dir: &Path) -> Result<CompressOutcome, EncodeError> {
+    compress_meeting_dir_with_key(dir, None)
+}
+
+/// [`compress_meeting_dir`] writing `HARKENC1` encrypted `audio.mp3` when
+/// `audio_key` is `Some`, and transparently reading encrypted or plaintext
+/// spools.
+pub fn compress_meeting_dir_with_key(
+    dir: &Path,
+    audio_key: Option<&AudioKey>,
+) -> Result<CompressOutcome, EncodeError> {
     let me = dir.join(spool::ME_FILE);
     let them = dir.join(spool::THEM_FILE);
     let (me_exists, them_exists) = (me.exists(), them.exists());
@@ -181,12 +248,12 @@ pub fn compress_meeting_dir(dir: &Path) -> Result<CompressOutcome, EncodeError> 
         return Ok(CompressOutcome::NothingToDo);
     }
 
-    let expected_frames = stereo::spool_pair_frames(&me, &them)?;
+    let expected_frames = stereo::spool_pair_frames_with_key(&me, &them, audio_key)?;
     let wav_bytes_freed = file_len(&me)? + file_len(&them)?;
 
     let tmp = dir.join(format!("{ARCHIVE_FILE}.tmp"));
-    let outcome =
-        encode_stereo_archive(&me, &them, &tmp).and_then(|()| verify_mp3(&tmp, expected_frames));
+    let outcome = encode_stereo_archive(&me, &them, &tmp, audio_key)
+        .and_then(|()| verify_mp3_with_key(&tmp, expected_frames, audio_key));
     if let Err(e) = outcome {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
@@ -227,6 +294,22 @@ pub enum RecoverAction {
 /// [`meeting_audio`] or [`compress_meeting_dir`] are trusted on a directory
 /// that might have crashed mid-compression.
 pub fn recover_meeting_dir(dir: &Path) -> Result<RecoverAction, EncodeError> {
+    recover_meeting_dir_with_key(dir, None)
+}
+
+/// [`recover_meeting_dir`] supporting `HARKENC1` encrypted archives and spools,
+/// plus removing any interrupted `*.enc.tmp` legacy-migration leftovers.
+pub fn recover_meeting_dir_with_key(
+    dir: &Path,
+    audio_key: Option<&AudioKey>,
+) -> Result<RecoverAction, EncodeError> {
+    for name in [ARCHIVE_FILE, spool::ME_FILE, spool::THEM_FILE] {
+        let enc_tmp = dir.join(format!("{name}.enc.tmp"));
+        if enc_tmp.exists() {
+            let _ = std::fs::remove_file(&enc_tmp);
+        }
+    }
+
     let tmp = dir.join(format!("{ARCHIVE_FILE}.tmp"));
     if tmp.exists() {
         std::fs::remove_file(&tmp)?;
@@ -241,8 +324,8 @@ pub fn recover_meeting_dir(dir: &Path) -> Result<RecoverAction, EncodeError> {
         return Ok(RecoverAction::None);
     }
 
-    let expected_frames = stereo::spool_pair_frames(&me, &them)?;
-    match verify_mp3(&archive, expected_frames) {
+    let expected_frames = stereo::spool_pair_frames_with_key(&me, &them, audio_key)?;
+    match verify_mp3_with_key(&archive, expected_frames, audio_key) {
         Ok(()) => {
             if me_exists {
                 std::fs::remove_file(&me)?;
@@ -259,10 +342,40 @@ pub fn recover_meeting_dir(dir: &Path) -> Result<RecoverAction, EncodeError> {
     }
 }
 
+/// Atomically encrypt any legacy plaintext `audio.mp3`, `me.wav`, or `them.wav`
+/// inside `dir` using `HARKENC1`. Returns how many files were migrated.
+pub fn migrate_meeting_dir(dir: &Path, audio_key: &AudioKey) -> Result<usize, EncodeError> {
+    let mut migrated = 0;
+    for (name, chunk_size) in [
+        (ARCHIVE_FILE, ARCHIVE_CHUNK_SIZE),
+        (spool::ME_FILE, SPOOL_CHUNK_SIZE),
+        (spool::THEM_FILE, SPOOL_CHUNK_SIZE),
+    ] {
+        let path = dir.join(name);
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+            let changed = encrypt_file_in_place(&path, audio_key, chunk_size)
+                .map_err(|e| EncodeError::Verify(e.to_string()))?;
+            if changed {
+                migrated += 1;
+            }
+        }
+    }
+    Ok(migrated)
+}
+
 /// Decode fully; `Ok` if it decodes and its duration is within ±1 s of
 /// `expected_frames` at 16 kHz.
 pub fn verify_mp3(path: &Path, expected_frames: u64) -> Result<(), EncodeError> {
-    let mut decoder = ArchiveDecoder::open(path)?;
+    verify_mp3_with_key(path, expected_frames, None)
+}
+
+/// [`verify_mp3`] supporting `HARKENC1` encrypted archives.
+pub fn verify_mp3_with_key(
+    path: &Path,
+    expected_frames: u64,
+    audio_key: Option<&AudioKey>,
+) -> Result<(), EncodeError> {
+    let mut decoder = ArchiveDecoder::open_with_key(path, audio_key)?;
     let mut frames = 0u64;
     while let Some((l, _r)) = decoder.next_chunk(CHUNK_FRAMES)? {
         frames += l.len() as u64;
@@ -343,10 +456,16 @@ fn finish_lame(encoder: &mut LameEncoder, out: &mut Vec<u8>) -> Result<(), Encod
     Ok(())
 }
 
-/// `me.wav` + `them.wav` -> stereo 64 kbps MP3 bytes at `tmp`, fsynced.
-fn encode_stereo_archive(me: &Path, them: &Path, tmp: &Path) -> Result<(), EncodeError> {
+/// `me.wav` + `them.wav` -> stereo 64 kbps MP3 bytes at `tmp`, fsynced (and
+/// encrypted with `HARKENC1` when `audio_key` is `Some`).
+fn encode_stereo_archive(
+    me: &Path,
+    them: &Path,
+    tmp: &Path,
+    audio_key: Option<&AudioKey>,
+) -> Result<(), EncodeError> {
     let mut encoder = lame_builder(2, Mode::Stereo, Bitrate::Kbps64)?;
-    let mut pair = SpoolPairChunks::open(me, them, CHUNK_FRAMES)?;
+    let mut pair = SpoolPairChunks::open_with_key(me, them, CHUNK_FRAMES, audio_key)?;
     let mut buf = Vec::new();
     while let Some((left, right)) = pair.next_chunk()? {
         buf.reserve(mp3lame_encoder::max_required_buffer_size(left.len()));
@@ -362,14 +481,25 @@ fn encode_stereo_archive(me: &Path, them: &Path, tmp: &Path) -> Result<(), Encod
     }
     finish_lame(&mut encoder, &mut buf)?;
 
-    let file = File::create(tmp)?;
-    {
-        use std::io::Write;
-        let mut writer = std::io::BufWriter::new(&file);
-        writer.write_all(&buf)?;
-        writer.flush()?;
+    if let Some(key) = audio_key {
+        let mut writer = ChunkedEncryptWriter::create(tmp, key, ARCHIVE_CHUNK_SIZE, false)
+            .map_err(|e| EncodeError::Verify(e.to_string()))?;
+        writer
+            .write_plaintext(&buf)
+            .map_err(|e| EncodeError::Verify(e.to_string()))?;
+        writer
+            .finish()
+            .map_err(|e| EncodeError::Verify(e.to_string()))?;
+    } else {
+        let file = File::create(tmp)?;
+        {
+            use std::io::Write;
+            let mut writer = std::io::BufWriter::new(&file);
+            writer.write_all(&buf)?;
+            writer.flush()?;
+        }
+        file.sync_all()?;
     }
-    file.sync_all()?;
     Ok(())
 }
 
@@ -382,12 +512,21 @@ enum MixSource {
 }
 
 impl MixSource {
-    fn open(src: &MeetingAudio, chunk_frames: usize) -> Result<Self, EncodeError> {
+    fn open_with_key(
+        src: &MeetingAudio,
+        chunk_frames: usize,
+        audio_key: Option<&AudioKey>,
+    ) -> Result<Self, EncodeError> {
         match src {
-            MeetingAudio::Spools { me, them } => {
-                Ok(Self::Spools(SpoolPairChunks::open(me, them, chunk_frames)?))
-            }
-            MeetingAudio::Archive(path) => Ok(Self::Archive(ArchiveDecoder::open(path)?)),
+            MeetingAudio::Spools { me, them } => Ok(Self::Spools(SpoolPairChunks::open_with_key(
+                me,
+                them,
+                chunk_frames,
+                audio_key,
+            )?)),
+            MeetingAudio::Archive(path) => Ok(Self::Archive(ArchiveDecoder::open_with_key(
+                path, audio_key,
+            )?)),
         }
     }
 

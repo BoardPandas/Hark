@@ -175,6 +175,7 @@ impl Retries {
         settings: Settings,
         events: Sender<MeetingEvent>,
         protected: Arc<Mutex<Vec<String>>>,
+        audio_key: Option<hark_crypto::AudioKey>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -183,6 +184,7 @@ impl Retries {
             settings,
             events,
             protected,
+            audio_key,
             stop: stop.clone(),
             due: BTreeMap::new(),
         };
@@ -235,6 +237,7 @@ struct Scheduler {
     settings: Settings,
     events: Sender<MeetingEvent>,
     protected: Arc<Mutex<Vec<String>>>,
+    audio_key: Option<hark_crypto::AudioKey>,
     stop: Arc<AtomicBool>,
     /// Meeting id -> unix ms its next retry is due.
     due: BTreeMap<String, i64>,
@@ -332,7 +335,13 @@ impl Scheduler {
             pending.retries + 1,
             BACKOFF_MS.len()
         );
-        match super::rerun::deepgram_pass(&self.root, id, pending.audio_ms, &self.settings) {
+        match super::rerun::deepgram_pass(
+            &self.root,
+            id,
+            pending.audio_ms,
+            &self.settings,
+            self.audio_key.as_ref(),
+        ) {
             Ok(segments) => {
                 let lines = super::finish::NotesInput::of(&segments);
                 let speakers = super::speakers::lines_of(&segments);
@@ -478,6 +487,7 @@ mod tests {
             settings: Settings::default(),
             events,
             protected: Arc::new(Mutex::new(Vec::new())),
+            audio_key: None,
             stop: Arc::new(AtomicBool::new(false)),
             due: BTreeMap::new(),
         };

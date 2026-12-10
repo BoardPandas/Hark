@@ -21,6 +21,17 @@ pub const ENV_OVERRIDE: &str = "HARK_STT_KEY";
 /// Environment variable that overrides the OS keychain for the cleanup role.
 pub const CLEANUP_ENV_OVERRIDE: &str = "HARK_CLEANUP_KEY";
 
+/// Environment variable that overrides the OS keychain for the 256-bit local
+/// storage encryption master key (standard base64, 32 raw bytes).
+pub const STORAGE_KEY_ENV_OVERRIDE: &str = "HARK_STORAGE_KEY";
+
+/// Optional comma-separated base64 older 256-bit master keys for dual-read
+/// key rotation of local encrypted storage.
+pub const STORAGE_LEGACY_KEYS_ENV: &str = "HARK_STORAGE_LEGACY_KEYS";
+
+/// OS keychain account holding Hark's 256-bit local storage encryption key.
+pub const STORAGE_KEY_ACCOUNT: &str = "storage-master-key";
+
 /// Keychain service name; the account is the provider label ("deepgram").
 const KEYRING_SERVICE: &str = "hark";
 
@@ -216,6 +227,82 @@ fn read_keyring(account: &str) -> Result<Option<String>, String> {
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Resolve (or on first encrypted run, generate and store) Hark's 256-bit
+/// local storage key bundle (`hark.db` + meeting audio).
+///
+/// Precedence: `HARK_STORAGE_KEY` env override beats the OS keychain (without
+/// touching the keychain). Optional `HARK_STORAGE_LEGACY_KEYS` provides
+/// comma-separated older base64 master keys for dual-read key rotation.
+/// Fails closed on any keychain backend or decoding error — never falls back
+/// to plaintext and never overwrites a corrupt stored key.
+pub fn resolve_or_create_storage_keys() -> Result<hark_crypto::StorageKeys, KeyError> {
+    let env = std::env::var(STORAGE_KEY_ENV_OVERRIDE).ok();
+    let legacy_env = std::env::var(STORAGE_LEGACY_KEYS_ENV).ok();
+    let primary = resolve_storage_master_with(
+        env,
+        || read_keyring(STORAGE_KEY_ACCOUNT),
+        |encoded| store_key(STORAGE_KEY_ACCOUNT, encoded),
+        hark_crypto::MasterKey::generate,
+    )?;
+    let legacy = parse_legacy_master_keys(legacy_env.as_deref())?;
+    hark_crypto::StorageKeys::from_master(&primary, &legacy).map_err(|e| KeyError::Backend {
+        account: STORAGE_KEY_ACCOUNT.to_string(),
+        detail: e.to_string(),
+    })
+}
+
+/// Pure storage-key resolution logic, unit-testable without process env or a
+/// real OS keyring.
+fn resolve_storage_master_with(
+    env: Option<String>,
+    read: impl FnOnce() -> Result<Option<String>, String>,
+    write: impl FnOnce(&str) -> Result<(), KeyError>,
+    generate: impl FnOnce() -> Result<hark_crypto::MasterKey, hark_crypto::CryptoError>,
+) -> Result<hark_crypto::MasterKey, KeyError> {
+    let backend = |detail: String| KeyError::Backend {
+        account: STORAGE_KEY_ACCOUNT.to_string(),
+        detail,
+    };
+    if let Some(raw) = env.filter(|v| !v.trim().is_empty()) {
+        return hark_crypto::MasterKey::from_base64(&raw).map_err(|e| {
+            backend(format!(
+                "{STORAGE_KEY_ENV_OVERRIDE} is not a valid 256-bit base64 key ({e})"
+            ))
+        });
+    }
+    match read() {
+        Ok(Some(stored)) if !stored.trim().is_empty() => {
+            hark_crypto::MasterKey::from_base64(&stored).map_err(|e| {
+                backend(format!(
+                    "stored encryption key is malformed and will not be overwritten ({e})"
+                ))
+            })
+        }
+        Ok(_) => {
+            let fresh = generate().map_err(|e| backend(e.to_string()))?;
+            let encoded = fresh.to_base64();
+            write(&encoded)?;
+            Ok(fresh)
+        }
+        Err(detail) => Err(backend(detail)),
+    }
+}
+
+fn parse_legacy_master_keys(raw: Option<&str>) -> Result<Vec<hark_crypto::MasterKey>, KeyError> {
+    let Some(raw) = raw else {
+        return Ok(Vec::new());
+    };
+    let mut keys = Vec::new();
+    for part in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let key = hark_crypto::MasterKey::from_base64(part).map_err(|e| KeyError::Backend {
+            account: STORAGE_KEY_ACCOUNT.to_string(),
+            detail: format!("{STORAGE_LEGACY_KEYS_ENV} contains an invalid key ({e})"),
+        })?;
+        keys.push(key);
+    }
+    Ok(keys)
 }
 
 #[cfg(test)]
@@ -533,5 +620,79 @@ mod tests {
                 "Display leaked key material: {display}"
             );
         }
+    }
+
+    #[test]
+    fn storage_master_key_env_override_beats_keychain_and_never_writes() {
+        let generated = hark_crypto::MasterKey::generate().unwrap();
+        let b64 = generated.to_base64().to_string();
+        let resolved = resolve_storage_master_with(
+            Some(b64),
+            || panic!("keychain read must not run when env is set"),
+            |_| panic!("keychain write must not run when env is set"),
+            || panic!("keygen must not run when env is set"),
+        )
+        .unwrap();
+        assert_eq!(
+            *resolved.derive_subkey(b"s", b"i").unwrap(),
+            *generated.derive_subkey(b"s", b"i").unwrap()
+        );
+    }
+
+    #[test]
+    fn storage_master_key_generates_and_persists_only_when_absent() {
+        let mut stored = None::<String>;
+        let key = resolve_storage_master_with(
+            None,
+            || Ok(None),
+            |encoded| {
+                stored = Some(encoded.to_string());
+                Ok(())
+            },
+            hark_crypto::MasterKey::generate,
+        )
+        .unwrap();
+        let persisted = stored.expect("fresh key must be stored");
+        let reloaded = resolve_storage_master_with(
+            None,
+            || Ok(Some(persisted.clone())),
+            |_| panic!("existing key must not be overwritten"),
+            || panic!("existing key must not regenerate"),
+        )
+        .unwrap();
+        assert_eq!(
+            *key.derive_subkey(b"s", b"i").unwrap(),
+            *reloaded.derive_subkey(b"s", b"i").unwrap()
+        );
+    }
+
+    #[test]
+    fn corrupt_stored_master_key_fails_closed_without_overwriting_or_leaking() {
+        let err = resolve_storage_master_with(
+            None,
+            || Ok(Some(SENTINEL.to_string())),
+            |_| panic!("corrupt key must never be overwritten"),
+            || panic!("corrupt key must never regenerate"),
+        )
+        .err()
+        .expect("corrupt stored key must error");
+        let rendered = format!("{err} {err:?}");
+        assert!(
+            !rendered.contains(SENTINEL),
+            "error leaked raw key: {rendered}"
+        );
+    }
+
+    #[test]
+    fn legacy_storage_keys_parse_and_reject_malformed_entries() {
+        let k1 = hark_crypto::MasterKey::generate().unwrap();
+        let k2 = hark_crypto::MasterKey::generate().unwrap();
+        let joined = format!(" {} , {} ", *k1.to_base64(), *k2.to_base64());
+        assert_eq!(parse_legacy_master_keys(Some(&joined)).unwrap().len(), 2);
+        assert!(parse_legacy_master_keys(Some("")).unwrap().is_empty());
+        let err = parse_legacy_master_keys(Some(SENTINEL))
+            .err()
+            .expect("invalid legacy key must fail");
+        assert!(!err.to_string().contains(SENTINEL));
     }
 }

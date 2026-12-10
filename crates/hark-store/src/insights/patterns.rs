@@ -1,6 +1,7 @@
 //! Explicitly requested local analysis; no derived words are persisted.
 
 use super::{InsightsRequest, PhraseCount, VoicePatterns};
+use crate::crypto::{self, StoreCipher};
 use crate::StoreError;
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ const STOP_WORDS: &[&str] = &[
 
 pub(super) fn analyze(
     conn: &Connection,
+    cipher: &StoreCipher,
     start_ms: i64,
     request: &InsightsRequest,
 ) -> Result<VoicePatterns, StoreError> {
@@ -27,7 +29,7 @@ pub(super) fn analyze(
         |r| r.get::<_, i64>(0),
     )?;
     let mut query = conn.prepare(
-        "SELECT CASE WHEN invocation IS NULL THEN final_text ELSE raw_text END \
+        "SELECT invocation IS NOT NULL, raw_text, final_text \
          FROM entries WHERE ts_ms >= ?1 AND ts_ms <= ?2 AND delivered = 1 \
          ORDER BY ts_ms DESC, id DESC LIMIT ?3",
     )?;
@@ -38,7 +40,12 @@ pub(super) fn analyze(
     let mut token_count = 0;
     let mut truncated = matching_dictations > MAX_ENTRIES as i64;
     while let Some(row) = rows.next()? {
-        let text: String = row.get(0)?;
+        let is_invocation: bool = row.get(0)?;
+        let text = if is_invocation {
+            cipher.decrypt(&row.get::<_, String>(1)?, crypto::AAD_ENTRIES_RAW)?
+        } else {
+            cipher.decrypt(&row.get::<_, String>(2)?, crypto::AAD_ENTRIES_FINAL)?
+        };
         let remaining = MAX_TOKENS - token_count;
         // One extra token detects truncation without consuming an unbounded
         // allocation on a unusually long invocation or imported transcript.

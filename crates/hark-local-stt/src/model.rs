@@ -1,9 +1,10 @@
-//! What a local model *is*: its files, their pinned sizes and hashes, and
-//! how to tell whether a copy on disk is complete and trustworthy.
+//! What a local model *is*: its files, their pinned sizes and SHA-512 digests,
+//! and how to tell whether a copy on disk is complete and trustworthy.
 //!
-//! All facts here were verified against Hugging Face on 2026-07-21 (anonymous
-//! HTTP 200, `Content-Length` present, `accept-ranges: bytes`). The sha256
-//! values are the LFS `x-linked-etag` the repo reports for each file.
+//! Pinned to immutable Hugging Face commit
+//! `2bda32ec70b097a55adaa07d9a7173915b43cc78` (verified 2026-12-10 against the
+//! 2026-07-21 baseline sizes and SHA-256 values, upgraded to CNSA 2.0 SHA-512
+//! across every file including `tokens.txt`).
 
 use crate::error::LocalSttError;
 use std::path::{Path, PathBuf};
@@ -12,11 +13,8 @@ use std::path::{Path, PathBuf};
 pub struct ModelFile {
     pub name: &'static str,
     pub bytes: u64,
-    /// Pinned sha256, or `None` for files Hugging Face stores directly in git
-    /// rather than LFS (their ETag is a git SHA-1, not a content hash). Those
-    /// are verified by size alone; they are tiny and a corrupt one fails
-    /// loudly at model load.
-    pub sha256: Option<&'static str>,
+    /// Mandatory pinned lowercase hex SHA-512 digest (128 hex chars, CNSA 2.0).
+    pub sha512: &'static str,
 }
 
 /// A downloadable on-device model.
@@ -120,29 +118,27 @@ pub static PARAKEET_V3_INT8: ModelSpec = ModelSpec {
     id: "parakeet-tdt-0.6b-v3-int8",
     display_name: "Parakeet TDT 0.6B v3 (int8)",
     licence: "CC-BY-4.0 — NVIDIA",
-    base_url:
-        "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main",
+    base_url: "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78",
     files: &[
         ModelFile {
             name: "encoder.int8.onnx",
             bytes: 652_184_281,
-            sha256: Some("acfc2b4456377e15d04f0243af540b7fe7c992f8d898d751cf134c3a55fd2247"),
+            sha512: "06acccfa13ba465a93b4811f460b460fbeefed791e1f36e2928459f0b1d88c70ca14cbc2822018467a36ecd941280c7a935f15993f99d4e9f2a96a4d848a7e3f",
         },
         ModelFile {
             name: "decoder.int8.onnx",
             bytes: 11_845_275,
-            sha256: Some("179e50c43d1a9de79c8a24149a2f9bac6eb5981823f2a2ed88d655b24248db4e"),
+            sha512: "b0356e7872b0191342d15da555c03ccd98ea4ad19501a150f182a9e43860259c963f0fcc5afc15285be5aa4e575546be116eeb0b853d23ce416a649ce11d9463",
         },
         ModelFile {
             name: "joiner.int8.onnx",
             bytes: 6_355_277,
-            sha256: Some("3164c13fc2821009440d20fcb5fdc78bff28b4db2f8d0f0b329101719c0948b3"),
+            sha512: "38847e96910b527d403bff4f682d6639cb4c1ea3f423c0ced969518b157900e1bc5d0bd95d5fe95a61f1195f3ebd4e233b204194bb874dcabd5b7820c4d82af9",
         },
-        // Stored in git, not LFS: size-only verification (see ModelFile).
         ModelFile {
             name: "tokens.txt",
             bytes: 93_939,
-            sha256: None,
+            sha512: "1e04160b576a1157cccb2097845185bae93026545edc77637c3bb35840fd53403575971ee2bbcb9d5745140e9364ddea70eb68d2567a47009fbefcff0e1a31ce",
         },
     ],
 };
@@ -191,8 +187,24 @@ mod tests {
         let f = &PARAKEET_V3_INT8.files[0];
         assert_eq!(
             PARAKEET_V3_INT8.url_for(f),
-            "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/main/encoder.int8.onnx"
+            "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/resolve/2bda32ec70b097a55adaa07d9a7173915b43cc78/encoder.int8.onnx"
         );
+    }
+
+    #[test]
+    fn every_catalog_file_pins_a_full_sha512_digest() {
+        for spec in CATALOG {
+            for f in spec.files {
+                assert_eq!(f.sha512.len(), 128, "{} sha512 length", f.name);
+                assert!(
+                    f.sha512
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+                    "{} sha512 must be lowercase hex",
+                    f.name
+                );
+            }
+        }
     }
 
     fn write(path: &Path, len: usize) {

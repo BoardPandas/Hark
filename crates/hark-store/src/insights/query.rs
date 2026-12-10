@@ -188,7 +188,12 @@ impl Store {
                 previous_complete: tracking_since_ms.max(retained_ms) <= previous_ms,
             },
             patterns: if request.analyze_text {
-                Some(patterns::analyze(&self.conn, start_ms, request)?)
+                Some(patterns::analyze(
+                    &self.conn,
+                    &self.cipher,
+                    start_ms,
+                    request,
+                )?)
             } else {
                 None
             },

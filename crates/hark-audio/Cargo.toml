@@ -19,6 +19,7 @@ mp3 = ["dep:mp3lame-encoder", "dep:symphonia"]
 # Pin the exact minor: WASAPI host is built in; we request F32 explicitly and
 # never trust default_input_config() heuristics (spec §2.4).
 cpal = "0.18.1"
+hark-crypto = { path = "../hark-crypto" }
 # rubato 4.0 (2026-07-09) consolidated the old FftFixedIn/SincFixedIn family
 # into `Fft` + `FixedSync`. `process_all()` is the whole-clip path: it trims
 # the FFT startup delay and yields exact output frame counts, which our unit

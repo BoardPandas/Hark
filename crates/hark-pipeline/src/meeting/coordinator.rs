@@ -120,8 +120,14 @@ impl Drop for MeetingHandle {
 }
 
 /// Start the coordinator. `Err` on platforms without meeting capture, or
-/// with no data directory to record into.
-pub fn run(settings: &Settings, events: Sender<MeetingEvent>) -> Result<MeetingHandle, String> {
+/// with no data directory to record into. When `audio_key` is `Some`, meeting
+/// spools and archives are encrypted on disk with `HARKENC1` (AES-256-GCM) and
+/// legacy plaintext recordings are migrated at startup.
+pub fn run(
+    settings: &Settings,
+    events: Sender<MeetingEvent>,
+    audio_key: Option<hark_crypto::AudioKey>,
+) -> Result<MeetingHandle, String> {
     if !meetings_supported() {
         return Err("Meeting notes are not available on this platform yet.".to_string());
     }
@@ -148,6 +154,7 @@ pub fn run(settings: &Settings, events: Sender<MeetingEvent>) -> Result<MeetingH
                     settings.clone(),
                     events.clone(),
                     protected.clone(),
+                    audio_key.clone(),
                 );
                 let coordinator = Coordinator {
                     detector: Detector::new(detect_config(&settings, &self_exe)),
@@ -155,6 +162,7 @@ pub fn run(settings: &Settings, events: Sender<MeetingEvent>) -> Result<MeetingH
                     self_exe,
                     events,
                     meetings_dir,
+                    audio_key,
                     active: None,
                     prompted: None,
                     protected,
@@ -197,6 +205,7 @@ struct Coordinator {
     self_exe: String,
     events: Sender<MeetingEvent>,
     meetings_dir: PathBuf,
+    audio_key: Option<hark_crypto::AudioKey>,
     detector: Detector,
     active: Option<Active>,
     /// The app the open prompt is about.
@@ -354,6 +363,7 @@ impl Coordinator {
                     id,
                     audio_ms,
                     root: self.meetings_dir.clone(),
+                    audio_key: self.audio_key.clone(),
                     settings: self.settings.clone(),
                     events: self.events.clone(),
                     protected: self.protected.clone(),
@@ -546,6 +556,7 @@ impl Coordinator {
                 silence_rms: self.settings.audio.silence_rms,
                 ..ChunkParams::default()
             },
+            self.audio_key.clone(),
         ) {
             Ok((recorder, notices)) => {
                 log::info!(
@@ -733,6 +744,7 @@ impl Coordinator {
             protected: self.protected.clone(),
             session,
             retries: self.retries.queue(),
+            audio_key: self.audio_key.clone(),
         });
     }
 

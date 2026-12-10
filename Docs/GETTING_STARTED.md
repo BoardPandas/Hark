@@ -27,11 +27,11 @@ Hark is a native Rust desktop app. Cloud transcription is BYOK by default; the o
 | Requirement | Details |
 |---|---|
 | Rust toolchain | Stable Rust via [rustup](https://rustup.rs), providing `cargo`, `rustfmt`, and `clippy` ([README: Prerequisites](../README.md#prerequisites)) |
-| Minimum Rust version | `1.100`, the workspace floor, which tracks current stable ([Cargo.toml:22-32](../Cargo.toml#L22-L32)) |
+| Minimum Rust version | `1.100`, the workspace floor, which tracks current stable ([Cargo.toml:23-33](../Cargo.toml#L23-L33)) |
 | STT access | A key for Deepgram, OpenAI, Gemini, or another compatible endpoint; not required for live STT when local Primary is selected ([README: Prerequisites](../README.md#prerequisites)) |
 | Platform build tools | Xcode command-line tools on macOS; MSVC on Windows; ALSA, GTK, AppIndicator, X11/XKB, PipeWire, and build packages listed in the README on Linux; `libxdo`/`xdotool` is no longer needed ([README: Prerequisites](../README.md#prerequisites)) |
 
-Sources: [README: Features](../README.md#features), [README: Prerequisites](../README.md#prerequisites), [Cargo.toml:22-31](../Cargo.toml#L22-L31)
+Sources: [README: Features](../README.md#features), [README: Prerequisites](../README.md#prerequisites), [Cargo.toml:23-33](../Cargo.toml#L23-L33)
 <!-- END:AUTOGEN hark_03_getting_started_prerequisites -->
 
 ---
@@ -68,7 +68,7 @@ Sources: [README: Install (Windows)](../README.md#install-windows), [README: Mee
 <!-- BEGIN:AUTOGEN hark_03_getting_started_build -->
 ## Build from Source
 
-Building from source needs `git`, stable Rust, and the platform packages from Prerequisites. Model weights are not downloaded by the build; the optional local model is an explicit in-app download.
+Building from source needs `git`, stable Rust, and the platform packages from Prerequisites (`cmake` and `clang` are also used by `aws-lc-sys` inside `hark-crypto` and by `libspa-sys`/`pipewire-sys` on Linux). Model weights are not downloaded by the build; the optional local model is an explicit in-app download verified with SHA-512 digests.
 
 ```bash
 git clone <this-repo> Hark

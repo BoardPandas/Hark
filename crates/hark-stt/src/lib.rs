@@ -261,42 +261,34 @@ pub fn client_with_timeout(total_ms: u64) -> Result<reqwest::blocking::Client, S
     build_client(CONNECT_TIMEOUT_MS.min(total_ms), total_ms)
 }
 
-/// A client on the static roots with the given connect and total bounds.
-/// Private so every caller goes through a named budget (dictation or
+/// A client on Hark's post-quantum TLS 1.3 configuration (256-bit AEADs,
+/// `X25519MLKEM768` / `SECP256R1MLKEM768` preferred with TLS 1.3 fallback,
+/// static Mozilla roots) with the given connect and total bounds. Private so
+/// every caller goes through a named budget (dictation or
 /// [`meeting::final_pass_client`]).
 fn build_client(connect_ms: u64, total_ms: u64) -> Result<reqwest::blocking::Client, SttError> {
+    let tls = hark_crypto::tls::http_client_config().map_err(|e| SttError::Http {
+        provider: "client".to_string(),
+        detail: e.to_string(),
+    })?;
     let map_err = |e: reqwest::Error| error_for_transport("client", total_ms, &e);
     reqwest::blocking::Client::builder()
-        .tls_certs_only(static_trust_roots().map_err(map_err)?)
+        .tls_backend_preconfigured(tls)
         .connect_timeout(std::time::Duration::from_millis(connect_ms))
         .timeout(std::time::Duration::from_millis(total_ms))
         .build()
         .map_err(map_err)
 }
 
-/// Mozilla's root set, compiled in, as the client's only trust roots.
-///
-/// reqwest's `rustls` feature otherwise verifies against the OS certificate
-/// store, which drifts per machine and lets a locally installed CA (corporate
-/// proxy, malware) intercept requests carrying the user's API key.
-/// `tls_certs_only` with this list keeps every Hark client on the same static
-/// roots on all three platforms.
-fn static_trust_roots() -> Result<Vec<reqwest::Certificate>, reqwest::Error> {
-    webpki_root_certs::TLS_SERVER_ROOT_CERTS
-        .iter()
-        .map(|der| reqwest::Certificate::from_der(der.as_ref()))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // An empty list would make tls_certs_only reject every server, so every
-    // cloud request would fail at the TLS handshake.
+    // An empty root store or bad PQ TLS config would reject every server, so
+    // verify the hardened client configs construct cleanly.
     #[test]
-    fn static_trust_roots_are_present_and_build_a_client() {
-        assert!(static_trust_roots().unwrap().len() > 100);
+    fn pq_tls_configs_and_clients_build() {
+        assert!(hark_crypto::tls::static_root_store().len() > 100);
         assert!(shared_client().is_ok());
         assert!(meeting::final_pass_client().is_ok());
     }

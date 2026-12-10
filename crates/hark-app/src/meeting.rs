@@ -63,6 +63,7 @@ pub struct MeetingController {
     handle: Option<MeetingHandle>,
     events: Option<Receiver<MeetingEvent>>,
     storage: Option<Sender<StorageCmd>>,
+    audio_key: Option<hark_crypto::AudioKey>,
     /// Read by the pump for every cap check, so a lowered cap applies at once.
     cap_bytes: Arc<AtomicU64>,
     status: MeetingStatus,
@@ -81,11 +82,15 @@ pub struct MeetingController {
 }
 
 impl MeetingController {
-    pub fn new(storage: Option<Sender<StorageCmd>>) -> Self {
+    pub fn new(
+        storage: Option<Sender<StorageCmd>>,
+        audio_key: Option<hark_crypto::AudioKey>,
+    ) -> Self {
         MeetingController {
             handle: None,
             events: None,
             storage,
+            audio_key,
             cap_bytes: Arc::new(AtomicU64::new(0)),
             status: MeetingStatus::Unavailable("Not started".to_string()),
             live_id: None,
@@ -124,7 +129,7 @@ impl MeetingController {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        match meeting::run(settings, tx) {
+        match meeting::run(settings, tx, self.audio_key.clone()) {
             Ok(handle) => {
                 self.handle = Some(handle);
                 self.events = Some(spawn_pump(
@@ -587,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_pending_auto_stop_shows_until_cancelled_or_stopped() {
-        let mut c = MeetingController::new(None);
+        let mut c = MeetingController::new(None, None);
         c.on_event(MeetingEvent::AutoStopPending {
             id: "m".into(),
             at_ms: 1_000,
@@ -610,7 +615,7 @@ mod tests {
 
     #[test]
     fn notes_rewrites_report_running_failed_and_done() {
-        let mut c = MeetingController::new(None);
+        let mut c = MeetingController::new(None, None);
         // Meetings are not running here: the request cannot go anywhere.
         c.refresh_notes(NotesRequest {
             id: "m".into(),
@@ -648,7 +653,7 @@ mod tests {
 
     #[test]
     fn a_stopped_meeting_is_finishing_until_finished() {
-        let mut c = MeetingController::new(None);
+        let mut c = MeetingController::new(None, None);
         c.status = MeetingStatus::Recording {
             id: "m".into(),
             started_ms: 0,

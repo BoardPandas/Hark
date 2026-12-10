@@ -35,7 +35,7 @@ Hark layers three sources into one effective `Settings` value: compiled-in defau
 |---|---|---|
 | Defaults | `Default` impls on each settings struct | lowest |
 | Config file | `config.toml` (per-OS path, see [File Locations](#file-locations)) | medium |
-| Environment | `HARK_STT_KEY` / `HARK_CLEANUP_KEY` (keys only, dev/CI path) | highest |
+| Environment | `HARK_STT_KEY`, `HARK_CLEANUP_KEY`, `HARK_STORAGE_KEY`, `HARK_STORAGE_LEGACY_KEYS` (keys only, dev/CI/rotation path) | highest |
 
 A missing config file is not an error: `Settings::load` treats `NotFound` as "use the defaults," which is how first-run onboarding works without a setup wizard ([load_save.rs:52-94](../../crates/hark-config/src/load_save.rs#L52-L94)). A missing *key* inside an existing file behaves the same way because every settings struct carries `#[serde(default)]`, so partially-written or hand-edited files fill in gaps from the corresponding `Default` impl. Unknown keys in the file are tolerated (forward compatibility) rather than rejected ([load_save.rs:7-11](../../crates/hark-config/src/load_save.rs#L7-L11)).
 
@@ -229,25 +229,31 @@ Saving writes a pretty TOML representation through a temporary file and replaces
 <!-- BEGIN:AUTOGEN hark_04_configuration_keychain -->
 ## Keychain Secret Storage
 
-The `hark-keychain` crate is the only place API key material touches disk, and it goes through the OS credential store via the `keyring` crate rather than any file Hark controls. No type in the crate carries key material, so nothing in it can accidentally `Debug`/`Display` a key ([keychain/lib.rs:1-3](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L1-L3)).
+The `hark-keychain` crate is the only place API keys and local at-rest encryption keys touch persistent secret storage, and it goes through the OS credential store via the `keyring` crate rather than any file Hark controls. No error type in the crate carries key material, so nothing in it can accidentally `Debug`/`Display` a secret ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)).
 
-Every key is stored under one fixed service name and an account named after the provider label, so the STT and cleanup roles share one slot per provider by design; `voice.provider.key_account` is the escape hatch for two distinct `openai-compatible` endpoints needing separate slots ([keychain/lib.rs:8-10](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L8-L10), [keychain/lib.rs:24-25](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L24-L25)):
+Provider API keys are stored under service `"hark"` with an account named after the provider label, so the STT and cleanup roles share one slot per provider by design; `voice.provider.key_account` is the escape hatch for two distinct `openai-compatible` endpoints needing separate slots. Local data-at-rest encryption uses a dedicated 256-bit random master key under the same `"hark"` service and account `"storage-master-key"` (`STORAGE_KEY_ACCOUNT`):
 
 ```rust
-// crates/hark-keychain/src/lib.rs:18-25
+// crates/hark-keychain/src/lib.rs
 pub const ENV_OVERRIDE: &str = "HARK_STT_KEY";
 pub const CLEANUP_ENV_OVERRIDE: &str = "HARK_CLEANUP_KEY";
+pub const STORAGE_KEY_ENV_OVERRIDE: &str = "HARK_STORAGE_KEY";
+pub const STORAGE_LEGACY_KEYS_ENV: &str = "HARK_STORAGE_LEGACY_KEYS";
+pub const STORAGE_KEY_ACCOUNT: &str = "storage-master-key";
 const KEYRING_SERVICE: &str = "hark";
 ```
 
 | Function | Behavior |
 |---|---|
-| `store_key(account, key)` | Trims and rejects empty/whitespace keys before ever touching the backend, so a stray paste can't blank a working slot ([keychain/lib.rs:54-69](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L54-L69)) |
-| `delete_key(account)` | Idempotent: deleting an absent key is success, not an error ([keychain/lib.rs:71-76](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L71-L76), [keychain/lib.rs:97-107](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L97-L107)) |
-| `key_status(account)` | Non-destructive presence check (`Stored` \| `Missing` \| `Backend(detail)`); the stored value is read and immediately dropped ([keychain/lib.rs:78-88](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L78-L88)) |
-| `resolve_key(provider)` | Thin wrapper over `resolve_key_for(ENV_OVERRIDE, provider)` for the STT role ([keychain/lib.rs:119-123](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L119-L123)) |
-| `resolve_key_for(env_var, account)` | `env_var` (non-blank) beats the keychain; the keychain is never touched when the env override is present ([keychain/lib.rs:125-131](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L125-L131)) |
-| `copy_key_if_empty(from, to)` | Keychain to keychain, for a migration that moved a provider's account. Returns `Copied`, `DestinationOccupied` (a stored key is never overwritten; the source is not even read) or `SourceMissing`; the source entry stays ([keychain lib.rs:119-166](../../crates/hark-keychain/src/lib.rs#L119-L166)) |
+| `store_key(account, key)` | Trims and rejects empty/whitespace keys before ever touching the backend, so a stray paste can't blank a working slot ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
+| `delete_key(account)` | Idempotent: deleting an absent key is success, not an error ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
+| `key_status(account)` | Non-destructive presence check (`Stored` \| `Missing` \| `Backend(detail)`); the stored value is read and immediately dropped ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
+| `resolve_key(provider)` | Thin wrapper over `resolve_key_for(ENV_OVERRIDE, provider)` for the STT role ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
+| `resolve_key_for(env_var, account)` | `env_var` (non-blank) beats the keychain; the keychain is never touched when the env override is present ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
+| `copy_key_if_empty(from, to)` | Keychain to keychain, for a migration that moved a provider's account. Returns `Copied`, `DestinationOccupied` (a stored key is never overwritten; the source is not even read) or `SourceMissing`; the source entry stays ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
+| `resolve_or_create_storage_keys()` | Resolves the 256-bit `MasterKey` for `hark.db` and encrypted meeting audio: checks `HARK_STORAGE_KEY` (base64, 32 bytes) first, otherwise reads `"storage-master-key"` from the OS keychain, or generates and stores a fresh CSPRNG key on first run. Also parses optional comma-separated legacy base64 keys from `HARK_STORAGE_LEGACY_KEYS` for dual-read rotation and derives domain-separated `StorageKeys` via HKDF-SHA512 ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs), [hark-crypto/src/lib.rs](../../crates/hark-crypto/src/lib.rs)) |
+
+If `HARK_STORAGE_KEY` or `HARK_STORAGE_LEGACY_KEYS` is malformed, or the OS keychain is unavailable without an env override, `resolve_or_create_storage_keys` fails closed with `KeyError::InvalidKey` or `KeyError::Backend` — Hark never falls back to a hardcoded key or unencrypted database storage ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs), [app.rs](../../crates/hark-app/src/app.rs)).
 
 `resolve_key_for` is used for both roles: the STT role resolves through `HARK_STT_KEY`, the cleanup role through `HARK_CLEANUP_KEY`, and a missing key on either path produces a `KeyError::Missing` naming both the account and the exact env var to set ([keychain/lib.rs:30-42](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L30-L42)):
 
@@ -276,7 +282,7 @@ Sources: [keychain/lib.rs:1-95](https://github.com/BoardPandas/Hark/blob/1c17387
 |---|---|---|
 | `config.toml` | `%APPDATA%\hark\config.toml` | `~/Library/Application Support/hark/config.toml` ([lib.rs:243-284](../../crates/hark-config/src/lib.rs#L243-L284)) |
 | Data dir (`hark.db` lives here) | `%APPDATA%\hark` (coincides with the config dir) | `~/Library/Application Support/hark` ([lib.rs:286-316](../../crates/hark-config/src/lib.rs#L286-L316)) |
-| API key | OS credential store (Credential Manager on Windows, Keychain on macOS); service `"hark"`, account = provider label | same ([keychain/lib.rs:24-25](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-keychain/src/lib.rs#L24-L25)) |
+| API keys & `storage-master-key` | OS credential store (Credential Manager on Windows, Keychain on macOS, Secret Service on Linux); service `"hark"`, account = provider label or `"storage-master-key"` | same ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
 
 The header comment in `default-config.toml` documents the same paths for anyone reading the shipped default file directly ([default-config.toml:1-7](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/config/default-config.toml#L1-L7)):
 

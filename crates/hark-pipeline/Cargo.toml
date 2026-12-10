@@ -9,6 +9,7 @@ description = "Hark dictation pipeline: worker-thread state machine gluing audio
 [dependencies]
 hark-audio = { path = "../hark-audio" }
 hark-config = { path = "../hark-config" }
+hark-crypto = { path = "../hark-crypto" }
 hark-spellbook = { path = "../hark-spellbook" }
 hark-hotkey = { path = "../hark-hotkey" }
 hark-inject = { path = "../hark-inject" }

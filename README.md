@@ -30,14 +30,15 @@ Desktop app — **no web infrastructure** (no server, database service, auth, or
 | Audio | `cpal` (device-rate mono ring buffer, resampled to 16 kHz per clip; a live stream is resampled straight to the provider's rate, 24 kHz for OpenAI) |
 | Push-to-talk | `WH_KEYBOARD_LL` (Windows), `CGEventTap` (macOS), and `evdev` (Linux — X11 and Wayland) |
 | STT | BYOK cloud via an `SttProvider` trait: Deepgram, Whisper-family OpenAI-compatible endpoints, OpenAI `gpt-transcribe` (or `gpt-live-transcribe` with the opt-in Live transcribe toggle), and Gemini Live |
-| STT transport | Blocking `reqwest` adapters on worker threads; the two live adapters (Gemini Live, OpenAI live) each own a private current-thread Tokio/WebSocket runtime; no global runtime |
+| STT transport | Blocking `reqwest` adapters on worker threads and private current-thread Tokio/WebSocket runtimes inside the two live adapters (Gemini Live, OpenAI live); all share `hark-crypto`'s TLS 1.3-only `aws-lc-rs` provider preferring hybrid post-quantum key exchange (`X25519MLKEM768`, `SECP256R1MLKEM768`) with 256-bit AEAD suites and static Mozilla roots |
+| Cryptography | `hark-crypto` (`aws-lc-rs`): hybrid PQ TLS 1.3, 256-bit AES-256-GCM at-rest encryption for SQLite history/meetings and chunked meeting audio (`HARKENC1`), HKDF-SHA512 key derivation, and FIPS 204 ML-DSA-87 release signature verification |
 | Spellbook | Phonetic post-correction (primary, provider-agnostic) + per-provider biasing (`prompt`, `keywords[]`, OpenAI live `keywords`, `keyterm`, or Gemini `customVocabulary`) |
 | Invocations | Trigger phrase → canned text, matched by the same guarded phonetic matcher at a tighter confirm threshold; injected verbatim, cleanup skipped |
 | Cleanup / voices | Bring-your-own-key, OpenAI-compatible chat endpoint (optional) |
 | Injection | Clipboard paste, `enigo` keystroke fallback (a `uinput` virtual keyboard on Wayland, which has no XTEST) |
 | Tray + UI | `tray-icon` + `eframe`/`egui` (native, no webview) |
-| Storage | `rusqlite` (history + stats), TOML (settings + spellbook) |
-| Key storage | `keyring` → macOS Keychain / Windows Credential Manager / Secret Service (Linux) |
+| Storage | `rusqlite` (AES-256-GCM encrypted history, meeting transcripts, speaker names, and notes + numeric stats), chunked AES-256-GCM meeting audio, TOML (settings + spellbook) |
+| Key storage | `keyring` → macOS Keychain / Windows Credential Manager / Secret Service (Linux) for BYOK API keys and the local 256-bit `storage-master-key` |
 
 See [`tasks/plan-repo.md`](tasks/plan-repo.md) for the full rationale and the current-as-of-2026-07-15 research corrections.
 
@@ -178,13 +179,15 @@ crates/
   hark-inject/       # clipboard paste + enigo fallback
   hark-pipeline/     # release-to-inject orchestration across worker threads
   hark-meeting/      # meeting lifecycle, detection, transcript, storage cap, exports
-  hark-store/        # rusqlite (history + stats)
+  hark-store/        # rusqlite (AES-256-GCM encrypted history/meetings + stats)
+  hark-crypto/       # post-quantum TLS 1.3, AES-256-GCM AEAD/streams, ML-DSA-87 signer/verifier
   hark-config/       # TOML settings + spellbook load/save
-  hark-keychain/     # keyring wrapper (BYOK key in the OS keychain)
+  hark-keychain/     # keyring wrapper (BYOK API keys + local storage master key)
   hark-autostart/    # launch-at-login (Windows registry / XDG autostart / macOS login item)
-  hark-update/       # update checker + Windows installer handoff
+  hark-update/       # update checker + OS & ML-DSA-87 verification + self-update handoff
   hark-single-instance/ # one-process guard
 config/              # default config.toml + spellbook
+keys/                # trusted ML-DSA-87 release public keys
 installer/           # Inno Setup script for the Windows installer
 packaging/           # Linux: .desktop, icon, udev rule, PKGBUILD, LINUX.md
 ```
@@ -196,10 +199,10 @@ No web env vars. Settings and secrets live in OS-standard locations:
 | Item | Location |
 |---|---|
 | `config.toml` (hotkey, default voice, BYOK provider/model, spellbook, invocations, capture toggle, retention cap) | OS config dir (`~/Library/Application Support/hark/`, `%APPDATA%\hark\`) |
-| `hark.db` (history, stats, meeting transcripts, speaker names, and notes) | OS data dir (`%APPDATA%\hark\` on Windows) |
-| Meeting recordings | `meetings/<id>/` under the OS data dir (`%APPDATA%\hark\meetings\<id>\` on Windows); WAV while processing, stereo MP3 by default afterward |
-| BYOK API key | OS keychain — never written to `config.toml` |
-| On-device model weights (~670 MB, only if you download them) | OS data dir, under `models/` |
+| `hark.db` (history, stats, meeting transcripts, speaker names, and notes) | OS data dir (`%APPDATA%\hark\` on Windows); user text columns are encrypted with 256-bit AES-256-GCM keyed from the OS keychain |
+| Meeting recordings | `meetings/<id>/` under the OS data dir (`%APPDATA%\hark\meetings\<id>\` on Windows); encrypted on disk with chunked AES-256-GCM (`HARKENC1`) as WAV during recording/processing and stereo MP3 afterward |
+| BYOK API keys & `storage-master-key` | OS keychain (`service = "hark"`) — never written to `config.toml` |
+| On-device model weights (~670 MB, only if you download them) | OS data dir, under `models/`, verified against pinned SHA-512 digests from an immutable Hugging Face commit |
 
 ## On-device transcription
 
@@ -254,12 +257,13 @@ initial track alignment and automatic echo-delay estimation.
 
 - Dictation audio is sent to **your chosen** speech-to-text provider under **your own key** to be transcribed; nothing goes to any Hark-operated server. With the on-device model set as your primary engine, dictation audio stays on your machine. History and stats are stored locally; configured vocabulary may accompany provider requests to improve recognition.
 - Any non-Verbatim voice additionally sends the transcript to **your chosen** LLM provider for cleanup, unless the selected transcription mode already returned provider-cleaned text. The UI identifies the selected model and tradeoff.
-- The SQLite file is plaintext on disk (normal for a local single-user tool); delete-one, clear-all, disable-capture, and a retention cap are provided. Numeric Insights retain up to 366 days independently of history capture or clears; lifetime counters also continue. **Reset stats** removes both numeric details and lifetime counters without deleting transcripts. Optional app-name tracking and local word/phrase analysis each default off in Settings → Privacy; no window/document titles are collected for Insights.
+- All outbound HTTP and WebSocket connections require **TLS 1.3** with 256-bit AEAD suites, prefer hybrid post-quantum key exchange (`X25519MLKEM768` and `SECP256R1MLKEM768`) with TLS 1.3 classical fallback for servers without ML-KEM yet, and trust only compiled-in Mozilla roots.
+- Sensitive text in `hark.db` (dictation transcripts, invocations, meeting titles, transcripts, speaker names, and notes) is encrypted at rest with **256-bit AES-256-GCM** using HKDF-SHA512 subkeys derived from a 256-bit `storage-master-key` stored in the OS keychain (`PRAGMA secure_delete = ON`; legacy plaintext databases migrate automatically and run `VACUUM` to scrub old pages). Delete-one, clear-all, disable-capture, and a retention cap are provided. Numeric Insights retain up to 366 days independently of history capture or clears; lifetime counters also continue. **Reset stats** removes both numeric details and lifetime counters without deleting transcripts. Optional app-name tracking and local word/phrase analysis each default off in Settings → Privacy; no window/document titles are collected for Insights.
 
 ### Meetings
 
 - **What and when:** a meeting records your microphone and playback audio. With the default settings, accepting a detected-call prompt captures that meeting app's process tree; pressing **Start** manually or using the configured meeting shortcut captures all playback except Hark, including unrelated apps. The default detection mode only offers to record: recording starts after Start or an accepted prompt. If you explicitly choose **Start taking notes on its own** in Settings → Meetings (`auto_detect = "auto"`), detected calls start recording automatically. Detection can see a Meet lobby before you join. The system-audio source is configurable; failure to resolve a detected app's process falls back to all playback except Hark. If playback capture itself fails, Hark reports it and continues with the microphone if available.
-- **Local storage:** transcripts, speaker names, and notes are stored in `hark.db` in the OS data dir; recordings are in `meetings/<id>/` beside it (`%APPDATA%\hark\` on Windows). Hark writes microphone and playback WAVs during recording and processing, then normally replaces them with a stereo MP3. These files are not encrypted by Hark. The default audio cap is **5 GB in the UI** (`audio_cap_mb = 5120`, 5 GiB). The oldest completed recordings lose their audio first; transcripts and notes stay. Active or processing meetings are protected, so usage can temporarily exceed the cap. A cap of **0** deletes audio after processing, rather than preventing temporary recording files.
+- **Local storage:** transcripts, speaker names, and notes are encrypted at rest in `hark.db` in the OS data dir; recordings are in `meetings/<id>/` beside it (`%APPDATA%\hark\` on Windows). Hark writes encrypted microphone and playback WAV spools (`HARKENC1` chunked AES-256-GCM) during recording and processing, then normally replaces them with an encrypted stereo MP3 (legacy plaintext recordings migrate on startup). Explicit exports via **Share** write normal plaintext files to the user-chosen destination. The default audio cap is **5 GB in the UI** (`audio_cap_mb = 5120`, 5 GiB). The oldest completed recordings lose their audio first; transcripts and notes stay. Active or processing meetings are protected, so usage can temporarily exceed the cap. A cap of **0** deletes audio after processing, rather than preventing temporary recording files.
 - **Provider requests:** live chunks from both channels go to your configured STT provider, or are transcribed locally when on-device Primary is selected. The selected final pass sends both recorded channels to **Deepgram**, or uploads each track in five-minute windows to **Gemini** when explicitly selected. Gemini file deletion is attempted after processing; failed cleanup or a crash can leave files until provider expiry. **Re-run final pass** explicitly uploads the retained recording to Deepgram again after confirmation, even if the automatic final pass is off; it preserves notes but replaces the transcript and resets speaker names on success. If notes are enabled and a text provider is configured, the transcript goes to that **LLM provider** for summarization, even when dictation uses Verbatim. For meeting content to stay entirely on-device, select local Primary, choose **Keep the Me / Them transcript only**, and turn off **Write notes after the call (uses your text provider)** in Settings → Meetings. No Hark-operated server receives the content.
 - **Deletion:** deleting a meeting removes its database record, transcript, speaker names, and notes, and attempts to remove its audio folder. A filesystem error can leave audio behind. Settings → Meetings → **Delete all meeting audio** removes eligible recordings while keeping transcripts and notes; active or processing meetings are protected. Deleting local data does not delete exported copies or data already sent to a provider.
 - **Other participants:** recording laws may require you to tell other participants or obtain their consent. Hark provides a reminder and an announcement you can copy; it does not notify participants for you.

@@ -13,13 +13,14 @@ Hark is a single-user, **push-to-talk voice dictation desktop app** for Windows 
 | Push-to-talk | Native low-level hooks: **`WH_KEYBOARD_LL` (Windows), `CGEventTap` (macOS), `evdev` on `/dev/input` (Linux)** — NOT the `global-hotkey` crate, and NOT an X11 grab (invisible under Wayland) |
 | STT (cloud, primary) | **BYOK cloud via an `SttProvider` trait**: Deepgram; Whisper-family OpenAI-compatible endpoints; OpenAI `gpt-transcribe`, or `gpt-live-transcribe` with `[provider] live = true` (same key); Gemini Live (`gemini-3.5-transcribe-live`) |
 | STT (on-device, optional) | `hark-local-stt`: sherpa-onnx Parakeet, behind the `engine` feature — **on by default** via `hark-app`'s `local-engine`. Off/Backup/Primary per `[local_stt] mode`. Never on the cloud hot path unless selected |
-| STT transport | Blocking `reqwest` + rustls on pipeline workers; each live adapter (Gemini Live, OpenAI live) owns a private `current_thread` Tokio/WebSocket runtime; **no global runtime** |
+| STT transport | Blocking `reqwest` + rustls (`aws-lc-rs` via `hark-crypto`: TLS 1.3-only, 256-bit AEADs, `X25519MLKEM768`/`SECP256R1MLKEM768` preferred, static Mozilla roots) on pipeline workers; each live adapter (Gemini Live, OpenAI live) owns a private `current_thread` Tokio/WebSocket runtime sharing `hark-crypto`'s WebSocket TLS config; **no global runtime** |
+| Cryptography | `hark-crypto` (`aws-lc-rs`): PQ TLS 1.3, 256-bit AES-256-GCM + HKDF-SHA512 at-rest encryption for `hark.db` and `HARKENC1` meeting audio, FIPS 204 ML-DSA-87 release signing (`hark-pq-sign`) & updater verification |
 | Spellbook | Phonetic post-correction (primary, provider-agnostic) + per-provider biasing (`prompt`, `keywords[]`, `keyterm`, or Gemini `customVocabulary`) |
 | Invocations | Trigger phrase → canned text (`hark_spellbook::Expander`); same guarded matcher as the spellbook at a **0.90** confirm threshold vs 0.85. A fired invocation **must** skip cleanup — control flow, never a prompt clause |
 | Voices / cleanup | BYOK OpenAI-compatible endpoint (optional); Gemini is supported, and Live Smart mode can return provider-cleaned text in the STT turn |
 | Injection | Clipboard paste (stash → set → paste → restore); `enigo` fallback. **Linux picks its key-synthesis backend by session:** enigo/XTEST on X11, a `uinput` virtual keyboard on Wayland |
 | Tray + window | `tray-icon` + `eframe`/`egui` (native, no webview) |
-| Storage | `rusqlite` (history + stats); TOML (settings + spellbook); `keyring` (BYOK key in OS keychain / Secret Service on Linux) |
+| Storage | `rusqlite` (AES-256-GCM encrypted history, meetings, notes, and speakers + numeric stats); chunked AES-256-GCM meeting audio; TOML (settings + spellbook); `keyring` (BYOK keys + 256-bit `storage-master-key` in OS keychain / Secret Service on Linux) |
 
 Full rationale and phases: [`tasks/plan-repo.md`](tasks/plan-repo.md). UI/latency/accessibility SLA: [`.claude/references/design-guardrails.md`](.claude/references/design-guardrails.md). Tools: [`.claude/references/tools.md`](.claude/references/tools.md).
 

@@ -85,7 +85,7 @@ pub async fn connect(url: &str, api_key: &str, update: Value) -> Result<Socket, 
     let request = authorized_request(url, api_key)?;
     let (mut socket, _) = tokio::time::timeout(
         Duration::from_millis(CONNECT_TIMEOUT_MS),
-        tokio_tungstenite::connect_async(request),
+        crate::live_transport::connect_ws(request),
     )
     .await
     .map_err(|_| SttError::Timeout {

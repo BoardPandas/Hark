@@ -54,6 +54,8 @@ pub(super) struct FinishJob {
     pub session: SessionState,
     /// Where a pass that could not reach Deepgram goes to be retried.
     pub retries: pending::Queue,
+    /// Meeting audio encryption key (None in unkeyed unit tests).
+    pub audio_key: Option<hark_crypto::AudioKey>,
 }
 
 pub(super) fn spawn(job: FinishJob) -> Option<JoinHandle<()>> {
@@ -84,6 +86,7 @@ fn finish(job: FinishJob) {
         protected,
         mut session,
         retries,
+        audio_key,
     } = job;
     let id = recorded.id.clone();
     let mut step = |event: Event| {
@@ -113,7 +116,7 @@ fn finish(job: FinishJob) {
     mark_audio_ms(&recorded.dir, audio_ms);
 
     if settings.meeting.compress_audio && settings.meeting.audio_cap_mb > 0 {
-        match hark_audio::compress_meeting_dir(&recorded.dir) {
+        match hark_audio::compress_meeting_dir_with_key(&recorded.dir, audio_key.as_ref()) {
             Ok(outcome) => log::info!("meeting {id}: archive {}", compress_label(&outcome)),
             // The WAVs are untouched on failure; they are still the audio,
             // and the final pass uploads them instead.
@@ -124,7 +127,15 @@ fn finish(job: FinishJob) {
     let mut lines = live_lines(&transcript);
     let mut retry = false;
     if audio_ms > 0 {
-        match final_pass(&recorded.dir, &id, audio_ms, &settings, &notice, &status) {
+        match final_pass(
+            &recorded.dir,
+            &id,
+            audio_ms,
+            &settings,
+            audio_key.as_ref(),
+            &notice,
+            &status,
+        ) {
             Pass::Refined(refined) => {
                 lines = NotesInput::of(&refined);
                 let speakers = super::speakers::lines_of(&refined);
@@ -291,6 +302,7 @@ fn final_pass(
     id: &str,
     audio_ms: u64,
     settings: &Settings,
+    audio_key: Option<&hark_crypto::AudioKey>,
     notice: &dyn Fn(String),
     status: &dyn Fn(Option<TranscriptStatus>),
 ) -> Pass {
@@ -302,10 +314,10 @@ fn final_pass(
     match settings.meeting.final_pass {
         FinalPass::None => return Pass::Kept,
         FinalPass::Gemini => {
-            if super::silence::recording_is_silent(dir) {
+            if super::silence::recording_is_silent_with_key(dir, audio_key) {
                 return silent();
             }
-            return match super::gemini_final::run(dir, settings) {
+            return match super::gemini_final::run(dir, settings, audio_key) {
                 Ok(segments) => Pass::Refined(segments),
                 Err(error) => {
                     notice(format!("Gemini final pass unavailable: {error}"));
@@ -318,7 +330,7 @@ fn final_pass(
     let Some(root) = dir.parent() else {
         return Pass::Kept;
     };
-    match super::rerun::deepgram_pass(root, id, audio_ms, settings) {
+    match super::rerun::deepgram_pass(root, id, audio_ms, settings, audio_key) {
         Ok(segments) => {
             // A refinish can succeed where an earlier pass did not.
             pending::remove(dir);

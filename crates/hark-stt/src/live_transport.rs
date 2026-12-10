@@ -7,11 +7,32 @@
 //! so does the runtime itself: [`current_thread_runtime`] builds a new one for
 //! each caller, so the two adapters never share an executor.
 
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Response;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 /// The WebSocket a live session runs over.
 pub type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Connect a live WebSocket using Hark's post-quantum TLS 1.3 configuration
+/// (256-bit AEADs, `X25519MLKEM768` / `SECP256R1MLKEM768` preferred with
+/// TLS 1.3 fallback, ML-DSA cert verify, and static Mozilla roots).
+/// Plain `ws://` targets (local tests) bypass TLS via tungstenite's mode switch.
+pub async fn connect_ws<R>(request: R) -> Result<(Socket, Response), WsError>
+where
+    R: IntoClientRequest + Unpin,
+{
+    let tls = hark_crypto::tls::ws_client_config()
+        .map_err(|e| WsError::Io(std::io::Error::other(e.to_string())))?;
+    tokio_tungstenite::connect_async_tls_with_config(
+        request,
+        None,
+        false,
+        Some(Connector::Rustls(tls)),
+    )
+    .await
+}
 
 /// The JSON body of a server frame, whichever frame type carried it.
 ///

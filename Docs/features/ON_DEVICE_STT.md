@@ -57,10 +57,13 @@ path when `mode.uses_cloud()` is false
 | Decoding | `greedy_search`, always |
 
 Weights are **not** bundled. They download on demand into
-`<data_dir>/models/<model-id>/` from a public Hugging Face repo (no auth token),
-with `Range`-based resume, live progress, cancel, and a pinned-sha256 integrity
-check per file ([download.rs:97-160](../../crates/hark-local-stt/src/download.rs#L97-L160),
-[model.rs:19](../../crates/hark-local-stt/src/model.rs#L19)).
+`<data_dir>/models/<model-id>/` from an immutable commit-pinned Hugging Face URL
+(`2bda32ec70b097a55adaa07d9a7173915b43cc78`, no auth token), with `Range`-based
+resume, live progress, cancel, and a mandatory **SHA-512** (CNSA 2.0) integrity
+check on every file, including `tokens.txt` ([download.rs](../../crates/hark-local-stt/src/download.rs),
+[model.rs](../../crates/hark-local-stt/src/model.rs)). Pinning the commit hash
+prevents upstream `main` weight changes from breaking fresh downloads while
+matching existing users' 2026-07-21 baseline weights byte for byte.
 
 `greedy_search` is not a tuning choice ([engine.rs:83](../../crates/hark-local-stt/src/engine.rs#L83)). `modified_beam_search` with hotwords is
 the open [sherpa-onnx #3267](https://github.com/k2-fsa/sherpa-onnx/issues/3267)
@@ -183,7 +186,7 @@ section says so plainly instead of offering a toggle that cannot work
 
 ```
 hark-local-stt/
-  model.rs     ModelSpec, pinned file sizes + sha256, on-disk status
+  model.rs     ModelSpec, pinned commit URL + file sizes + mandatory sha512, on-disk status
   download.rs  streaming resumable download, progress, cancel, verify
   engine.rs    LocalEngine (behind `engine`): sherpa-onnx offline transducer
 hark-pipeline/
@@ -218,6 +221,10 @@ with a stand-in instead of the real model
 - **`.part` suffixes must be additive, not `with_extension`.** `with_extension`
   would turn `encoder.int8.onnx` into `encoder.int8.part` and collide across
   files.
+- **Never pin `resolve/main` for model weights.** Upstream Hugging Face commits
+  can replace quantized ONNX weights on `main` and break fresh downloads against
+  pinned hashes; always pin an immutable 40-character git commit SHA and verify
+  mandatory SHA-512 digests on every catalog file (`model.rs`).
 - **A model id becomes a directory name**, so `hark-config` validates it as a
   plain path segment — no separators, no `..` ([hark-config/src/local.rs:87-96](../../crates/hark-config/src/local.rs#L87-L96)).
 

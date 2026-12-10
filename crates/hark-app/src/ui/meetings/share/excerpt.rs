@@ -100,7 +100,7 @@ impl ExcerptDialog {
         Ok((start, end))
     }
 
-    pub fn save(self, mp3: bool) -> String {
+    pub fn save(self, mp3: bool, audio_key: Option<&hark_crypto::AudioKey>) -> String {
         let Ok((start, end)) = self.range() else {
             return "The excerpt range is invalid.".into();
         };
@@ -144,9 +144,9 @@ impl ExcerptDialog {
             Err(error) => return format!("Could not create the excerpt transcript: {error}"),
         };
         let result = if mp3 {
-            hark_audio::mp3::export_excerpt_mp3(&source, &path, start, end)
+            hark_audio::mp3::export_excerpt_mp3_with_key(&source, &path, start, end, audio_key)
         } else {
-            hark_audio::mp3::export_excerpt_wav(&source, &path, start, end)
+            hark_audio::mp3::export_excerpt_wav_with_key(&source, &path, start, end, audio_key)
         };
         let frames = match result {
             Ok(frames) => frames,

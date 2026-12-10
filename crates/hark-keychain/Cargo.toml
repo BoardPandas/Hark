@@ -15,5 +15,6 @@ description = "Hark BYOK key resolution: HARK_STT_KEY env override first, then t
 # sweep; the release line has been stable since. Still worth re-verifying on
 # real hardware at the packaging milestone (spec §2.4/§12), because nothing on
 # a build-only machine exercises an actual OS keychain.
+hark-crypto = { path = "../hark-crypto" }
 keyring = { version = "=4.2.0", features = ["v1"] }
 thiserror = "2"

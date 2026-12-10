@@ -30,7 +30,12 @@ fn record_command(index: usize) -> StorageCmd {
 fn worker_queries_deliver_real_rows_without_incrementing_write_generation() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ctx = egui::Context::default();
-    let handle = spawn(&dir.path().join("hark.db"), ctx).expect("worker");
+    let keys = hark_crypto::StorageKeys::from_master(
+        &hark_crypto::MasterKey::generate().expect("key"),
+        &[],
+    )
+    .expect("keys");
+    let handle = spawn(&dir.path().join("hark.db"), &keys, ctx).expect("worker");
     for index in 0..5 {
         handle.send(record_command(index));
     }

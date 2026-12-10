@@ -64,7 +64,7 @@ pub async fn send_json(socket: &mut Socket, value: Value, what: &str) -> Result<
 /// Open the socket and send the opening `setup`. Everything after this is
 /// incremental, so the caller can start pushing audio immediately.
 pub async fn connect(url: String, setup: Value) -> Result<Socket, SttError> {
-    let connect = tokio_tungstenite::connect_async(&url);
+    let connect = crate::live_transport::connect_ws(&url);
     let (mut socket, _) = tokio::time::timeout(Duration::from_millis(CONNECT_TIMEOUT_MS), connect)
         .await
         .map_err(|_| SttError::Timeout {

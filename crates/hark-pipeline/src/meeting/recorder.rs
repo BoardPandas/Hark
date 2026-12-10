@@ -139,6 +139,7 @@ pub(super) struct Recorded {
 pub(super) struct Recorder {
     pub id: String,
     pub dir: PathBuf,
+    audio_key: Option<hark_crypto::AudioKey>,
     started: Instant,
     me: Option<Track>,
     them: Option<Track>,
@@ -165,6 +166,7 @@ impl Recorder {
         echo_cancellation: bool,
         live: Option<Sender<LiveJob>>,
         chunk: ChunkParams,
+        audio_key: Option<hark_crypto::AudioKey>,
     ) -> Result<(Recorder, Vec<String>), String> {
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create the meeting folder: {e}"))?;
@@ -175,7 +177,7 @@ impl Recorder {
         let me = match hark_audio::start(RING_SECONDS, mic_device) {
             Ok((handle, consumer)) => {
                 let rate = handle.sample_rate();
-                let spool = SpoolWriter::create(&dir.join(ME_FILE))
+                let spool = SpoolWriter::create_with_key(&dir.join(ME_FILE), audio_key.as_ref())
                     .map_err(|e| format!("cannot create the microphone recording: {e}"))?;
                 Some(Track::new(
                     Channel::Me,
@@ -191,29 +193,30 @@ impl Recorder {
                 None
             }
         };
-        let them =
-            match loopback.map(|target| hark_audio::start_process_loopback(target, RING_SECONDS)) {
-                Some(Ok((handle, consumer))) => {
-                    let rate = handle.sample_rate();
-                    let spool = SpoolWriter::create(&dir.join(THEM_FILE))
-                        .map_err(|e| format!("cannot create the system-audio recording: {e}"))?;
-                    Some(Track::new(
-                        Channel::Them,
-                        Source::Loopback(handle),
-                        consumer,
-                        rate,
-                        spool,
-                        chunker(),
-                    )?)
-                }
-                Some(Err(e)) => {
-                    notices.push(format!(
+        let them = match loopback
+            .map(|target| hark_audio::start_process_loopback(target, RING_SECONDS))
+        {
+            Some(Ok((handle, consumer))) => {
+                let rate = handle.sample_rate();
+                let spool = SpoolWriter::create_with_key(&dir.join(THEM_FILE), audio_key.as_ref())
+                    .map_err(|e| format!("cannot create the system-audio recording: {e}"))?;
+                Some(Track::new(
+                    Channel::Them,
+                    Source::Loopback(handle),
+                    consumer,
+                    rate,
+                    spool,
+                    chunker(),
+                )?)
+            }
+            Some(Err(e)) => {
+                notices.push(format!(
                     "Other people's audio cannot be captured ({e}); recording your microphone only."
                 ));
-                    None
-                }
-                None => None,
-            };
+                None
+            }
+            None => None,
+        };
         if me.is_none() && them.is_none() {
             return Err(notices.join(" "));
         }
@@ -232,6 +235,7 @@ impl Recorder {
             Recorder {
                 id,
                 dir,
+                audio_key,
                 started,
                 me,
                 them,
@@ -334,7 +338,7 @@ impl Recorder {
         // Tracks that closed early still have their spool on disk.
         for (i, name) in [ME_FILE, THEM_FILE].into_iter().enumerate() {
             if samples[i] == 0 {
-                samples[i] = spool_samples(&self.dir.join(name));
+                samples[i] = spool_samples(&self.dir.join(name), self.audio_key.as_ref());
             }
         }
         self.live = None;
@@ -347,11 +351,12 @@ impl Recorder {
     }
 }
 
-/// Samples in a closed spool, from its length (0 if absent).
-pub(super) fn spool_samples(path: &std::path::Path) -> u64 {
-    std::fs::metadata(path)
-        .map(|m| m.len().saturating_sub(44) / 2)
-        .unwrap_or(0)
+/// Samples in a closed spool, from its decrypted or raw length (0 if absent).
+pub(super) fn spool_samples(
+    path: &std::path::Path,
+    audio_key: Option<&hark_crypto::AudioKey>,
+) -> u64 {
+    hark_audio::spool::sample_count_with_key(path, audio_key).unwrap_or(0)
 }
 
 impl Track {

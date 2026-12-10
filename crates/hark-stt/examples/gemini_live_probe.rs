@@ -151,7 +151,15 @@ async fn probe() -> (String, TranscribeMode, String, Vec<u8>) {
     let t0 = Instant::now();
     let at = |t: &Instant| format!("{:>6} ms", t.elapsed().as_millis());
 
-    let (mut socket, _) = match tokio_tungstenite::connect_async(live_url(&key)).await {
+    let tls = hark_crypto::tls::ws_client_config().expect("PQ TLS config");
+    let (mut socket, _) = match tokio_tungstenite::connect_async_tls_with_config(
+        live_url(&key),
+        None,
+        false,
+        Some(tokio_tungstenite::Connector::Rustls(tls)),
+    )
+    .await
+    {
         Ok(ok) => ok,
         // Never print the error verbatim: tungstenite echoes the URL, which
         // carries the key.

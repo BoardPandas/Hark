@@ -172,7 +172,7 @@ fn truncated_mp3_fails_verify() {
     let expected = stereo::spool_pair_frames(&me, &them).expect("frames");
 
     let archive = dir.path().join(ARCHIVE_FILE);
-    encode_stereo_archive(&me, &them, &archive).expect("encode");
+    encode_stereo_archive(&me, &them, &archive, None).expect("encode");
     let full = std::fs::read(&archive).expect("read");
     std::fs::write(&archive, &full[..300]).expect("truncate");
 
@@ -207,7 +207,7 @@ fn recover_finishes_a_good_interrupted_compression() {
     // WAVs": encode straight to the final name, leaving the WAVs in
     // place too.
     let archive = dir.path().join(ARCHIVE_FILE);
-    encode_stereo_archive(&me, &them, &archive).expect("encode");
+    encode_stereo_archive(&me, &them, &archive, None).expect("encode");
 
     let action = recover_meeting_dir(dir.path()).expect("recover");
     assert_eq!(action, RecoverAction::FinishedCompression);

@@ -11,7 +11,18 @@ pub fn export_excerpt_wav(
     start_ms: u64,
     end_ms: u64,
 ) -> Result<u64, EncodeError> {
-    let mut selected = Selection::new(src, start_ms, end_ms)?;
+    export_excerpt_wav_with_key(src, out, start_ms, end_ms, None)
+}
+
+/// [`export_excerpt_wav`] supporting `HARKENC1` encrypted meeting audio.
+pub fn export_excerpt_wav_with_key(
+    src: &MeetingAudio,
+    out: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    audio_key: Option<&AudioKey>,
+) -> Result<u64, EncodeError> {
+    let mut selected = Selection::new(src, start_ms, end_ms, audio_key)?;
     let (pending, file) = PendingFile::new(out)?;
     let spec = hound::WavSpec {
         channels: 1,
@@ -41,7 +52,18 @@ pub fn export_excerpt_mp3(
     start_ms: u64,
     end_ms: u64,
 ) -> Result<u64, EncodeError> {
-    let mut selected = Selection::new(src, start_ms, end_ms)?;
+    export_excerpt_mp3_with_key(src, out, start_ms, end_ms, None)
+}
+
+/// [`export_excerpt_mp3`] supporting `HARKENC1` encrypted meeting audio.
+pub fn export_excerpt_mp3_with_key(
+    src: &MeetingAudio,
+    out: &Path,
+    start_ms: u64,
+    end_ms: u64,
+    audio_key: Option<&AudioKey>,
+) -> Result<u64, EncodeError> {
+    let mut selected = Selection::new(src, start_ms, end_ms, audio_key)?;
     let mut encoder = lame_builder(1, Mode::Mono, MONO_EXPORT_BITRATE)?;
     let mut buf = Vec::new();
     let mut frames = 0;
@@ -81,7 +103,12 @@ struct Selection {
 }
 
 impl Selection {
-    fn new(src: &MeetingAudio, start_ms: u64, end_ms: u64) -> Result<Self, EncodeError> {
+    fn new(
+        src: &MeetingAudio,
+        start_ms: u64,
+        end_ms: u64,
+        audio_key: Option<&AudioKey>,
+    ) -> Result<Self, EncodeError> {
         let invalid = || {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -97,7 +124,7 @@ impl Selection {
                 .ok_or_else(invalid)
         };
         Ok(Self {
-            source: MixSource::open(src, CHUNK_FRAMES)?,
+            source: MixSource::open_with_key(src, CHUNK_FRAMES, audio_key)?,
             position: 0,
             start: samples(start_ms)?,
             end: samples(end_ms)?,

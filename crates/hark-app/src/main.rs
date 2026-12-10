@@ -49,6 +49,9 @@ fn main() -> eframe::Result {
     }
     init_logging();
     install_panic_hook();
+    // Install Hark's post-quantum TLS 1.3 CryptoProvider process-wide before
+    // any HTTP or WebSocket client is constructed.
+    hark_crypto::tls::install_default_provider();
 
     // The autostart entry launches Hark with `--hidden` (hark-autostart). The
     // window already starts hidden into the tray, so this is informational

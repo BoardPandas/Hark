@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "hark-app"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "cc",
  "eframe",
@@ -2435,6 +2435,7 @@ dependencies = [
  "hark-audio",
  "hark-autostart",
  "hark-config",
+ "hark-crypto",
  "hark-hotkey",
  "hark-keychain",
  "hark-local-stt",
@@ -2459,12 +2460,13 @@ dependencies = [
 
 [[package]]
 name = "hark-audio"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "aec3",
  "cc",
  "cpal",
  "env_logger",
+ "hark-crypto",
  "hound",
  "libc",
  "log",
@@ -2480,7 +2482,7 @@ dependencies = [
 
 [[package]]
 name = "hark-autostart"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "hark-config",
  "objc2-service-management",
@@ -2491,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "hark-config"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "hark-hotkey",
  "log",
@@ -2502,8 +2504,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hark-crypto"
+version = "0.73.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "rustls",
+ "tempfile",
+ "thiserror 2.0.21",
+ "webpki-root-certs",
+ "zeroize",
+]
+
+[[package]]
 name = "hark-hotkey"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "evdev",
  "libc",
@@ -2514,7 +2529,7 @@ dependencies = [
 
 [[package]]
 name = "hark-inject"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "arboard",
  "enigo",
@@ -2525,15 +2540,16 @@ dependencies = [
 
 [[package]]
 name = "hark-keychain"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
+ "hark-crypto",
  "keyring",
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "hark-local-stt"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "hark-config",
  "log",
@@ -2546,7 +2562,7 @@ dependencies = [
 
 [[package]]
 name = "hark-meeting"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "hark-audio",
  "log",
@@ -2558,10 +2574,11 @@ dependencies = [
 
 [[package]]
 name = "hark-pipeline"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "hark-audio",
  "hark-config",
+ "hark-crypto",
  "hark-hotkey",
  "hark-inject",
  "hark-keychain",
@@ -2583,7 +2600,7 @@ dependencies = [
 
 [[package]]
 name = "hark-single-instance"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "hark-config",
  "libc",
@@ -2594,7 +2611,7 @@ dependencies = [
 
 [[package]]
 name = "hark-spellbook"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "rphonetic",
  "strsim",
@@ -2602,8 +2619,9 @@ dependencies = [
 
 [[package]]
 name = "hark-store"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
+ "hark-crypto",
  "jiff",
  "rusqlite",
  "tempfile",
@@ -2612,11 +2630,12 @@ dependencies = [
 
 [[package]]
 name = "hark-stt"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "base64 0.23.1",
  "env_logger",
  "futures-util",
+ "hark-crypto",
  "hark-voice",
  "hound",
  "log",
@@ -2627,13 +2646,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
- "webpki-root-certs",
 ]
 
 [[package]]
 name = "hark-update"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
+ "hark-crypto",
  "log",
  "reqwest",
  "semver",
@@ -2646,7 +2665,7 @@ dependencies = [
 
 [[package]]
 name = "hark-voice"
-version = "0.72.0"
+version = "0.73.0"
 dependencies = [
  "hark-stt",
  "log",

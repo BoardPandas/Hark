@@ -40,6 +40,7 @@ fn recorder(dir: &std::path::Path, me: Track, them: Track, enabled: bool) -> Rec
     Recorder {
         id: "fixture".into(),
         dir: dir.into(),
+        audio_key: None,
         started: Instant::now(),
         me: Some(me),
         them: Some(them),

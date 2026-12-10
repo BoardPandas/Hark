@@ -83,11 +83,19 @@ where
 /// stayed under the floor. Any read error is "not silent": the upload path
 /// then reports the real problem, and a false "silent" would be the app
 /// quietly doing nothing (the same bias as hark-audio's loudness gate).
+#[cfg(test)]
 pub(super) fn recording_is_silent(dir: &Path) -> bool {
+    recording_is_silent_with_key(dir, None)
+}
+
+pub(super) fn recording_is_silent_with_key(
+    dir: &Path,
+    audio_key: Option<&hark_crypto::AudioKey>,
+) -> bool {
     let Some(source) = hark_audio::meeting_audio(dir) else {
         return false;
     };
-    let Ok(chunks) = hark_audio::mp3::stereo_chunks(&source) else {
+    let Ok(chunks) = hark_audio::mp3::stereo_chunks_with_key(&source, audio_key) else {
         return false;
     };
     chunks_are_silent(chunks).unwrap_or(false)

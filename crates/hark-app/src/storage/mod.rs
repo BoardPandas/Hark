@@ -100,6 +100,7 @@ pub fn retention(settings: &Settings) -> Retention {
 pub struct StorageHandle {
     tx: Option<Sender<StorageCmd>>,
     reader: Store,
+    audio_key: Option<hark_crypto::AudioKey>,
     generation: Arc<AtomicU64>,
     worker: Option<JoinHandle<()>>,
     /// Disconnects when the worker returns; never carries a value.
@@ -129,6 +130,11 @@ impl StorageHandle {
     pub fn reader(&self) -> &Store {
         &self.reader
     }
+
+    /// The 256-bit key for meeting audio files on disk (`HARKENC1`).
+    pub fn audio_key(&self) -> Option<&hark_crypto::AudioKey> {
+        self.audio_key.as_ref()
+    }
 }
 
 impl Drop for StorageHandle {
@@ -157,18 +163,24 @@ impl Drop for StorageHandle {
     }
 }
 
-/// Open both connections (creating the DB and applying migrations) and start
-/// the worker. `ctx` is the sanctioned cross-thread wake-up: a repaint after
-/// each write refreshes the history panel while the app sits idle.
-pub fn spawn(db_path: &Path, ctx: egui::Context) -> Result<StorageHandle, StoreError> {
+/// Open both encrypted connections (migrating any legacy plaintext DB and
+/// applying pending migrations) and start the worker. `ctx` is the sanctioned
+/// cross-thread wake-up: a repaint after each write refreshes the history panel
+/// while the app sits idle.
+pub fn spawn(
+    db_path: &Path,
+    keys: &hark_crypto::StorageKeys,
+    ctx: egui::Context,
+) -> Result<StorageHandle, StoreError> {
     // Meeting audio lives beside the database: <data_dir>/meetings/<id>/.
     let meetings_dir = db_path
         .parent()
         .map(|dir| dir.join("meetings"))
         .unwrap_or_else(|| PathBuf::from("meetings"));
     Ok(start(
-        Store::open(db_path)?,
-        Store::open(db_path)?,
+        Store::open_encrypted(db_path, keys.store())?,
+        Store::open_encrypted(db_path, keys.store())?,
+        Some(keys.audio().clone()),
         meetings_dir,
         ctx,
     ))
@@ -176,7 +188,13 @@ pub fn spawn(db_path: &Path, ctx: egui::Context) -> Result<StorageHandle, StoreE
 
 /// Start the worker over two open connections (the seam tests drive with
 /// in-memory stores).
-fn start(writer: Store, reader: Store, meetings_dir: PathBuf, ctx: egui::Context) -> StorageHandle {
+fn start(
+    writer: Store,
+    reader: Store,
+    audio_key: Option<hark_crypto::AudioKey>,
+    meetings_dir: PathBuf,
+    ctx: egui::Context,
+) -> StorageHandle {
     let (tx, rx) = mpsc::channel();
     let generation = Arc::new(AtomicU64::new(0));
     let worker_generation = Arc::clone(&generation);
@@ -191,6 +209,7 @@ fn start(writer: Store, reader: Store, meetings_dir: PathBuf, ctx: egui::Context
     StorageHandle {
         tx: Some(tx),
         reader,
+        audio_key,
         generation,
         worker: Some(worker),
         worker_done,
@@ -332,6 +351,7 @@ mod tests {
         start(
             Store::open_in_memory().expect("writer"),
             Store::open_in_memory().expect("reader"),
+            None,
             no_meetings().to_path_buf(),
             egui::Context::default(),
         )

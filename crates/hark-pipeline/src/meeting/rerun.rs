@@ -15,6 +15,7 @@ use std::sync::{mpsc::Sender, Arc, Mutex};
 pub(super) struct Job {
     pub id: String,
     pub root: PathBuf,
+    pub audio_key: Option<hark_crypto::AudioKey>,
     pub audio_ms: u64,
     pub settings: Settings,
     pub events: Sender<MeetingEvent>,
@@ -29,7 +30,13 @@ pub(super) fn spawn(job: Job) {
     if std::thread::Builder::new()
         .name("hark-meeting-rerun".into())
         .spawn(move || {
-            let result = deepgram_pass(&job.root, &job.id, job.audio_ms, &job.settings);
+            let result = deepgram_pass(
+                &job.root,
+                &job.id,
+                job.audio_ms,
+                &job.settings,
+                job.audio_key.as_ref(),
+            );
             let needs_notes = valid_id(&job.id)
                 && pending::read(&job.root.join(&job.id)).is_some_and(|p| p.needs_notes);
             let status = settle(&job.root, &job.id, result.as_ref().err().copied());
@@ -136,12 +143,13 @@ pub(super) fn deepgram_pass(
     id: &str,
     audio_ms: u64,
     settings: &Settings,
+    audio_key: Option<&hark_crypto::AudioKey>,
 ) -> Result<Vec<LiveSegment>, Failure> {
-    let audio = open_audio(root, id).map_err(|_| Failure::NoAudio)?;
+    let audio = open_audio(root, id, audio_key).map_err(|_| Failure::NoAudio)?;
     if audio_ms == 0 {
         return Err(Failure::NoAudio);
     }
-    if silence::recording_is_silent(&root.join(id)) {
+    if silence::recording_is_silent_with_key(&root.join(id), audio_key) {
         log::info!("meeting {id}: recording is silent; nothing uploaded");
         return Err(Failure::Silent);
     }
@@ -196,7 +204,11 @@ struct AudioBody {
 }
 
 /// Restrict uploads to real files in the selected recording's real directory.
-fn open_audio(root: &Path, id: &str) -> std::io::Result<AudioBody> {
+fn open_audio(
+    root: &Path,
+    id: &str,
+    audio_key: Option<&hark_crypto::AudioKey>,
+) -> std::io::Result<AudioBody> {
     let invalid = || {
         std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
@@ -219,13 +231,12 @@ fn open_audio(root: &Path, id: &str) -> std::io::Result<AudioBody> {
         if !std::fs::symlink_metadata(&archive)?.file_type().is_file() {
             return Err(invalid());
         }
-        let file = std::fs::File::open(archive)?;
-        let len = file.metadata()?.len();
+        let (reader, len) = hark_audio::open_archive_reader(&archive, audio_key)?;
         if len == 0 {
             return Err(invalid());
         }
         return Ok(AudioBody {
-            reader: Box::new(file),
+            reader,
             len,
             encoding: MeetingEncoding::Mp3,
         });
@@ -237,10 +248,10 @@ fn open_audio(root: &Path, id: &str) -> std::io::Result<AudioBody> {
             return Err(invalid());
         }
     }
-    if hark_audio::spool_pair_frames(&me, &them)? == 0 {
+    if hark_audio::spool_pair_frames_with_key(&me, &them, audio_key)? == 0 {
         return Err(invalid());
     }
-    let (reader, len) = hark_audio::stereo_wav_reader(&me, &them)?;
+    let (reader, len) = hark_audio::stereo_wav_reader_with_key(&me, &them, audio_key)?;
     Ok(AudioBody {
         reader,
         len,
@@ -258,14 +269,14 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let bytes = b"test stereo archive bytes";
         std::fs::write(dir.join(hark_audio::ARCHIVE_FILE), bytes).unwrap();
-        let mut audio = open_audio(root.path(), "meeting").unwrap();
+        let mut audio = open_audio(root.path(), "meeting", None).unwrap();
         assert_eq!(audio.encoding, MeetingEncoding::Mp3);
         assert_eq!(audio.len, bytes.len() as u64);
         let mut actual = Vec::new();
         audio.reader.read_to_end(&mut actual).unwrap();
         assert_eq!(actual, bytes);
         for id in ["../meeting", "", ".", "..", "C:meeting", "a\\b"] {
-            assert!(open_audio(root.path(), id).is_err());
+            assert!(open_audio(root.path(), id, None).is_err());
         }
     }
     #[test]
@@ -293,10 +304,10 @@ mod tests {
             spool.append(&vec![0i16; 32_000]).unwrap();
             spool.close().unwrap();
         }
-        let result = deepgram_pass(root.path(), "meeting", 2_000, &Settings::default());
+        let result = deepgram_pass(root.path(), "meeting", 2_000, &Settings::default(), None);
         assert!(matches!(result, Err(Failure::Silent)));
         assert!(matches!(
-            deepgram_pass(root.path(), "../meeting", 2_000, &Settings::default()),
+            deepgram_pass(root.path(), "../meeting", 2_000, &Settings::default(), None),
             Err(Failure::NoAudio)
         ));
     }
@@ -339,11 +350,11 @@ mod tests {
     #[test]
     fn missing_and_empty_recordings_are_rejected() {
         let root = tempfile::tempdir().unwrap();
-        assert!(open_audio(root.path(), "missing").is_err());
+        assert!(open_audio(root.path(), "missing", None).is_err());
         std::fs::create_dir(root.path().join("empty")).unwrap();
-        assert!(open_audio(root.path(), "empty").is_err());
+        assert!(open_audio(root.path(), "empty", None).is_err());
         std::fs::write(root.path().join("empty/audio.mp3"), []).unwrap();
-        assert!(open_audio(root.path(), "empty").is_err());
+        assert!(open_audio(root.path(), "empty", None).is_err());
     }
     #[cfg(unix)]
     #[test]
@@ -356,6 +367,6 @@ mod tests {
             root.path().join("meeting/audio.mp3"),
         )
         .unwrap();
-        assert!(open_audio(root.path(), "meeting").is_err());
+        assert!(open_audio(root.path(), "meeting", None).is_err());
     }
 }

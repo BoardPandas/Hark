@@ -7,13 +7,17 @@ use std::path::Path;
 
 const WINDOW_FRAMES: usize = 16_000 * 300;
 
-pub(super) fn run(dir: &Path, settings: &Settings) -> Result<Vec<LiveSegment>, String> {
+pub(super) fn run(
+    dir: &Path,
+    settings: &Settings,
+    audio_key: Option<&hark_crypto::AudioKey>,
+) -> Result<Vec<LiveSegment>, String> {
     let key = hark_keychain::resolve_key_for("HARK_GEMINI_KEY", "gemini").map_err(|_| {
         "Add a Gemini key in Settings > Meetings to use the Gemini final pass.".to_string()
     })?;
     let api = GeminiFiles::new(key, settings.meeting.gemini_model.clone())?;
     let source = hark_audio::meeting_audio(dir).ok_or("The meeting recording is unavailable.")?;
-    let chunks = hark_audio::mp3::stereo_chunks(&source)
+    let chunks = hark_audio::mp3::stereo_chunks_with_key(&source, audio_key)
         .map_err(|_| "Cannot read meeting audio.".to_string())?;
     let corrector = hark_spellbook::Corrector::new(&settings.spellbook.corrector_entries());
     let keyterms = settings.spellbook.terms();

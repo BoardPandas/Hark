@@ -21,6 +21,7 @@ use std::path::Path;
 use std::time::Duration;
 use thiserror::Error;
 
+mod crypto;
 mod meetings;
 pub use meetings::{
     MeetingDetail, MeetingSegment, MeetingSummary, NameSource, NewMeeting, SpeakerName,
@@ -43,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/006_meeting_transcript_status.sql"),
     include_str!("../migrations/007_meeting_speakers.sql"),
     include_str!("../migrations/008_entries_delivered.sql"),
+    include_str!("../migrations/009_encrypted_storage.sql"),
 ];
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -67,6 +69,10 @@ pub enum StoreError {
     InsightsRequest(&'static str),
     #[error("insights calendar error: {0}")]
     Calendar(#[from] jiff::Error),
+    #[error("storage encryption error: {0}")]
+    Crypto(#[from] hark_crypto::CryptoError),
+    #[error("database is encrypted at rest and cannot be opened without its storage key")]
+    EncryptedWithoutKey,
 }
 
 /// One completed dictation, ready to persist. Timing fields are wall-clock
@@ -143,44 +149,71 @@ pub struct Retention {
 
 pub struct Store {
     conn: Connection,
+    pub(crate) cipher: crypto::StoreCipher,
 }
 
 impl Store {
-    /// Open (creating if needed) the database at `path`, apply pending
-    /// migrations, and seed the stats row. Creates the parent directory.
+    /// Open (creating if needed) the database at `path` without encryption at
+    /// rest. Refuses to open a database that has already been encrypted.
     pub fn open(path: &Path) -> Result<Store, StoreError> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| StoreError::CreateDir {
-                path: dir.display().to_string(),
-                source: e,
-            })?;
-        }
-        let conn = Connection::open(path).map_err(|e| StoreError::Open {
-            path: path.display().to_string(),
-            source: e,
-        })?;
-        Store::init(conn)
+        let conn = open_file_connection(path)?;
+        Store::init(conn, None, true)
+    }
+
+    /// Open (creating if needed) the database at `path` with 256-bit
+    /// AES-256-GCM encryption at rest. Existing legacy plaintext databases are
+    /// migrated atomically and `VACUUM`ed so zero plaintext pages remain.
+    pub fn open_encrypted(
+        path: &Path,
+        key_ring: &hark_crypto::aead::KeyRing,
+    ) -> Result<Store, StoreError> {
+        let conn = open_file_connection(path)?;
+        Store::init(conn, Some(key_ring.clone()), true)
     }
 
     /// In-memory database for tests; same schema and pragmas (an in-memory
     /// DB reports journal_mode "memory" instead of "wal", which is fine).
     pub fn open_in_memory() -> Result<Store, StoreError> {
-        Store::init(Connection::open_in_memory()?)
+        Store::init(Connection::open_in_memory()?, None, false)
     }
 
-    fn init(conn: Connection) -> Result<Store, StoreError> {
+    /// Encrypted in-memory database for tests.
+    pub fn open_in_memory_encrypted(
+        key_ring: &hark_crypto::aead::KeyRing,
+    ) -> Result<Store, StoreError> {
+        Store::init(Connection::open_in_memory()?, Some(key_ring.clone()), false)
+    }
+
+    fn init(
+        conn: Connection,
+        key_ring: Option<hark_crypto::aead::KeyRing>,
+        file_backed: bool,
+    ) -> Result<Store, StoreError> {
         // WAL lets the reader connection see consistent snapshots while the
         // writer inserts. journal_mode returns the resulting mode as a row;
         // accept whatever comes back (file DBs report "wal").
         conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "secure_delete", "ON")?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         // Meeting cascades (migration 004) rely on ON DELETE CASCADE, which
         // SQLite only enforces when this is set per-connection.
         conn.pragma_update(None, "foreign_keys", "ON")?;
 
-        let mut store = Store { conn };
+        let mut store = Store {
+            conn,
+            cipher: crypto::StoreCipher::plain(),
+        };
         store.migrate()?;
+        match key_ring {
+            Some(ring) => {
+                crypto::ensure_encrypted(&mut store.conn, &ring, file_backed)?;
+                store.cipher = crypto::StoreCipher::encrypted(ring);
+            }
+            None => {
+                crypto::ensure_unencrypted_open_allowed(&store.conn)?;
+            }
+        }
         // Seed the singleton stats row on first open. INSERT OR IGNORE keys
         // on the fixed id, so an existing row (and its counters) is kept.
         store.conn.execute(
@@ -222,19 +255,26 @@ impl Store {
     pub fn record(&mut self, d: &NewDictation, capture: bool) -> Result<(), StoreError> {
         let tx = self.conn.transaction()?;
         if capture {
+            let raw_text = self.cipher.encrypt(&d.raw_text, crypto::AAD_ENTRIES_RAW)?;
+            let final_text = self
+                .cipher
+                .encrypt(&d.final_text, crypto::AAD_ENTRIES_FINAL)?;
+            let invocation = self
+                .cipher
+                .encrypt_opt(d.invocation.as_deref(), crypto::AAD_ENTRIES_INVOCATION)?;
             tx.execute(
                 "INSERT INTO entries (ts_ms, raw_text, final_text, voice, stt_provider, \
                  stt_model, cleanup_model, invocation, stt_ms, cleanup_ms, total_ms, delivered) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     d.ts_ms,
-                    d.raw_text,
-                    d.final_text,
+                    raw_text,
+                    final_text,
                     d.voice,
                     d.stt_provider,
                     d.stt_model,
                     d.cleanup_model,
-                    d.invocation,
+                    invocation,
                     d.stt_ms,
                     d.cleanup_ms,
                     d.total_ms,
@@ -311,7 +351,51 @@ impl Store {
                 delivered: r.get(12)?,
             })
         };
-        let rows = match search.map(str::trim).filter(|s| !s.is_empty()) {
+        let query = search.map(str::trim).filter(|s| !s.is_empty());
+        if self.cipher.is_encrypted() {
+            if let Some(q) = query {
+                let needle = q.to_lowercase();
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT {COLS} FROM entries ORDER BY ts_ms DESC, id DESC"
+                ))?;
+                let mut rows = stmt.query([])?;
+                let mut matched = Vec::new();
+                let mut skipped = 0u32;
+                while let Some(row) = rows.next()? {
+                    let mut entry = map(row)?;
+                    self.decrypt_entry(&mut entry)?;
+                    if entry.raw_text.to_lowercase().contains(&needle)
+                        || entry.final_text.to_lowercase().contains(&needle)
+                    {
+                        if skipped < offset {
+                            skipped += 1;
+                            continue;
+                        }
+                        if matched.len() < limit as usize {
+                            matched.push(entry);
+                            if matched.len() == limit as usize {
+                                break;
+                            }
+                        }
+                    }
+                }
+                return Ok(matched);
+            }
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT {COLS} FROM entries ORDER BY ts_ms DESC, id DESC LIMIT ?1 OFFSET ?2"
+            ))?;
+            let raw_rows = stmt
+                .query_map(params![limit, offset], map)?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut entries = Vec::with_capacity(raw_rows.len());
+            for mut entry in raw_rows {
+                self.decrypt_entry(&mut entry)?;
+                entries.push(entry);
+            }
+            return Ok(entries);
+        }
+
+        let rows = match query {
             Some(q) => {
                 let mut stmt = self.conn.prepare(&format!(
                     "SELECT {COLS} FROM entries \
@@ -334,9 +418,46 @@ impl Store {
         Ok(rows)
     }
 
+    fn decrypt_entry(&self, entry: &mut Entry) -> Result<(), StoreError> {
+        entry.raw_text = self
+            .cipher
+            .decrypt(&entry.raw_text, crypto::AAD_ENTRIES_RAW)?;
+        entry.final_text = self
+            .cipher
+            .decrypt(&entry.final_text, crypto::AAD_ENTRIES_FINAL)?;
+        entry.invocation = self
+            .cipher
+            .decrypt_opt(entry.invocation.take(), crypto::AAD_ENTRIES_INVOCATION)?;
+        Ok(())
+    }
+
     /// Total entries matching `search` (same semantics as [`Store::entries`]).
     pub fn entry_count(&self, search: Option<&str>) -> Result<u64, StoreError> {
-        let n: i64 = match search.map(str::trim).filter(|s| !s.is_empty()) {
+        let query = search.map(str::trim).filter(|s| !s.is_empty());
+        if self.cipher.is_encrypted() {
+            if let Some(q) = query {
+                let needle = q.to_lowercase();
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT raw_text, final_text FROM entries")?;
+                let mut rows = stmt.query([])?;
+                let mut count = 0u64;
+                while let Some(row) = rows.next()? {
+                    let raw = self
+                        .cipher
+                        .decrypt(&row.get::<_, String>(0)?, crypto::AAD_ENTRIES_RAW)?;
+                    let fin = self
+                        .cipher
+                        .decrypt(&row.get::<_, String>(1)?, crypto::AAD_ENTRIES_FINAL)?;
+                    if raw.to_lowercase().contains(&needle) || fin.to_lowercase().contains(&needle)
+                    {
+                        count += 1;
+                    }
+                }
+                return Ok(count);
+            }
+        }
+        let n: i64 = match query {
             Some(q) => self.conn.query_row(
                 "SELECT COUNT(*) FROM entries \
                  WHERE raw_text LIKE '%' || ?1 || '%' ESCAPE '\\' \
@@ -400,6 +521,19 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+fn open_file_connection(path: &Path) -> Result<Connection, StoreError> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| StoreError::CreateDir {
+            path: dir.display().to_string(),
+            source: e,
+        })?;
+    }
+    Connection::open(path).map_err(|e| StoreError::Open {
+        path: path.display().to_string(),
+        source: e,
+    })
 }
 
 /// Stats word counting: whitespace-separated tokens. Deliberately simple;

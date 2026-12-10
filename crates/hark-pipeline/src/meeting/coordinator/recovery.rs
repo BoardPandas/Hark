@@ -11,7 +11,8 @@ impl Coordinator {
     /// Startup: repair spools a crash left open, finish or undo an
     /// interrupted compression, then let the storage cap run.
     pub(super) fn recover(&self) {
-        match hark_audio::spool::recover_all(&self.meetings_dir) {
+        let key = self.audio_key.as_ref();
+        match hark_audio::spool::recover_all_with_key(&self.meetings_dir, key) {
             Ok(results) => {
                 for (path, outcome) in results {
                     match outcome {
@@ -33,7 +34,7 @@ impl Coordinator {
                 if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
                 }
-                match hark_audio::recover_meeting_dir(&entry.path()) {
+                match hark_audio::recover_meeting_dir_with_key(&entry.path(), key) {
                     Ok(hark_audio::RecoverAction::None) => {}
                     Ok(action) => log::info!(
                         "meeting archive recovery in {}: {}",
@@ -44,6 +45,19 @@ impl Coordinator {
                         "meeting archive recovery failed in {}: {e}",
                         entry.path().display()
                     ),
+                }
+                if let Some(audio_key) = key {
+                    match hark_audio::migrate_meeting_dir(&entry.path(), audio_key) {
+                        Ok(0) => {}
+                        Ok(n) => log::info!(
+                            "meeting {}: encrypted {n} legacy audio file(s) at rest",
+                            entry.file_name().to_string_lossy()
+                        ),
+                        Err(e) => log::warn!(
+                            "meeting {}: legacy audio encryption failed ({e})",
+                            entry.file_name().to_string_lossy()
+                        ),
+                    }
                 }
                 self.refinish(&entry.path());
                 if entry.path().join(pending::MARKER).exists() {
@@ -75,10 +89,12 @@ impl Coordinator {
                 // finisher recorded the length in the marker for that case.
                 me_samples: super::super::recorder::spool_samples(
                     &dir.join(hark_audio::spool::ME_FILE),
+                    self.audio_key.as_ref(),
                 )
                 .max(finish::marked_samples(dir)),
                 them_samples: super::super::recorder::spool_samples(
                     &dir.join(hark_audio::spool::THEM_FILE),
+                    self.audio_key.as_ref(),
                 ),
                 id,
                 dir: dir.to_path_buf(),
@@ -90,6 +106,7 @@ impl Coordinator {
             protected: self.protected.clone(),
             session: SessionState::Finalizing,
             retries: self.retries.queue(),
+            audio_key: self.audio_key.clone(),
         });
     }
 }

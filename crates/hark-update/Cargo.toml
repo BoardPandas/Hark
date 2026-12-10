@@ -7,6 +7,7 @@ license.workspace = true
 description = "Hark in-app update checker and Windows/macOS self-update against GitHub Releases."
 
 [dependencies]
+hark-crypto = { path = "../hark-crypto" }
 # Same reqwest surface the STT crate pins (static rustls roots, no OS store);
 # callers pass the process-wide client from hark_stt::shared_client(). No
 # "multipart" feature: this crate only does plain GET (check + download).
@@ -35,4 +36,7 @@ windows = { version = "0.101.0", features = [
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+tempfile = "3"
+
+[dev-dependencies]
 tempfile = "3"

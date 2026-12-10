@@ -55,6 +55,17 @@ exact names:
 | `AZURE_TRUSTED_SIGNING_ENDPOINT` | Region endpoint, e.g. `https://eus.codesigning.azure.net/` (must match the account's region, or signing 403s) |
 | `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME` | Trusted Signing account name |
 | `AZURE_TRUSTED_SIGNING_CERT_PROFILE_NAME` | Certificate profile name |
+| `HARK_MLDSA87_SIGNING_KEY` | Base64 PKCS#8 FIPS 204 ML-DSA-87 private key for detached post-quantum `.mldsa87.sig` signatures (matching `keys/release-mldsa87.pub`) |
+
+### Provisioning the ML-DSA-87 post-quantum release key
+
+1. Generate a FIPS 204 ML-DSA-87 keypair locally:
+   ```bash
+   cargo run --release -p hark-crypto --bin hark-pq-sign -- \
+     keygen --priv hark-mldsa87.priv --pub keys/release-mldsa87.pub
+   ```
+2. Store the contents of `hark-mldsa87.priv` in Doppler / GitHub Actions secret `HARK_MLDSA87_SIGNING_KEY` and securely delete the local `hark-mldsa87.priv` file.
+3. Commit `keys/release-mldsa87.pub`. Once populated, CI signs and verifies Windows, macOS, and Linux release assets automatically, and `hark-update` enforces ML-DSA-87 verification alongside OS Authenticode / Apple notarization. Keep the old public key line above the new one in `keys/release-mldsa87.pub` during key rotation.
 
 If the Doppler config uses different key names, either rename them in Doppler
 or adjust the `secrets.*` references in the workflow.

@@ -14,7 +14,7 @@
 
 use crate::error::LocalSttError;
 use crate::model::{part_path, ModelFile, ModelSpec};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha512};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -227,18 +227,16 @@ fn fetch_one(
     Ok(())
 }
 
-/// Hash a completed `.part` against its pinned sha256. Streams the file so a
-/// 652 MB check costs one buffer, not 652 MB. A mismatch deletes the file:
-/// resuming onto corrupt bytes would fail the same way forever.
+/// Hash a completed `.part` against its pinned SHA-512 digest. Streams the
+/// file so a 652 MB check costs one buffer, not 652 MB. A mismatch deletes the
+/// file: resuming onto corrupt bytes would fail the same way forever.
 fn verify(path: &Path, file: &ModelFile) -> Result<(), LocalSttError> {
-    let Some(expected) = file.sha256 else {
-        return Ok(());
-    };
+    let expected = file.sha512;
     let mut f = std::fs::File::open(path).map_err(|source| LocalSttError::Io {
         path: path.display().to_string(),
         source,
     })?;
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha512::new();
     let mut buf = vec![0u8; CHUNK];
     loop {
         let n = f.read(&mut buf).map_err(|source| LocalSttError::Io {
@@ -323,20 +321,6 @@ mod tests {
     }
 
     #[test]
-    fn verify_accepts_a_file_with_no_pinned_hash() {
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("tokens.txt");
-        std::fs::write(&p, b"anything").unwrap();
-        let f = ModelFile {
-            name: "tokens.txt",
-            bytes: 8,
-            sha256: None,
-        };
-        assert!(verify(&p, &f).is_ok());
-        assert!(p.exists(), "an unhashed file must not be deleted");
-    }
-
-    #[test]
     fn verify_deletes_a_file_whose_hash_does_not_match() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("encoder.int8.onnx.part");
@@ -344,7 +328,7 @@ mod tests {
         let f = ModelFile {
             name: "encoder.int8.onnx",
             bytes: 7,
-            sha256: Some("0000000000000000000000000000000000000000000000000000000000000000"),
+            sha512: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
         };
         let err = verify(&p, &f).expect_err("a hash mismatch must be an error");
         assert!(matches!(err, LocalSttError::Checksum { .. }));
@@ -355,15 +339,15 @@ mod tests {
     }
 
     #[test]
-    fn verify_accepts_the_real_sha256_of_known_content() {
-        // sha256("abc"), the standard test vector.
+    fn verify_accepts_the_real_sha512_of_known_content() {
+        // sha512("abc"), the NIST FIPS 180-4 test vector.
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("f");
         std::fs::write(&p, b"abc").unwrap();
         let f = ModelFile {
             name: "f",
             bytes: 3,
-            sha256: Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            sha512: "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
         };
         assert!(verify(&p, &f).is_ok());
     }

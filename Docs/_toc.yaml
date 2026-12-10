@@ -20,6 +20,9 @@ pages:
       - "CLAUDE.md"
       - "AGENTS.md"
       - "crates/hark-single-instance/src/lib.rs"
+      - "crates/hark-crypto/Cargo.toml"
+      - "crates/hark-crypto/src/*.rs"
+      - "crates/hark-crypto/src/bin/*.rs"
     sections:
       - id: hark_01_overview_introduction
         title: "Introduction"
@@ -298,6 +301,9 @@ pages:
       - "crates/hark-store/tests/store.rs"
       - "crates/hark-store/migrations/004_meetings.sql"
       - "crates/hark-store/migrations/008_entries_delivered.sql"
+      - "crates/hark-store/migrations/009_encrypted_storage.sql"
+      - "crates/hark-store/src/crypto.rs"
+      - "crates/hark-store/tests/encryption.rs"
       - "crates/hark-store/tests/meeting_speakers.rs"
       - "crates/hark-store/src/meetings.rs"
       - "crates/hark-app/src/storage/mod.rs"
@@ -332,6 +338,8 @@ pages:
           - "crates/hark-store/migrations/003_entries_invocation.sql"
           - "crates/hark-store/migrations/004_meetings.sql"
           - "crates/hark-store/migrations/008_entries_delivered.sql"
+          - "crates/hark-store/migrations/009_encrypted_storage.sql"
+          - "crates/hark-store/src/crypto.rs"
           - "crates/hark-store/src/meetings.rs"
           - "crates/hark-store/tests/store.rs"
         diagrams_needed: true
@@ -404,6 +412,7 @@ pages:
       - "crates/hark-audio/src/stereo.rs"
       - "crates/hark-audio/src/mp3.rs"
       - "crates/hark-audio/src/mp3/*.rs"
+      - "crates/hark-audio/tests/encrypted_audio.rs"
       - "crates/hark-hotkey/src/lib.rs"
       - "crates/hark-hotkey/src/hook_win.rs"
       - "crates/hark-hotkey/src/hook_mac.rs"
@@ -928,8 +937,10 @@ pages:
     source_files:
       - "crates/hark-update/src/lib.rs"
       - "crates/hark-update/src/verify.rs"
+      - "crates/hark-update/src/pq.rs"
       - "crates/hark-update/src/macos.rs"
       - "crates/hark-update/src/macos-install.sh"
+      - "keys/release-mldsa87.pub"
       - "crates/hark-autostart/src/lib.rs"
       - "crates/hark-autostart/src/macos.rs"
       - "crates/hark-app/src/update.rs"
@@ -951,8 +962,10 @@ pages:
         autogen: true
         source_files:
           - "crates/hark-update/src/verify.rs"
+          - "crates/hark-update/src/pq.rs"
           - "crates/hark-update/src/macos.rs"
           - "crates/hark-update/src/macos-install.sh"
+          - "keys/release-mldsa87.pub"
         diagrams_needed: false
         diagram_types: []
       - id: hark_11_updates_autostart_appglue
@@ -1079,6 +1092,7 @@ pages:
       - "scripts/macos-icon.py"
       - ".github/workflows/release.yml"
       - ".github/RELEASING.md"
+      - "keys/release-mldsa87.pub"
       - "package.json"
       - "Cargo.toml"
       - ".github/workflows/ci.yml"
@@ -1366,7 +1380,7 @@ pages:
       - hark_12_desktop_ui
 
 notes:
-  - "Large Rust workspace: 16 crates, ~100 non-test source files. 17 pages (14 from the original plan, plus hark_08b_invocations, hark_07b_on_device_stt, and hark_15_meetings)."
+  - "Large Rust workspace: 17 crates, ~105 non-test source files. 17 pages (14 from the original plan, plus hark_08b_invocations, hark_07b_on_device_stt, and hark_15_meetings)."
   - "hark-pipeline orchestration is documented inside core/ARCHITECTURE.md rather than a standalone page; the meeting coordinator/live/finisher threads under hark-pipeline/src/meeting/ are the one exception, owned by hark_15_meetings instead, since they are a distinct feature rather than the dictation orchestration ARCHITECTURE.md covers."
   - "hark-audio and hark-hotkey are combined into AUDIO_CAPTURE.md since they form the input-capture stage together."
   - "hark-update and hark-autostart are combined into UPDATES_AND_AUTOSTART.md as related lifecycle concerns."

@@ -79,7 +79,10 @@ impl HarkApp {
         reconcile_autostart(settings.startup.launch_at_login);
         let (storage, storage_error) = open_storage(&cc.egui_ctx);
         let mut pipeline = PipelineController::new(storage.as_ref().map(|s| s.sender()));
-        let mut meetings = MeetingController::new(storage.as_ref().map(|s| s.sender()));
+        let mut meetings = MeetingController::new(
+            storage.as_ref().map(|s| s.sender()),
+            storage.as_ref().and_then(|s| s.audio_key().cloned()),
+        );
         // A broken config file stops meetings as it stops dictation.
         if load_error.is_none() {
             meetings.start(&settings, &cc.egui_ctx);
@@ -482,19 +485,28 @@ fn load_settings() -> (Settings, Option<String>) {
     }
 }
 
-/// Open the history database and start the storage worker. Failure disables
-/// history/stats for the session (with the cause on both panels) but never
-/// dictation itself.
+/// Open the encrypted history database and start the storage worker. Failure
+/// (missing data dir, unavailable OS keychain, or wrong storage key) disables
+/// history/stats for the session without silently falling back to plaintext
+/// and never blocks dictation itself.
 fn open_storage(ctx: &egui::Context) -> (Option<storage::StorageHandle>, Option<String>) {
     let Some(dir) = hark_config::default_data_dir() else {
         let detail = "No OS data directory found; history and stats are disabled.".to_string();
         log::warn!("{detail}");
         return (None, Some(detail));
     };
+    let keys = match hark_keychain::resolve_or_create_storage_keys() {
+        Ok(keys) => keys,
+        Err(e) => {
+            let detail = format!("Cannot initialize local storage encryption key: {e}");
+            log::error!("{detail}");
+            return (None, Some(detail));
+        }
+    };
     let path = dir.join("hark.db");
-    match storage::spawn(&path, ctx.clone()) {
+    match storage::spawn(&path, &keys, ctx.clone()) {
         Ok(handle) => {
-            log::info!("history database: {}", path.display());
+            log::info!("history database (AES-256-GCM): {}", path.display());
             (Some(handle), None)
         }
         Err(e) => {

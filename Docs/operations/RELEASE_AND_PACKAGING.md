@@ -13,6 +13,7 @@ The following files were used as evidence for this page:
 - [.github/workflows/release.yml:54-76](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/.github/workflows/release.yml#L54-L76)
 - [.github/workflows/release.yml:126-140](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/.github/workflows/release.yml#L126-L140)
 - [.github/workflows/ci.yml](../../.github/workflows/ci.yml)
+- [keys/release-mldsa87.pub](../../keys/release-mldsa87.pub)
 - [deny.toml](../../deny.toml)
 
 </details>
@@ -130,16 +131,16 @@ The workflow's default permission is `contents: read`. Only `release` and the fo
 |---|---|---|---|
 | `version` | `ubuntu-26.04` | | Verifies the tag and runs the `.claude` wiring guard ([release.yml:106-184](../../.github/workflows/release.yml#L106-L184)) |
 | `windows-check` | `windows-latest` | `version` | fmt, clippy, tests on the Windows cfg ([release.yml:220-309](../../.github/workflows/release.yml#L220-L309)) |
-| `windows-build` | `windows-latest` | `version` | Clean release build; uploads `hark-app.exe` as an artifact ([release.yml:311-342](../../.github/workflows/release.yml#L311-L342)) |
-| `windows` | `windows-latest` | `windows-check`, `windows-build` | Signs, packages and attaches the installer ([release.yml:344-601](../../.github/workflows/release.yml#L344-L601)) |
-| `linux-check` | `ubuntu-26.04` | `version` | fmt, clippy, tests on the Linux cfg ([release.yml:603-674](../../.github/workflows/release.yml#L603-L674)) |
-| `linux-build` | `ubuntu-24.04` | `version` | Clean release build, `.deb`, `.rpm`, `.tar.gz` and their gates ([release.yml:676-844](../../.github/workflows/release.yml#L676-L844)) |
-| `linux` | `ubuntu-26.04` | `linux-check`, `linux-build` | Attaches the three Linux assets ([release.yml:845-915](../../.github/workflows/release.yml#L845-L915)) |
-| `arch-build` | Arch container | `version` | `makepkg --nocheck` and the package gate ([release.yml:917-1063](../../.github/workflows/release.yml#L917-L1063)) |
-| `arch` | `ubuntu-26.04` | `linux-check`, `arch-build` | Attaches `.pkg.tar.zst` ([release.yml:1065-1118](../../.github/workflows/release.yml#L1065-L1118)) |
-| `macos-check` | `macos-26` | `version` | fmt, clippy, tests on the macOS cfg ([release.yml:1120-1159](../../.github/workflows/release.yml#L1120-L1159)) |
-| `macos-build` | `macos-26` | `version` | Clean release build; uploads the binary ([release.yml:1161-1186](../../.github/workflows/release.yml#L1161-L1186)) |
-| `macos` | `macos-26` | `macos-check`, `macos-build` | Signs, notarizes, staples and attaches the DMG ([release.yml:1188-1264](../../.github/workflows/release.yml#L1188-L1264)) |
+| `windows-build` | `windows-latest` | `version` | Clean release build; uploads `hark-app.exe` and `hark-pq-sign.exe` as separate artifacts ([release.yml](../../.github/workflows/release.yml)) |
+| `windows` | `windows-latest` | `windows-check`, `windows-build` | Signs, packages, generates/verifies `.mldsa87.sig` when configured, and attaches the installer + signature ([release.yml](../../.github/workflows/release.yml)) |
+| `linux-check` | `ubuntu-26.04` | `version` | fmt, clippy, tests on the Linux cfg ([release.yml](../../.github/workflows/release.yml)) |
+| `linux-build` | `ubuntu-24.04` | `version` | Clean release build (`hark-app` + `hark-pq-sign`), `.deb`, `.rpm`, `.tar.gz` and their gates ([release.yml](../../.github/workflows/release.yml)) |
+| `linux` | `ubuntu-26.04` | `linux-check`, `linux-build` | Generates/verifies `.mldsa87.sig` files and attaches the Linux assets ([release.yml](../../.github/workflows/release.yml)) |
+| `arch-build` | Arch container | `version` | `makepkg --nocheck` and the package gate ([release.yml](../../.github/workflows/release.yml)) |
+| `arch` | `ubuntu-26.04` | `linux-check`, `linux-build`, `arch-build` | Generates/verifies `.mldsa87.sig` using `linux-build`'s `hark-pq-sign` and attaches `.pkg.tar.zst` ([release.yml](../../.github/workflows/release.yml)) |
+| `macos-check` | `macos-26` | `version` | fmt, clippy, tests on the macOS cfg ([release.yml](../../.github/workflows/release.yml)) |
+| `macos-build` | `macos-26` | `version` | Clean release build; uploads `hark-app` and `hark-pq-sign` as separate artifacts ([release.yml](../../.github/workflows/release.yml)) |
+| `macos` | `macos-26` | `macos-check`, `macos-build` | Signs, notarizes, staples, generates/verifies `.mldsa87.sig`, and attaches the DMG + signature ([release.yml](../../.github/workflows/release.yml)) |
 | `release` | `ubuntu-26.04` | `version`, `windows-check`, `linux-check`, `macos-check` | Creates the release object and its notes; every publish job needs it ([release.yml:186-218](../../.github/workflows/release.yml#L186-L218)) |
 
 Runners are pinned to explicit labels, newest GA as of 0.68.13: `ubuntu-26.04`, `macos-26` (Apple Silicon) and `windows-latest` (Windows Server 2025, already the newest). `linux-build` is the one exception and stays on `ubuntu-24.04`: the binary's glibc floor is the build runner's glibc, and building on 26.04 would drop Ubuntu 24.04 LTS and Debian 13. `ubuntu-latest` moves to 26.04 in November 2026, so that job has to name its version to keep the floor ([release.yml:676-695](../../.github/workflows/release.yml#L676-L695), [Linux packaging](../../packaging/LINUX.md)).
@@ -221,6 +222,9 @@ Signing uses Azure Trusted Signing (now branded "Artifact Signing"; the `Azure/t
 | `AZURE_TRUSTED_SIGNING_ENDPOINT` | Region endpoint, e.g. `https://eus.codesigning.azure.net/`; must match the account's region or signing 403s ([RELEASING.md:46](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/.github/RELEASING.md#L46)) |
 | `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME` | Trusted Signing account name ([RELEASING.md:47](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/.github/RELEASING.md#L47)) |
 | `AZURE_TRUSTED_SIGNING_CERT_PROFILE_NAME` | Certificate profile name ([RELEASING.md:48](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/.github/RELEASING.md#L48)) |
+| `HARK_MLDSA87_SIGNING_KEY` | Base64 FIPS 204 ML-DSA-87 private key generated by `hark-pq-sign keygen` and synced from Doppler; used in compile-free signing jobs (`windows`, `linux`, `arch`, `macos`) to produce detached `<asset>.mldsa87.sig` signatures alongside OS signatures ([RELEASING.md](../../.github/RELEASING.md), [keys/release-mldsa87.pub](../../keys/release-mldsa87.pub)) |
+
+**Post-quantum release signing (ML-DSA-87).** Build jobs compile `hark-pq-sign` (`crates/hark-crypto/src/bin/hark_pq_sign.rs`) and pass it as a separate artifact so no compile job ever receives `HARK_MLDSA87_SIGNING_KEY`. Each publish job reads the secret from `env`, signs its finished asset(s), verifies every `.mldsa87.sig` back against the checked-in `keys/release-mldsa87.pub` trust anchor, and uploads the signature sequentially (using `gh release upload` rather than a multi-file `softprops/action-gh-release` call, avoiding its parallel upload temp-dir race). If `keys/release-mldsa87.pub` has pinned public keys while `HARK_MLDSA87_SIGNING_KEY` is empty, the publish job fails loudly rather than shipping an update clients would reject ([release.yml](../../.github/workflows/release.yml), [RELEASING.md](../../.github/RELEASING.md)).
 
 Before signing, a preflight step logs each secret's trimmed length (never the value) and throws if any is empty, since `DefaultAzureCredential` fails deep inside signtool with an opaque error otherwise (`.github/workflows/release.yml:370-400`). The signing action reads the service principal from its own `with:` inputs rather than step `env:`, because passing credentials via `env:` does not reach the scope `DefaultAzureCredential` needs (`.github/workflows/release.yml:402-405`).
 

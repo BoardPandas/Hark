@@ -10,6 +10,11 @@
 //!
 //! Pure `std` file I/O: builds and tests the same on every OS.
 
+use hark_crypto::stream::{
+    is_encrypted_file, recover_encrypted_file, ChunkedDecryptReader, ChunkedEncryptWriter,
+    StreamRecovery, SPOOL_CHUNK_SIZE,
+};
+use hark_crypto::AudioKey;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -74,22 +79,21 @@ pub fn f32_to_i16(s: f32) -> i16 {
         .clamp(i16::MIN as f32, i16::MAX as f32) as i16
 }
 
+enum SpoolSink {
+    Plain(BufWriter<File>),
+    Encrypted(ChunkedEncryptWriter),
+}
+
 /// Writes one channel's spool. Create it when the meeting starts, append every
 /// drained batch, and [`close`](Self::close) it when the meeting stops.
 pub struct SpoolWriter {
-    /// `None` once closed, so `Drop` knows the header is already patched.
-    file: Option<BufWriter<File>>,
+    /// `None` once closed, so `Drop` knows the spool is already finalized.
+    sink: Option<SpoolSink>,
     samples: u64,
 }
 
 impl SpoolWriter {
-    /// Create a new spool at `path`, making its directory if needed. Never
-    /// overwrites: an existing file is an `AlreadyExists` error, because a
-    /// reused meeting id must not clobber another meeting's audio.
-    ///
-    /// The header is on disk when this returns, so the file is a valid (empty)
-    /// WAV from the first moment and a crash leaves something [`recover`] can
-    /// fix.
+    /// Create a new unencrypted spool at `path` (legacy/test path).
     pub fn create(path: &Path) -> io::Result<Self> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -97,9 +101,32 @@ impl SpoolWriter {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         file.write_all(&header(0))?;
         Ok(SpoolWriter {
-            file: Some(BufWriter::with_capacity(64 * 1024, file)),
+            sink: Some(SpoolSink::Plain(BufWriter::with_capacity(64 * 1024, file))),
             samples: 0,
         })
+    }
+
+    /// Create a new `HARKENC1` chunked AES-256-GCM encrypted spool at `path`.
+    /// Each 16 KiB (~0.5 s) chunk is authenticated and flushed independently so
+    /// crash recovery preserves every completed half-second without exposing
+    /// plaintext audio on disk.
+    pub fn create_encrypted(path: &Path, audio_key: &AudioKey) -> io::Result<Self> {
+        let mut enc = ChunkedEncryptWriter::create(path, audio_key, SPOOL_CHUNK_SIZE, true)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        enc.write_plaintext(&header(0))
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        Ok(SpoolWriter {
+            sink: Some(SpoolSink::Encrypted(enc)),
+            samples: 0,
+        })
+    }
+
+    /// Create an encrypted spool when `audio_key` is `Some`, else plaintext.
+    pub fn create_with_key(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<Self> {
+        match audio_key {
+            Some(key) => Self::create_encrypted(path, key),
+            None => Self::create(path),
+        }
     }
 
     /// Append samples. Fails with `FileTooLarge`, writing nothing, rather than
@@ -111,8 +138,13 @@ impl SpoolWriter {
             for (pair, s) in bytes.iter_mut().zip(batch) {
                 *pair = s.to_le_bytes();
             }
-            self.writer()?
-                .write_all(bytes[..batch.len()].as_flattened())?;
+            let flat = bytes[..batch.len()].as_flattened();
+            match self.sink_mut()? {
+                SpoolSink::Plain(w) => w.write_all(flat)?,
+                SpoolSink::Encrypted(w) => w
+                    .write_plaintext(flat)
+                    .map_err(|e| io::Error::other(e.to_string()))?,
+            }
             // Counted per batch, so after an I/O error the header still
             // covers exactly what was handed to the OS.
             self.samples += batch.len() as u64;
@@ -136,7 +168,10 @@ impl SpoolWriter {
     /// Push buffered samples to the OS, bounding what a crash can lose. The
     /// header is not patched: that is `close`'s job, or recovery's.
     pub fn flush(&mut self) -> io::Result<()> {
-        self.writer()?.flush()
+        match self.sink_mut()? {
+            SpoolSink::Plain(w) => w.flush(),
+            SpoolSink::Encrypted(w) => w.flush(),
+        }
     }
 
     /// Samples appended so far.
@@ -144,22 +179,32 @@ impl SpoolWriter {
         self.samples
     }
 
-    /// Flush, patch the header, and sync. Returns the samples written.
+    /// Flush, finalize the stream/header, and sync. Returns the samples written.
     pub fn close(mut self) -> io::Result<u64> {
         self.finalize()?;
         Ok(self.samples)
     }
 
     fn finalize(&mut self) -> io::Result<()> {
-        let Some(writer) = self.file.take() else {
+        let Some(sink) = self.sink.take() else {
             return Ok(());
         };
-        let mut file = writer.into_inner().map_err(|e| e.into_error())?;
-        patch_sizes(&mut file, self.samples)
+        match sink {
+            SpoolSink::Plain(writer) => {
+                let mut file = writer.into_inner().map_err(|e| e.into_error())?;
+                patch_sizes(&mut file, self.samples)
+            }
+            SpoolSink::Encrypted(writer) => {
+                writer
+                    .finish()
+                    .map_err(|e| io::Error::other(e.to_string()))?;
+                Ok(())
+            }
+        }
     }
 
-    fn writer(&mut self) -> io::Result<&mut BufWriter<File>> {
-        self.file
+    fn sink_mut(&mut self) -> io::Result<&mut SpoolSink> {
+        self.sink
             .as_mut()
             .ok_or_else(|| io::Error::other("spool already closed"))
     }
@@ -202,12 +247,53 @@ pub enum Recovery {
     Unrecognized,
 }
 
-/// Make a spool's header agree with its length. Idempotent: an intact spool
-/// is only read, never written.
-///
-/// Refuses anything that is not byte-for-byte this module's header layout, so
-/// pointing it at an unrelated WAV can never rewrite that file.
+/// Number of mono 16 kHz i16 samples in a spool file (encrypted `HARKENC1` or
+/// legacy plaintext WAV). Missing files return `Ok(0)`.
+pub fn sample_count_with_key(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<u64> {
+    if is_encrypted_file(path)? {
+        let key = audio_key.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "encrypted spool requires a storage key",
+            )
+        })?;
+        let reader = ChunkedDecryptReader::open(path, key)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        return Ok(reader.plaintext_len().saturating_sub(HEADER_LEN) / BYTES_PER_SAMPLE);
+    }
+    match std::fs::metadata(path) {
+        Ok(m) => Ok(m.len().saturating_sub(HEADER_LEN) / BYTES_PER_SAMPLE),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(e),
+    }
+}
+
+/// Make a spool's header agree with its length (plaintext WAV). Idempotent.
 pub fn recover(path: &Path) -> io::Result<Recovery> {
+    recover_with_key(path, None)
+}
+
+/// Recover a spool file (both `HARKENC1` encrypted spools and legacy plaintext
+/// WAV spools). Idempotent: an intact spool is only read, never written.
+pub fn recover_with_key(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<Recovery> {
+    if is_encrypted_file(path)? {
+        let key = audio_key.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "encrypted spool cannot be recovered without its storage key",
+            )
+        })?;
+        let outcome = recover_encrypted_file(path, key)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        return Ok(match outcome {
+            StreamRecovery::Intact { plaintext_len } => Recovery::Intact {
+                samples: plaintext_len.saturating_sub(HEADER_LEN) / BYTES_PER_SAMPLE,
+            },
+            StreamRecovery::Repaired { plaintext_len } => Recovery::Repaired {
+                samples: plaintext_len.saturating_sub(HEADER_LEN) / BYTES_PER_SAMPLE,
+            },
+        });
+    }
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
     let len = file.metadata()?.len();
     if len < HEADER_LEN {
@@ -231,14 +317,17 @@ pub fn recover(path: &Path) -> io::Result<Recovery> {
     Ok(Recovery::Repaired { samples: on_disk })
 }
 
-/// Run [`recover`] on every spool under `meetings_dir` (`<id>/me.wav` and
-/// `<id>/them.wav`), for the startup pass. One result per spool found; a spool
-/// that cannot be opened (another process holding it) does not stop the rest.
-///
-/// Symlinked directories and files are skipped, never followed, so nothing
-/// outside `meetings_dir` can be touched. A missing `meetings_dir` is simply
-/// no meetings yet.
+/// Run [`recover`] on every plaintext spool under `meetings_dir`.
 pub fn recover_all(meetings_dir: &Path) -> io::Result<Vec<(PathBuf, io::Result<Recovery>)>> {
+    recover_all_with_key(meetings_dir, None)
+}
+
+/// Run [`recover_with_key`] on every spool under `meetings_dir` (`<id>/me.wav`
+/// and `<id>/them.wav`), for the startup pass.
+pub fn recover_all_with_key(
+    meetings_dir: &Path,
+    audio_key: Option<&AudioKey>,
+) -> io::Result<Vec<(PathBuf, io::Result<Recovery>)>> {
     let entries = match std::fs::read_dir(meetings_dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -255,7 +344,7 @@ pub fn recover_all(meetings_dir: &Path) -> io::Result<Vec<(PathBuf, io::Result<R
             let path = entry.path().join(name);
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.file_type().is_file() => {
-                    let outcome = recover(&path);
+                    let outcome = recover_with_key(&path, audio_key);
                     results.push((path, outcome));
                 }
                 // Absent (a mic-only meeting has no them.wav) or not a plain file.

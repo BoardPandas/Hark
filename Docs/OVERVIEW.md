@@ -10,9 +10,10 @@ The following files were used as evidence for this page:
 - [README: Configuration and on-device transcription](../README.md#configuration)
 - [README: Privacy](../README.md#privacy)
 - [package.json:1-17](../package.json#L1-L17)
-- [Cargo.toml:1-31](../Cargo.toml#L1-L31)
-- [CLAUDE.md:1-24](../CLAUDE.md#L1-L24)
-- [CLAUDE.md:26-46](../CLAUDE.md#L26-L46)
+- [Cargo.toml:1-34](../Cargo.toml#L1-L34)
+- [crates/hark-crypto/src/lib.rs](../crates/hark-crypto/src/lib.rs)
+- [CLAUDE.md:1-25](../CLAUDE.md#L1-L25)
+- [CLAUDE.md:27-47](../CLAUDE.md#L27-L47)
 - [AGENTS.md](../AGENTS.md)
 - [AGENT-REGISTRY.md](../AGENT-REGISTRY.md)
 
@@ -94,11 +95,12 @@ Hark is a desktop app with no web infrastructure: no server, database service, a
 | Push-to-talk | `WH_KEYBOARD_LL` on Windows, CGEventTap on macOS and evdev on Linux | ([README.md](../README.md#tech-stack), [hark-hotkey/lib.rs](../crates/hark-hotkey/src/lib.rs)) |
 | STT (cloud, primary) | Deepgram, Whisper-family OpenAI-compatible endpoints, OpenAI `gpt-transcribe` or `gpt-live-transcribe` (`[provider] live = true`), and Gemini Live | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:14](../CLAUDE.md#L14)) |
 | STT (on-device, optional) | `hark-local-stt`: sherpa-onnx Parakeet behind the `engine` feature, enabled by `hark-app`'s default `local-engine` feature. Opt-in at runtime via `[local_stt] mode` (Off / Backup / Primary) | ([hark-app/Cargo.toml](../crates/hark-app/Cargo.toml), [hark-local-stt/Cargo.toml:37](../crates/hark-local-stt/Cargo.toml#L37), [hark-config/src/local.rs:14](../crates/hark-config/src/local.rs#L14)) |
-| STT transport | Blocking `reqwest` batch adapters plus a private current-thread Tokio/WebSocket runtime inside each live adapter (Gemini Live, OpenAI live); HTTP trusts only compiled-in Mozilla roots, never the OS store | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:16](../CLAUDE.md#L16)) |
-| Text processing | Spellbook correction, exact/fuzzy invocation matching, and optional cleanup voices | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:17-19](../CLAUDE.md#L17-L19)) |
-| Injection | Clipboard stash/set/paste/restore with platform key synthesis | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:20](../CLAUDE.md#L20)) |
-| Tray + UI | `tray-icon` + `eframe`/`egui` (native, no webview) | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:21](../CLAUDE.md#L21)) |
-| Persistence | `rusqlite`, TOML, and the operating-system keychain | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:22](../CLAUDE.md#L22)) |
+| STT transport | Blocking `reqwest` batch adapters plus a private current-thread Tokio/WebSocket runtime inside each live adapter (Gemini Live, OpenAI live); all share `hark-crypto`'s TLS 1.3-only `aws-lc-rs` provider preferring hybrid post-quantum key exchange (`X25519MLKEM768`, `SECP256R1MLKEM768`), 256-bit AEAD suites, and compiled-in Mozilla roots | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:16](../CLAUDE.md#L16), [hark-crypto/src/tls.rs](../crates/hark-crypto/src/tls.rs)) |
+| Cryptography | `hark-crypto` (`aws-lc-rs`): hybrid PQ TLS 1.3, 256-bit AES-256-GCM + HKDF-SHA512 at-rest encryption for `hark.db` and `HARKENC1` meeting audio, and FIPS 204 ML-DSA-87 release signing (`hark-pq-sign`) / verification | ([hark-crypto/src/lib.rs](../crates/hark-crypto/src/lib.rs), [CLAUDE.md:17](../CLAUDE.md#L17)) |
+| Text processing | Spellbook correction, exact/fuzzy invocation matching, and optional cleanup voices | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:18-20](../CLAUDE.md#L18-L20)) |
+| Injection | Clipboard stash/set/paste/restore with platform key synthesis | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:21](../CLAUDE.md#L21)) |
+| Tray + UI | `tray-icon` + `eframe`/`egui` (native, no webview) | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:22](../CLAUDE.md#L22)) |
+| Persistence | `rusqlite` (AES-256-GCM encrypted user text + numeric stats), encrypted meeting audio (`HARKENC1`), TOML, and the operating-system keychain (API keys + 256-bit `storage-master-key`) | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:23](../CLAUDE.md#L23)) |
 
 The workspace declares Rust 1.100 as its minimum supported toolchain. The floor tracks current stable, which CI and every packaging leg build on; it is no longer set by the bundled SQLite build ([Cargo.toml:28-32](../Cargo.toml#L28-L32)).
 
@@ -110,19 +112,20 @@ Sources: [README: Tech stack](../README.md#tech-stack), [CLAUDE.md:9-22](../CLAU
 <!-- BEGIN:AUTOGEN hark_01_overview_layout -->
 ## Crate Layout
 
-Hark is one Cargo workspace with 16 member crates and one application binary ([Cargo.toml:1-20](../Cargo.toml#L1-L20)). The crates fall into nine responsibility groups:
+Hark is one Cargo workspace with 17 member crates and one application binary ([Cargo.toml:1-21](../Cargo.toml#L1-L21)). The crates fall into ten responsibility groups:
 
 | Area | Crates | Responsibility |
 |---|---|---|
 | Shell | `hark-app`, `hark-single-instance` | Native UI/tray orchestration and the one-process guard (Hark's own lock, or one another program built on the crate claims under its own name; another program can also ask whether Hark holds its lock without taking it) |
-| Input | `hark-hotkey`, `hark-audio` | Chord observation, continuous microphone capture, and (for meetings) per-process system-audio loopback, WAV spooling, and MP3 archiving (behind `hark-audio`'s default-on `mp3` feature) |
-| Recognition | `hark-stt`, `hark-local-stt` | Cloud adapters, live streaming, optional Parakeet decoding, and the meeting-only Deepgram/Gemini final passes |
+| Input | `hark-hotkey`, `hark-audio` | Chord observation, continuous microphone capture, and (for meetings) per-process system-audio loopback, encrypted WAV spooling, and encrypted MP3 archiving (behind `hark-audio`'s default-on `mp3` feature) |
+| Recognition | `hark-stt`, `hark-local-stt` | Cloud adapters over PQ TLS 1.3, live streaming, optional Parakeet decoding with pinned SHA-512 verification, and the meeting-only Deepgram/Gemini final passes |
 | Text | `hark-spellbook`, `hark-voice` | Correction, invocations, cleanup, meeting-notes summarization with speaker tokens, and provider name guessing |
 | Output | `hark-inject` | Clipboard and synthesized-key text injection |
 | Orchestration | `hark-pipeline` | State machine, transport selection, retry/fallback, reporting, and (in `pipeline::meeting`) the meeting coordinator/live/finisher threads |
 | Meetings | `hark-meeting` | Meeting logic: lifecycle state machine, live chunking, Me/Them transcript ordering, meeting auto-detection, speaker keys and the `Roster` that labels and colors them, on-device name guessing, the audio storage cap, and Share-menu export. Wired into `hark-app` on Windows, Linux and macOS 14.2+; see [Meetings](features/MEETINGS.md) |
-| State | `hark-config`, `hark-keychain`, `hark-store` | Settings, secrets, history, statistics, and meeting transcripts/notes |
-| Desktop integration | `hark-autostart`, `hark-update` | Login startup and platform update behavior |
+| State | `hark-config`, `hark-keychain`, `hark-store` | Settings, OS keychain custody (API keys + 256-bit `storage-master-key`), and AES-256-GCM encrypted history, statistics, and meeting transcripts/notes |
+| Cryptography | `hark-crypto` | Shared `aws-lc-rs` primitives: hybrid PQ TLS 1.3 policy, AES-256-GCM field AEAD & `HARKENC1` chunked streams, HKDF-SHA512 subkeys, and FIPS 204 ML-DSA-87 release signing (`hark-pq-sign`) and verification |
+| Desktop integration | `hark-autostart`, `hark-update` | Login startup and platform update behavior with OS native + ML-DSA-87 verification |
 
 ```mermaid
 graph TD
@@ -142,7 +145,7 @@ graph TD
     Update["hark-update"] --> App
 ```
 
-`config/` holds the shipped TOML defaults, while `installer/` and `packaging/` contain platform distribution assets ([README: Project structure](../README.md#project-structure)).
+`config/` holds the shipped TOML defaults, `keys/` holds trusted ML-DSA-87 release public keys, and `installer/` and `packaging/` contain platform distribution assets ([README: Project structure](../README.md#project-structure)).
 
 Sources: [Cargo.toml:1-20](../Cargo.toml#L1-L20), [README: Project structure](../README.md#project-structure)
 <!-- END:AUTOGEN hark_01_overview_layout -->

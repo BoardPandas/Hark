@@ -558,9 +558,15 @@ async fn connect(key: &str) -> Result<Socket, String> {
         .map_err(|_| "the key is not a valid header value".to_string())?;
     auth.set_sensitive(true);
     request.headers_mut().insert("Authorization", auth);
+    let tls = hark_crypto::tls::ws_client_config().map_err(|e| e.to_string())?;
     match tokio::time::timeout(
         Duration::from_secs(10),
-        tokio_tungstenite::connect_async(request),
+        tokio_tungstenite::connect_async_tls_with_config(
+            request,
+            None,
+            false,
+            Some(tokio_tungstenite::Connector::Rustls(tls)),
+        ),
     )
     .await
     {

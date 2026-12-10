@@ -181,7 +181,7 @@ impl Sharing {
         self.status.as_deref()
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) {
+    pub fn show(&mut self, ctx: &egui::Context, audio_key: Option<hark_crypto::AudioKey>) {
         if self.rx.is_some() {
             return;
         }
@@ -191,7 +191,9 @@ impl Sharing {
         match dialog.show(ctx) {
             excerpt::DialogAction::Keep => self.excerpt = Some(dialog),
             excerpt::DialogAction::Cancel => {}
-            excerpt::DialogAction::Save { mp3 } => self.spawn(ctx, move || dialog.save(mp3)),
+            excerpt::DialogAction::Save { mp3 } => {
+                self.spawn(ctx, move || dialog.save(mp3, audio_key.as_ref()))
+            }
         }
     }
 
@@ -201,6 +203,7 @@ impl Sharing {
         action: ShareAction,
         id: &str,
         export: ExportMeeting,
+        audio_key: Option<hark_crypto::AudioKey>,
     ) {
         if self.rx.is_some() {
             self.status = Some("Finish the current save before starting another.".to_string());
@@ -271,7 +274,7 @@ impl Sharing {
                 let dir = meeting_dir(id);
                 let mp3 = action == ShareAction::SaveMp3;
                 let name = export::safe_file_name(&export.title, if mp3 { "mp3" } else { "wav" });
-                self.spawn(ctx, move || save_audio(dir, name, mp3));
+                self.spawn(ctx, move || save_audio(dir, name, mp3, audio_key.as_ref()));
             }
             ShareAction::ShowFolder => {
                 self.status = Some(show_in_folder(meeting_dir(id)));

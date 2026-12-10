@@ -7,6 +7,8 @@
 //! spool's length, so the two channels stay time-aligned the way the D2
 //! Deepgram multichannel pass needs.
 
+use hark_crypto::stream::{is_encrypted_file, ChunkedDecryptReader};
+use hark_crypto::AudioKey;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -28,7 +30,16 @@ pub(crate) type SpoolChunk = (Vec<i16>, Vec<i16>);
 /// the longer of the two spools. A missing spool counts as zero frames, all
 /// silence.
 pub fn spool_pair_frames(me: &Path, them: &Path) -> io::Result<u64> {
-    Ok(stat_frames(me)?.max(stat_frames(them)?))
+    spool_pair_frames_with_key(me, them, None)
+}
+
+/// [`spool_pair_frames`] supporting `HARKENC1` encrypted spools.
+pub fn spool_pair_frames_with_key(
+    me: &Path,
+    them: &Path,
+    audio_key: Option<&AudioKey>,
+) -> io::Result<u64> {
+    Ok(stat_frames(me, audio_key)?.max(stat_frames(them, audio_key)?))
 }
 
 /// A streamed 16 kHz stereo i16 WAV (canonical 44-byte header, L = me,
@@ -36,7 +47,16 @@ pub fn spool_pair_frames(me: &Path, them: &Path) -> io::Result<u64> {
 /// total byte length, so a caller building an HTTP body can set
 /// `Content-Length` without buffering the body first.
 pub fn stereo_wav_reader(me: &Path, them: &Path) -> io::Result<(Box<dyn Read + Send>, u64)> {
-    let frames = spool_pair_frames(me, them)?;
+    stereo_wav_reader_with_key(me, them, None)
+}
+
+/// [`stereo_wav_reader`] supporting `HARKENC1` encrypted spools.
+pub fn stereo_wav_reader_with_key(
+    me: &Path,
+    them: &Path,
+    audio_key: Option<&AudioKey>,
+) -> io::Result<(Box<dyn Read + Send>, u64)> {
+    let frames = spool_pair_frames_with_key(me, them, audio_key)?;
     let data_bytes = frames.checked_mul(STEREO_BYTES_PER_FRAME).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -54,7 +74,7 @@ pub fn stereo_wav_reader(me: &Path, them: &Path) -> io::Result<(Box<dyn Read + S
     }
     let header = stereo_header(frames);
     let body = StereoBody {
-        pair: SpoolPairChunks::open(me, them, CHUNK_FRAMES)?,
+        pair: SpoolPairChunks::open_with_key(me, them, CHUNK_FRAMES, audio_key)?,
         buf: Vec::new(),
         pos: 0,
     };
@@ -84,25 +104,45 @@ fn stereo_header(frames: u64) -> [u8; HEADER_LEN as usize] {
     h
 }
 
-/// A spool's frame count from its file length alone (not the header's data
-/// field), so a spool whose header has not been patched yet (see
-/// `spool::recover`) still reports correctly. Missing entirely is 0 frames.
-fn stat_frames(path: &Path) -> io::Result<u64> {
-    match std::fs::metadata(path) {
-        Ok(m) => Ok(m.len().saturating_sub(HEADER_LEN) / 2),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
-        Err(e) => Err(e),
+enum SpoolReader {
+    Plain(File),
+    Encrypted(ChunkedDecryptReader),
+}
+
+impl Read for SpoolReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(f) => f.read(buf),
+            Self::Encrypted(r) => r.read(buf),
+        }
     }
 }
 
-/// Opens a spool for reading past its header, or `None` if it does not
-/// exist -- a missing channel (mic-only or system-audio-only meeting) is
-/// silence, not an error.
-fn open_past_header(path: &Path) -> io::Result<Option<File>> {
+/// A spool's frame count from its length (encrypted plaintext length or raw
+/// file length). Missing entirely is 0 frames.
+fn stat_frames(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<u64> {
+    spool::sample_count_with_key(path, audio_key)
+}
+
+/// Opens a spool for reading past its 44-byte WAV header, or `None` if it does
+/// not exist. Transparently decrypts `HARKENC1` encrypted spools.
+fn open_past_header(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<Option<SpoolReader>> {
+    if is_encrypted_file(path)? {
+        let key = audio_key.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "encrypted spool requires a storage key",
+            )
+        })?;
+        let mut reader = ChunkedDecryptReader::open(path, key)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        reader.seek(SeekFrom::Start(HEADER_LEN))?;
+        return Ok(Some(SpoolReader::Encrypted(reader)));
+    }
     match File::open(path) {
         Ok(mut f) => {
             f.seek(SeekFrom::Start(HEADER_LEN))?;
-            Ok(Some(f))
+            Ok(Some(SpoolReader::Plain(f)))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -111,7 +151,11 @@ fn open_past_header(path: &Path) -> io::Result<Option<File>> {
 
 /// Reads exactly `n` frames from `file`, silence-padding whatever `left`
 /// (this channel's own remaining real frames) falls short of `n`.
-fn read_channel_chunk(file: &mut Option<File>, left: &mut u64, n: u64) -> io::Result<Vec<i16>> {
+fn read_channel_chunk(
+    file: &mut Option<SpoolReader>,
+    left: &mut u64,
+    n: u64,
+) -> io::Result<Vec<i16>> {
     let mut samples = vec![0i16; n as usize];
     let real = n.min(*left) as usize;
     if real > 0 {
@@ -134,8 +178,8 @@ fn read_channel_chunk(file: &mut Option<File>, left: &mut u64, n: u64) -> io::Re
 /// streamer (this module) and the archive encoder / spool-source mixdown
 /// (`mp3.rs`), so the padding/EOF logic exists exactly once.
 pub(crate) struct SpoolPairChunks {
-    me: Option<File>,
-    them: Option<File>,
+    me: Option<SpoolReader>,
+    them: Option<SpoolReader>,
     me_left: u64,
     them_left: u64,
     remaining: u64,
@@ -143,12 +187,17 @@ pub(crate) struct SpoolPairChunks {
 }
 
 impl SpoolPairChunks {
-    pub(crate) fn open(me: &Path, them: &Path, chunk_frames: usize) -> io::Result<Self> {
-        let me_frames = stat_frames(me)?;
-        let them_frames = stat_frames(them)?;
+    pub(crate) fn open_with_key(
+        me: &Path,
+        them: &Path,
+        chunk_frames: usize,
+        audio_key: Option<&AudioKey>,
+    ) -> io::Result<Self> {
+        let me_frames = stat_frames(me, audio_key)?;
+        let them_frames = stat_frames(them, audio_key)?;
         Ok(Self {
-            me: open_past_header(me)?,
-            them: open_past_header(them)?,
+            me: open_past_header(me, audio_key)?,
+            them: open_past_header(them, audio_key)?,
             me_left: me_frames,
             them_left: them_frames,
             remaining: me_frames.max(them_frames),

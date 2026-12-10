@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-10
+
+**Known gaps:** Windows, macOS, real-microphone/hardware capture, and live signed release runs were not executed from this Linux coding environment. The production ML-DSA-87 release keypair (`025984fe5adee634`) is provisioned in `keys/release-mldsa87.pub`, Doppler (`hark/prd`), and GitHub Actions (`HARK_MLDSA87_SIGNING_KEY`).
+
+### Added
+- **Post-quantum cryptographic primitives (`hark-crypto`)** built on `aws-lc-rs` and `rustls` with no additional crypto vendor dependencies: hybrid PQ TLS 1.3 configuration, 256-bit AES-256-GCM authenticated encryption with HKDF-SHA512 subkey derivation, seekable/crash-recoverable chunked stream encryption (`HARKENC1`), and FIPS 204 ML-DSA-87 release signing (`hark-pq-sign` CLI) and verification.
+- **Encrypted local database (`hark.db`, schema migration 009):** dictation transcripts, invocation triggers, meeting titles, transcript segments, speaker names, and notes are encrypted at rest with 256-bit AES-256-GCM keyed from a 256-bit `storage-master-key` stored in the OS keychain (with `HARK_STORAGE_KEY` and `HARK_STORAGE_LEGACY_KEYS` overrides for dev/rotation). Legacy plaintext databases migrate automatically on open, dropping the plaintext FTS5 shadow tables and frozen `meeting_speakers` table, enabling `PRAGMA secure_delete = ON`, and running `VACUUM` to scrub old plaintext pages.
+- **Encrypted meeting audio on disk:** `me.wav`, `them.wav`, and `audio.mp3` recordings under `meetings/<id>/` are encrypted on disk with chunked AES-256-GCM (`HARKENC1`) with crash recovery and transparent startup migration for legacy plaintext recordings. User-initiated **Share** exports still write standard plaintext WAV/MP3 files to the chosen destination.
+- **Post-quantum release signature support (FIPS 204 ML-DSA-87):** `hark-update` downloads and verifies detached `.mldsa87.sig` signatures alongside Windows Authenticode and macOS Developer ID / notarization against the pinned release key (`025984fe5adee634`) in `keys/release-mldsa87.pub`; `.github/workflows/release.yml` builds `hark-pq-sign` and attaches verified `.mldsa87.sig` files for Windows, macOS, Linux, and Arch release assets.
+
+### Changed
+- **Hardened post-quantum TLS 1.3 across all HTTP and WebSocket connections:** `hark-stt`, `hark-voice`, `hark-local-stt`, `hark-update`, and both live WebSocket adapters (Gemini Live and OpenAI live) now enforce TLS 1.3 only, 256-bit AEAD cipher suites (`TLS13_AES_256_GCM_SHA384`, `TLS13_CHACHA20_POLY1305_SHA256`), hybrid post-quantum key exchange preferred (`X25519MLKEM768`, `SECP256R1MLKEM768`) with TLS 1.3 classical fallback for peers without ML-KEM yet (such as `api.github.com`), ML-DSA certificate verification support, and compiled-in Mozilla roots.
+- **On-device Parakeet model downloads now pin an immutable Hugging Face commit (`2bda32ec70b097a55adaa07d9a7173915b43cc78`) and verify mandatory SHA-512 digests** across all four catalog files, including `tokens.txt` (which previously had no hash check). This also prevents upstream `resolve/main` weight updates from breaking fresh model downloads.
+
 ## [0.72.0] - 2026-12-10
 
 ### Added
