@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.0] - 2026-12-10
+
+### Added
+- The single-instance guard can now be claimed under a name the caller chooses (`acquire_named` on Windows, `acquire_at` on macOS and Linux). Another program built on `hark-single-instance`, such as Caravail's background service, gets a lock of its own instead of sharing Hark's, so neither stops the other from starting. Hark itself still takes its own fixed lock, unchanged.
+
 ## [0.70.7] - 2026-12-05
 
 ### Changed
