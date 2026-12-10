@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.1] - 2026-12-10
+
+### Fixed
+- Fixed cross-platform strict Clippy failures on macOS and Linux release checks (`BackendError::Occupied` / `SnapshotOutcome::Uncapturable` platform-gated dead-code annotations in `hark-inject`, and boxed `ShortcutTracker` in Linux `Mode::Shortcuts` in `hark-hotkey`).
+
 ## [0.74.0] - 2026-12-10
 
 ### Added
@@ -696,7 +701,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Older releases are in [CHANGELOG-archive.md](CHANGELOG-archive.md).
 
-[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.0...HEAD
+[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.1...HEAD
+[0.74.1]: https://github.com/BoardPandas/Hark/compare/v0.74.0...v0.74.1
 [0.74.0]: https://github.com/BoardPandas/Hark/compare/v0.70.2...v0.74.0
 [0.70.3]: https://github.com/BoardPandas/Hark/compare/v0.70.2...v0.70.3
 [0.70.2]: https://github.com/BoardPandas/Hark/compare/v0.70.0...v0.70.2

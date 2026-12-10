@@ -85,7 +85,7 @@ An `Xrun` is counted as a recovered discontinuity because cpal is already delive
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_hotkey -->
 ## Push-to-Talk Key Hooks
 
-The Windows hook owns a boxed shared shortcut tracker, allocated once before hook installation. Key callbacks borrow it; the larger dual-chord state does not enlarge every hook-state variant or introduce callback allocations.
+The Windows and Linux hooks each own a boxed shared shortcut tracker (`Box<ShortcutTracker>`), allocated once before hook startup so the three-chord tracker state does not enlarge every listener mode variant or introduce callback allocations.
 
 Windows uses a low-level keyboard hook; Linux reads evdev input. Both feed the same `PttChord` and `ChordTracker`, and both can temporarily switch into shortcut-recording mode so Settings uses real key edges rather than asking users to type names ([hotkey/lib.rs](../../crates/hark-hotkey/src/lib.rs), [`ChordTracker`, edges.rs:83](../../crates/hark-hotkey/src/edges.rs#L83), [`PttChord`, edges/chord.rs:23](../../crates/hark-hotkey/src/edges/chord.rs#L23)). The chord type, its parser and the rules for which chords may be bound live in `edges/chord.rs`; the tracker that turns key events into edges stays in `edges.rs`. macOS uses a CGEventTap worker with the same chord tracker, shortcut recorder, and meeting toggle route. Input Monitoring access is required.
 

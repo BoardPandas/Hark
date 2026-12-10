@@ -442,7 +442,7 @@ enum Mode {
     /// shared hook: dictation keeps its full edge stream, the meeting chord
     /// toggles once per physical engage edge.
     Shortcuts {
-        tracker: ShortcutTracker,
+        tracker: Box<ShortcutTracker>,
         tx: Sender<ShortcutEvent>,
         tap: Arc<std::sync::OnceLock<Arc<CaptureTap>>>,
     },
@@ -531,7 +531,12 @@ pub(crate) fn spawn_shared_listener(
     let mut handle = spawn_loop(
         "hark-hotkey",
         Mode::Shortcuts {
-            tracker: ShortcutTracker::new(chord, swallow_locks, meeting, paste_last),
+            tracker: Box::new(ShortcutTracker::new(
+                chord,
+                swallow_locks,
+                meeting,
+                paste_last,
+            )),
             tx,
             tap: shared.clone(),
         },
@@ -855,12 +860,12 @@ mod tests {
     fn shared_dispatch_preserves_complete_shortcuts_before_polling_released_keys() {
         let (tx, rx) = mpsc::channel();
         let mut mode = Mode::Shortcuts {
-            tracker: ShortcutTracker::new(
+            tracker: Box::new(ShortcutTracker::new(
                 PttChord::parse("LCtrl+F12").unwrap(),
                 false,
                 Some(PttChord::parse("LCtrl+F11").unwrap()),
                 None,
-            ),
+            )),
             tx,
             tap: Arc::new(std::sync::OnceLock::new()),
         };

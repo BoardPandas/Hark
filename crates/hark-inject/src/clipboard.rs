@@ -65,6 +65,9 @@ impl ClipboardError {
 /// Platform backend errors normalized for the shared transaction state machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum BackendError {
+    /// Constructed on Windows, Linux (`arboard`), and unit tests; macOS
+    /// `NSPasteboard` has no busy-lock error.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Occupied,
     ContentNotAvailable,
     Other(String),
@@ -90,6 +93,9 @@ pub(crate) enum SnapshotOutcome<S> {
     /// Clipboard was non-empty, but no representation could be safely copied
     /// (e.g. exceeded the memory cap or an unreadable delayed-render object).
     /// Abort before mutating so we never clobber what the user copied.
+    /// Constructed on Windows, macOS, and unit tests; Linux `arboard` captures
+    /// supported formats or reports `Empty`.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     Uncapturable,
 }
 

@@ -44,7 +44,7 @@ Sources: [lib.rs:1-25](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd75
 <!-- BEGIN:AUTOGEN hark_10_text_injection_clipboard -->
 ## Clipboard Strategy
 
-The transaction snapshots the user's clipboard before mutating it, replaces it with the dictated text, verifies the write via read-back, waits, sends the paste chord, waits for the target to read, and restores the snapshot (or clears the clipboard if it was originally empty). All clipboard operations retry only `Occupied`, with the configured bound ([transaction and regressions](../../crates/hark-inject/src/clipboard.rs)).
+The transaction snapshots the user's clipboard before mutating it, replaces it with the dictated text, verifies the write via read-back, waits, sends the paste chord, waits for the target to read, and restores the snapshot (or clears the clipboard if it was originally empty). All clipboard operations retry only `BackendError::Occupied` (emitted on Windows and Linux `arboard`; macOS `NSPasteboard` has no busy-lock error), with the configured bound ([transaction and regressions](../../crates/hark-inject/src/clipboard.rs)).
 
 Full-fidelity preservation is native per platform:
 

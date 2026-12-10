@@ -1,5 +1,11 @@
 # Generation Metadata
 
+## Cross-platform strict Clippy fixes for 0.74.1 — 2026-12-10 (0.74.1)
+
+- **Source reviewed:** the working tree over `3ccf9b5` (`0.74.0`) prepared as `0.74.1`: platform-gated `dead_code` annotations on `BackendError::Occupied` (macOS) and `SnapshotOutcome::Uncapturable` (Linux) in `crates/hark-inject/src/clipboard.rs`, and boxing `ShortcutTracker` inside Linux `Mode::Shortcuts` in `crates/hark-hotkey/src/hook_linux.rs` to satisfy `clippy::large_enum_variant`. Global baseline `784272c` is unchanged.
+- **Scope:** Audio Capture (Windows and Linux hooks both box `ShortcutTracker`), Text Injection (`BackendError::Occupied` platform note), and `CHANGELOG.md` (`0.74.1`). AUTOGEN markers are preserved.
+- **Validation:** `npm run check:claude`, `npm run check:docs`, `cargo fmt --all -- --check`, `cargo clippy --ignore-rust-version --workspace --all-targets -- -D warnings`, and `hark-inject` / `hark-hotkey` tests pass locally on Windows (`rustc 1.99.1`); Linux and macOS checks run on the `v0.74.1` CI workflow.
+
 ## Full-fidelity clipboard preservation and paste-last shortcut — 2026-12-10 (0.74.0)
 
 - **Source reviewed:** the working tree over `33ea64f` (`0.73.1`) prepared as `0.74.0`: native multi-format clipboard snapshot/restore in `crates/hark-inject/src/{clipboard,clipboard_win,clipboard_mac,clipboard_arboard}.rs` (Win32 `EnumClipboardFormats` / `CanIncludeInClipboardHistory = 0` on restore while keeping dictated pastes in `Win+V`, macOS `NSPasteboard` + `org.nspasteboard.TransientType`, Linux `arboard` + `exclude_from_history`, 64 MiB cap, `Uncapturable` fallback, post-`CloseClipboard` sequence check with plain-text read-back confirmation); configurable paste-last-dictation chord (`[hotkey] paste_last_key`, default `ptt_key + V`, `PttEvent::Cancel`, `ShortcutEvent::PasteLast`, Windows trigger suppression for `LCtrl+LWin+V`, release-to-fire) in `hark-hotkey`, `hark-config`, `hark-pipeline`, and `hark-app` (Settings → Audio & shortcut editor, startup History seeding, History-clear reset). Global baseline `784272c` is unchanged.
