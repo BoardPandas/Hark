@@ -1,5 +1,11 @@
 # Generation Metadata
 
+## Cancel and abandoned-hold cycle-finish ordering fix — 2026-12-10 (0.74.2)
+
+- **Source reviewed:** the working tree over `98ae8d7` (`0.74.1`) prepared as `0.74.2`: `crates/hark-pipeline/src/worker.rs` now clears `worker.recording`, drops any live session, and calls `worker.control.finish_cycle()` *before* emitting `PipelineEvent::Cancelled` or `FailStage::Abandoned`, closing the race caught by `worker_reopens_admission_after_a_gated_hold` under CI `llvm-cov`. Global baseline `784272c` is unchanged.
+- **Scope:** Architecture (cycle-reopen ordering note + shifted `worker.rs` citation), Voice Cleanup and Invocations (shifted `worker.rs` citations), and `CHANGELOG.md` (`0.74.2`). AUTOGEN markers are preserved.
+- **Validation:** `npm run check:claude`, `npm run check:docs`, `cargo fmt --all -- --check`, `cargo clippy --ignore-rust-version --workspace --all-targets -- -D warnings`, and `hark-pipeline` tests (including repeated runs of `worker_reopens_admission_after_a_gated_hold`) pass locally on Windows (`rustc 1.99.1`).
+
 ## Cross-platform strict Clippy fixes for 0.74.1 — 2026-12-10 (0.74.1)
 
 - **Source reviewed:** the working tree over `3ccf9b5` (`0.74.0`) prepared as `0.74.1`: platform-gated `dead_code` annotations on `BackendError::Occupied` (macOS) and `SnapshotOutcome::Uncapturable` (Linux) in `crates/hark-inject/src/clipboard.rs`, and boxing `ShortcutTracker` inside Linux `Mode::Shortcuts` in `crates/hark-hotkey/src/hook_linux.rs` to satisfy `clippy::large_enum_variant`. Global baseline `784272c` is unchanged.

@@ -218,21 +218,31 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
             // now is" is the one outcome worth refusing outright.
             PttEvent::UpMissed if abandoned_hold(&worker, state, at_abs) => {
                 log::warn!("missing release past the maximum hold; recording discarded");
+                let (next, _) = advance(state, Event::Aborted);
+                state = next;
+                worker.recording.store(false, Ordering::Relaxed);
+                live = LiveTurn::default();
+                foreground = None;
+                worker.control.finish_cycle();
                 let _ = worker.events.send(PipelineEvent::Failed {
                     stage: FailStage::Abandoned,
                     detail: "the chord's release was never delivered".to_string(),
                 });
-                Event::Aborted
+                continue;
             }
             PttEvent::UpMissed => Event::PttUp { at_abs },
             PttEvent::Cancel => {
                 if matches!(state, PipelineState::Recording { .. }) {
                     log::debug!("push-to-talk hold cancelled by superseding shortcut");
+                    let (next, _) = advance(state, Event::Aborted);
+                    state = next;
+                    worker.recording.store(false, Ordering::Relaxed);
+                    live = LiveTurn::default();
+                    foreground = None;
+                    worker.control.finish_cycle();
                     let _ = worker.events.send(PipelineEvent::Cancelled);
-                    Event::Aborted
-                } else {
-                    continue;
                 }
+                continue;
             }
             // Advisory, not an edge: the state machine never sees it.
             PttEvent::Intercepted(key) => {

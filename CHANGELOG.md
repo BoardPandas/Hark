@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.2] - 2026-12-10
+
+### Fixed
+- Fixed a race condition in the dictation pipeline worker where `PttEvent::Cancel` (and abandoned holds) emitted their UI event before clearing the recording flag and calling `finish_cycle()`, which could reject an immediately following key-down (caught by CI `llvm-cov` under instrumented timing).
+
 ## [0.74.1] - 2026-12-10
 
 ### Fixed
