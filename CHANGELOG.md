@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.71.1] - 2026-12-10
+
+### Security
+- Updated serde_json from 1.0.154 to 1.0.157, which fixes three newly published advisories: RUSTSEC-2026-0649 (deserializing a `RawValue` from a map skipped JSON validation), RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow the stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a non-UTF-8 error message). The `cargo audit` CI job fails until this lands, on `main` as well.
+
+## [0.71.0] - 2026-12-10
+
+### Added
+- The single-instance guard can now be claimed under a name the caller chooses (`acquire_named` on Windows, `acquire_at` on macOS and Linux). Another program built on `hark-single-instance`, such as Caravail's background service, gets a lock of its own instead of sharing Hark's, so neither stops the other from starting. Hark itself still takes its own fixed lock, unchanged.
+
 ## [0.70.7] - 2026-12-05
 
 ### Changed

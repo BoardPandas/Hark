@@ -1,5 +1,11 @@
 # Generation Metadata
 
+## Caller-named single-instance lock — 2026-12-10 (0.71.0)
+
+- **Source reviewed:** the working tree over `1b410e6` (0.70.7): the public `acquire_named` (Windows) and `acquire_at` (Unix) in `crates/hark-single-instance/src/lib.rs`, which wrap the existing private functions of the same names, and the new `crates/hark-single-instance/tests/caller_named.rs`. Global baseline `784272c` is unchanged.
+- **Scope:** Overview (the Shell row of Crate Layout says the guard can also be claimed under another program's own name). AUTOGEN markers are preserved.
+- **Validation:** `npm run check:docs` and `npm run check:claude` pass. `cargo clippy -p hark-single-instance --all-targets -- -D warnings` passes on Linux and on `x86_64-pc-windows-gnu`, and `cargo test -p hark-single-instance` passes on Linux. The rest of the workspace changed only its version and was not rebuilt. macOS was not built here, and nothing ran on real Windows.
+
 ## egui/eframe 0.38, windows-rs 0.101 and the action-pin catch-up — 2026-12-05 (0.70.7)
 
 - **Source reviewed:** the working tree over `9ca8b47` (0.70.6): eframe and egui 0.37.0 → 0.38.0 in `crates/hark-app/Cargo.toml` (no API changes needed; the Insights chart test now accepts egui's `Rect::NOTHING` for the invisible rect a 0.38 `CollapsingHeader` paints, `charts.rs:271-301`), `windows` 0.62.2 → 0.101.0 in seven crates with `windows-core` 0.62 → 0.101 in `hark-audio` and an `unsafe impl Send/Sync for Event` in `loopback/win.rs:127-133` (windows-rs 0.101 requires `#[implement]` types to be `Send + Sync`), the `windows-rs` and `egui` Dependabot groups replacing the windows-core ignore, and the `setup-node` v7.2.0 / `action-gh-release` v3.0.5 pins from 0.70.6, which had left Release and Packaging stale on main. Global baseline `784272c` is unchanged.

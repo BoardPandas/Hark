@@ -19,6 +19,16 @@
 //! that can refuse to launch the app is a worse bug than the double instance
 //! it prevents.
 //!
+//! # A lock of the caller's own
+//!
+//! [`acquire`] always claims *Hark's* lock. Another program built on this
+//! crate (Caravail's background service claims one lock per browser profile)
+//! must not share it, or that program and Hark would each refuse to start
+//! while the other runs. It claims a lock under a name of its own with
+//! [`acquire_named`] on Windows or [`acquire_at`] on Unix. Tests use the same
+//! functions with a throwaway name, so they never contend with an installed
+//! Hark (LL-G `kb/rust/test-claims-production-os-singleton.md`).
+//!
 //! # Activation
 //!
 //! Refusing to start is only half the job. Launching Hark from the Start menu
@@ -103,6 +113,30 @@ pub struct InstanceGuard(
 /// `Err(_)` — the check itself failed and decided nothing; start anyway.
 pub fn acquire() -> Result<Option<InstanceGuard>, Error> {
     Ok(imp::acquire()?.map(InstanceGuard))
+}
+
+/// Claim a single-instance lock named by the caller instead of Hark's: a
+/// named mutex called exactly `name`.
+///
+/// Start `name` with `Local\` for a lock scoped to the logon session, as
+/// Hark's own is, and make it unique to the program (a GUID or a hash of
+/// something only it owns). The result means what [`acquire`]'s does, and the
+/// caller fails open on `Err` the same way.
+#[cfg(windows)]
+pub fn acquire_named(name: &str) -> Result<Option<InstanceGuard>, Error> {
+    Ok(imp::acquire_named(name)?.map(InstanceGuard))
+}
+
+/// Claim a single-instance lock named by the caller instead of Hark's: an
+/// `flock` on the file at `path`, whose folder is created if it is missing.
+///
+/// The file is never deleted (see the Unix implementation for why), and two
+/// spellings of one path, through a symlink say, lock the same file. The
+/// result means what [`acquire`]'s does, and the caller fails open on `Err`
+/// the same way.
+#[cfg(unix)]
+pub fn acquire_at(path: &std::path::Path) -> Result<Option<InstanceGuard>, Error> {
+    Ok(imp::acquire_at(path)?.map(InstanceGuard))
 }
 
 /// Proof that this process is listening for activation requests.
@@ -193,12 +227,13 @@ mod imp {
         acquire_named(MUTEX_NAME)
     }
 
-    /// The name is a parameter purely so tests can claim one of their own.
-    /// `acquire()` takes the *installed app's* mutex, so a test calling it on
-    /// a machine where Hark is running would see `Ok(None)` and fail for a
-    /// reason that has nothing to do with the code under test — the Unix side
-    /// gets the same isolation from `acquire_at`'s temp path.
-    fn acquire_named(name: &str) -> Result<Option<Guard>, Error> {
+    /// The name is a parameter so another program (the public
+    /// `acquire_named`) and tests can claim one of their own. `acquire()`
+    /// takes the *installed app's* mutex, so a test calling it on a machine
+    /// where Hark is running would see `Ok(None)` and fail for a reason that
+    /// has nothing to do with the code under test — the Unix side gets the
+    /// same isolation from `acquire_at`'s temp path.
+    pub(super) fn acquire_named(name: &str) -> Result<Option<Guard>, Error> {
         // `binitialowner: false` — we never take ownership. Existence of the
         // named object is the signal; not owning it means there is no
         // abandoned-mutex state to reason about if a Hark process is killed.
@@ -386,7 +421,7 @@ mod imp {
     /// launch racing that release lock a file that is already unreachable by
     /// name, and both instances would then think they were alone. An empty
     /// file left behind costs nothing.
-    fn acquire_at(path: &Path) -> Result<Option<Guard>, Error> {
+    pub(super) fn acquire_at(path: &Path) -> Result<Option<Guard>, Error> {
         let open_err = |source| Error::LockFile {
             path: path.to_path_buf(),
             source,
