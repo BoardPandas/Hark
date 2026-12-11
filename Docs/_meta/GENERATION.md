@@ -1,5 +1,11 @@
 # Generation Metadata
 
+## Default Gemini Live model upgrade to gemini-transcribe-live-1 — 2026-12-10 (0.74.4)
+
+- **Source reviewed:** the working tree over `8b57169` (`0.74.3`): `crates/hark-config/src/provider.rs` (`ProviderKind::Gemini` default changed from `gemini-3.5-transcribe-live` to `gemini-transcribe-live-1`), `crates/hark-stt/src/gemini_live.rs` + `tests.rs`, `crates/hark-stt/examples/gemini_live_probe.rs`, `crates/hark-pipeline/src/tests.rs`, `config/default-config.toml`, and `CLAUDE.md`. Global baseline `784272c` is unchanged.
+- **Scope:** Updated all 9 mapped pages touched by the changed sources (`OVERVIEW.md`, `GETTING_STARTED.md`, `GLOSSARY.md`, `core/ARCHITECTURE.md`, `core/CONFIGURATION.md`, `features/TRANSCRIPTION.md`, `features/SPELLBOOK.md`, `features/INVOCATIONS.md`, `features/VOICE_CLEANUP.md`) and `CHANGELOG.md` (`0.74.4`). AUTOGEN markers are preserved and zero source line-number shifts occurred.
+- **Validation:** `npm run check:claude`, `npm run check:docs` (17 mapped pages checked against `784272c`, 0 drift), `cargo fmt --all -- --check`, `cargo clippy --ignore-rust-version --workspace --all-targets -- -D warnings`, and Windows workspace tests (`--workspace --exclude hark-app --exclude hark-local-stt`, plus `-p hark-app --no-default-features` and `-p hark-local-stt --no-default-features` on `rustc 1.99.1`) all pass. Live Gemini API `gemini_live_probe` validation (including `SMART` mode) and Linux/macOS CI runs remain pending.
+
 ## Stray plaintext self-healing and schema-downgrade guard — 2026-12-10 (0.74.3)
 
 - **Source reviewed:** the working tree over `811035a` (`0.74.2`) prepared as `0.74.3`: `crates/hark-store/src/crypto.rs` (`has_unencrypted_rows` + `encrypt_unencrypted_rows` called from `ensure_encrypted` after `key_verify` sentinel verification and before `rotate_all_rows`, followed by `purge_freelist`), `crates/hark-store/src/lib.rs` (`StoreError::UnsupportedSchemaVersion` guard when `PRAGMA user_version > MIGRATIONS.len()`), and four new integration tests in `crates/hark-store/tests/encryption.rs`. Global baseline `784272c` is unchanged.

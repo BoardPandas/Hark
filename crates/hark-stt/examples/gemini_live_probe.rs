@@ -12,7 +12,7 @@
 //!     --example gemini_live_probe
 //! ```
 //!
-//! Knobs: `GEMINI_LIVE_MODEL` (default gemini-3.5-transcribe-live),
+//! Knobs: `GEMINI_LIVE_MODEL` (default gemini-transcribe-live-1),
 //! `GEMINI_LIVE_MODE` (verbatim | smart, default verbatim),
 //! `PROBE_NO_WAIT=1` to skip waiting for `setupComplete` — which reproduces
 //! the bug this probe was written to confirm. `PROBE_WAV=<path>` sends your
@@ -117,7 +117,7 @@ async fn probe() -> (String, TranscribeMode, String, Vec<u8>) {
         eprintln!("set GEMINI_API_KEY to run this probe");
         std::process::exit(2);
     };
-    let model = env("GEMINI_LIVE_MODEL").unwrap_or_else(|| "gemini-3.5-transcribe-live".into());
+    let model = env("GEMINI_LIVE_MODEL").unwrap_or_else(|| "gemini-transcribe-live-1".into());
     let mode = match env("GEMINI_LIVE_MODE").as_deref() {
         Some("smart") => TranscribeMode::Smart,
         _ => TranscribeMode::Verbatim,

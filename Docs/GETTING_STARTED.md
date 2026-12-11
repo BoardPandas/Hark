@@ -99,7 +99,7 @@ kind = "deepgram"    # deepgram | openai | gemini | openai-compatible
 # base_url and model default per kind:
 #   deepgram -> https://api.deepgram.com, nova-3
 #   openai   -> https://api.openai.com/v1, gpt-transcribe
-#   gemini   -> Live API WebSocket, gemini-3.5-transcribe-live
+#   gemini   -> Live API WebSocket, gemini-transcribe-live-1
 # "openai-compatible" is the escape hatch for any other server speaking the
 # multipart /audio/transcriptions contract; it requires an explicit base_url.
 # ...
@@ -115,7 +115,7 @@ Each `kind` carries its own default endpoint and model, and `openai-compatible` 
 |---|---|---|
 | `deepgram` | `https://api.deepgram.com` | `nova-3` |
 | `openai` | `https://api.openai.com/v1` | `gpt-transcribe` |
-| `gemini` | Live API WebSocket (fixed host) | `gemini-3.5-transcribe-live` |
+| `gemini` | Live API WebSocket (fixed host) | `gemini-transcribe-live-1` |
 | `openai-compatible` | none, must be set explicitly | none, must be set explicitly |
 
 Two setups stream: `gemini`, and `openai` with `live = true` (**Live transcribe** under the OpenAI option in Settings, off by default, using the same OpenAI key). The session opens when you press the chord and audio goes up as you speak, so releasing the key leaves only the tail outstanding. If the session cannot open, or fails at any point during the hold, Hark sends the finished recording through the batch path instead (for OpenAI, gpt-transcribe over REST), so no dictation is lost. Live transcribe costs about 4× gpt-transcribe ($0.017/min vs $0.0045/min); see [Transcription](features/TRANSCRIPTION.md#openai-live-transcribe). Streamed audio is sent at capture level, because the batch path's whole-clip gain normalization has no streaming equivalent; on a very quiet microphone the batch path may still transcribe slightly better.

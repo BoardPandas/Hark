@@ -10,10 +10,10 @@ fn terms(list: &[&str]) -> Vec<String> {
 
 #[test]
 fn setup_names_the_model_as_a_resource_path() {
-    let m = setup_message("gemini-3.5-transcribe-live", &[], TranscribeMode::Verbatim);
+    let m = setup_message("gemini-transcribe-live-1", &[], TranscribeMode::Verbatim);
     assert_eq!(
         m["setup"]["model"],
-        json!("models/gemini-3.5-transcribe-live")
+        json!("models/gemini-transcribe-live-1")
     );
 }
 

@@ -25,7 +25,7 @@ kind = "deepgram"    # deepgram | openai | gemini | openai-compatible
 # base_url and model default per kind:
 #   deepgram -> https://api.deepgram.com, nova-3
 #   openai   -> https://api.openai.com/v1, gpt-transcribe
-#   gemini   -> Live API WebSocket, gemini-3.5-transcribe-live
+#   gemini   -> Live API WebSocket, gemini-transcribe-live-1
 # "openai-compatible" is the escape hatch for any other server speaking the
 # multipart /audio/transcriptions contract; it requires an explicit base_url.
 # base_url = "https://api.deepgram.com"

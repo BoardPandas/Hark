@@ -1,9 +1,9 @@
 //! The Gemini Live adapter: a bidirectional WebSocket session against
-//! `gemini-3.5-transcribe-live`.
+//! `gemini-transcribe-live-1`.
 //!
 //! Earns its own adapter — and the crate's only async runtime — because the
 //! Live API has no REST equivalent that takes inline audio. The batch sibling
-//! (`gemini-3.5-transcribe`, [`crate::gemini`]'s neighbour on the Interactions
+//! (`gemini-transcribe-1`, [`crate::gemini`]'s neighbour on the Interactions
 //! API) requires a Files API upload before transcription can start, which puts
 //! a whole extra round trip on the release-to-inject path. The Live API takes
 //! raw PCM straight over the socket instead, so it is the only Gemini path that

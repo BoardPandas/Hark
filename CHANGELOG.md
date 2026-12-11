@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.4] - 2026-12-10
+
+### Changed
+- **Upgraded the default Gemini Live transcription model to `gemini-transcribe-live-1`** (replacing `gemini-3.5-transcribe-live` when `[provider] model` is unset). Users who pinned a custom Gemini model keep their pin; users on the default get Google's drop-in successor with lower latency, improved noisy-audio accuracy, and ~29% lower paid-tier pricing.
+
 ## [0.74.3] - 2026-12-10
 
 ### Fixed
@@ -712,7 +717,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Older releases are in [CHANGELOG-archive.md](CHANGELOG-archive.md).
 
-[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.3...HEAD
+[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.4...HEAD
+[0.74.4]: https://github.com/BoardPandas/Hark/compare/v0.74.3...v0.74.4
 [0.74.3]: https://github.com/BoardPandas/Hark/compare/v0.74.1...v0.74.3
 [0.74.1]: https://github.com/BoardPandas/Hark/compare/v0.74.0...v0.74.1
 [0.74.0]: https://github.com/BoardPandas/Hark/compare/v0.70.2...v0.74.0

@@ -135,7 +135,7 @@ pub fn resolved_model(&self) -> String {
     match self.kind {
         ProviderKind::Deepgram => "nova-3",
         ProviderKind::Openai => "gpt-transcribe",
-        ProviderKind::Gemini => "gemini-3.5-transcribe-live",
+        ProviderKind::Gemini => "gemini-transcribe-live-1",
         // Validation guarantees openai-compatible configs are explicit;
         // an empty model is still a valid request for some servers.
         ProviderKind::OpenaiCompatible => "",

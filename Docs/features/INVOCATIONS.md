@@ -130,7 +130,7 @@ The regression test gives its `MockCleaner` an **empty script**, so any call to 
 
 Sources: [worker/shape.rs:23-76](../../crates/hark-pipeline/src/worker/shape.rs#L23-L76), [worker/shape.rs:157-196](../../crates/hark-pipeline/src/worker/shape.rs#L157-L196), [editor.rs:158-187](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L158-L187)
 A fired expansion also passes through cancellation admission immediately before injection and becomes the worker's cached `last_text` so the paste-last shortcut re-injects that verbatim expansion without re-running cleanup ([worker.rs:595-644](../../crates/hark-pipeline/src/worker.rs#L595-L644)). Stopping the pipeline while transcription or cleanup is outstanding prevents a late paste, including canned text. A live failure still consumes the single replay budget; none of these lifecycle checks rewrite an expansion or enable cleanup for it ([worker](../../crates/hark-pipeline/src/worker.rs), [injection admission](../../crates/hark-pipeline/src/lifecycle.rs), [live attempt accounting](../../crates/hark-pipeline/src/stream.rs)).
-Gemini Live must finish the transcription turn before its text reaches
+Gemini Live (`gemini-transcribe-live-1`) must finish the transcription turn before its text reaches
 invocation matching. A premature socket close now takes the existing full-clip
 replay path instead of treating a transcript prefix as the complete utterance.
 Final text sharing a frame with the completion marker is retained. Once an

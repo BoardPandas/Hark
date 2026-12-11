@@ -132,7 +132,7 @@ impl Provider {
         match self.kind {
             ProviderKind::Deepgram => "nova-3",
             ProviderKind::Openai => "gpt-transcribe",
-            ProviderKind::Gemini => "gemini-3.5-transcribe-live",
+            ProviderKind::Gemini => "gemini-transcribe-live-1",
             // Validation guarantees openai-compatible configs are explicit;
             // an empty model is still a valid request for some servers.
             ProviderKind::OpenaiCompatible => "",
@@ -307,7 +307,7 @@ mod tests {
     fn gemini_defaults_to_the_live_model_and_a_verbatim_transcript() {
         let s = Settings::from_toml("[provider]\nkind = \"gemini\"").unwrap();
         assert_eq!(s.provider.kind, ProviderKind::Gemini);
-        assert_eq!(s.provider.resolved_model(), "gemini-3.5-transcribe-live");
+        assert_eq!(s.provider.resolved_model(), "gemini-transcribe-live-1");
         assert_eq!(s.provider.kind.label(), "gemini");
         // Verbatim by default: `text` has to stay the ground truth the
         // spellbook, invocations and the expansion guard compare against.

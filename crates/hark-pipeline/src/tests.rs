@@ -110,7 +110,7 @@ fn gemini_routes_to_the_live_adapter_and_carries_the_mode() {
     )
     .unwrap();
     assert_eq!(cfg.kind, hark_stt::ProviderKind::GeminiLive);
-    assert_eq!(cfg.model, "gemini-3.5-transcribe-live");
+    assert_eq!(cfg.model, "gemini-transcribe-live-1");
     assert_eq!(
         cfg.live_mode,
         hark_stt::gemini_live::TranscribeMode::Verbatim
@@ -273,7 +273,7 @@ fn live_on_any_other_provider_is_ignored() {
     )
     .unwrap();
     assert_eq!(gemini.kind, hark_stt::ProviderKind::GeminiLive);
-    assert_eq!(gemini.model, "gemini-3.5-transcribe-live");
+    assert_eq!(gemini.model, "gemini-transcribe-live-1");
 }
 
 #[test]
