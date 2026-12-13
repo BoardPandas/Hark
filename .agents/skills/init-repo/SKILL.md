@@ -35,7 +35,7 @@ Before fetching any best practices, check the current date. All recommendations 
 1. Fetch `https://raw.githubusercontent.com/BoardPandas/BP/main/llms.txt` to get all concern categories.
 2. Identify which concerns are relevant based on the detected tech stack from Step 2.
 3. Fetch each relevant concern's `llms.txt` index (e.g., `practices/claude-config/llms.txt`, `practices/safety/llms.txt`).
-4. Read ALL FOUNDATIONAL entries -- these apply to every repo regardless of stack.
+4. Read all FOUNDATIONAL entries -- these apply to every repo regardless of stack.
 5. Read RECOMMENDED entries whose `applies-to` tags match this project's tech stack.
 6. Use these practices as the primary guide for all configuration decisions in Steps 4-12. BP entries include CHECK (verify if already applied) and IMPLEMENT (steps to adopt) sections -- follow the IMPLEMENT steps when building new config.
 
@@ -100,7 +100,7 @@ Compare the current `.claude/` folder against BP practices and web sources. For 
 - Missing `.claude/rules/*.md` files for path-scoped conventions (including bp-check.md and llg-check.md)
 - Missing `.claude/agent-memory/` directory for team knowledge
 - Missing RULE 0 (read-only-first), RULE 1 (LL-G), RULE 3 (BP) in CLAUDE.md
-- Missing context management guidance (compact at 50%, handoff docs, anti-patterns)
+- Missing context management guidance (fresh session per topic, handoff docs, anti-patterns)
 - LL-G gotchas relevant to this stack that should be noted in agent-memory/debugging.md
 
 ## Step 6: Build or Update
@@ -122,7 +122,7 @@ For each gap identified, create or update the file. Follow these rules:
   - **Required section — `## Commands`:** the build, test, and lint commands, one line each. This is the first thing a new session needs and the last thing anyone remembers to write down.
   - **Required section — `## Verifying your work`:** the single command that proves a change is good, an example of healthy output, and an explicit statement that a failing check is never to be skipped, deleted, or narrowed. Make verification part of the definition of done.
   - **Required section — `## Things Claude Gets Wrong`:** seeded from the LL-G entries loaded in Step 3 for this project's stack, plus anything the gap analysis surfaced. The standing rule to write into the section: when a mistake happens twice, the correction goes here.
-  - Include in the Planning section: "Every plan MUST end with a Lessons Learned / Gotchas section. After implementation, route discoveries to LL-G via `/add-lesson`, not to local files only."
+  - Include in the Planning section: "Every plan ends with a Lessons Learned / Gotchas section. After implementation, route discoveries to LL-G via `/add-lesson`, not to local files only."
   - If the project uses the artifact chain, document it: `intent.md` → `spec.md` → `plan.md` → diff, with the owner and approver of each.
 - **Agent registry:** Update `.claude/references/agent-registry.md` to register all agents, preserving project-specific content. A lowercase root `agents.md` from an older template moves there: it collides with Codex's `AGENTS.md` on case-insensitive filesystems (Windows, default macOS), where one silently overwrites the other.
 - **README.md:** If a README exists, add or update the "Claude Code" section. Do not alter other sections.

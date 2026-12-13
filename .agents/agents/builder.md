@@ -1,6 +1,6 @@
 ---
 name: builder
-description: "Use PROACTIVELY to implement features, fix bugs, and write code from a plan or spec. The implementation-capable agent for parallel team work. Spawn one builder per independent file set to avoid edit conflicts."
+description: "Implements features, fixes bugs, and writes code from a plan or spec. Worth spawning for parallel work across independent file sets, one builder per set to avoid edit conflicts; single-file changes stay inline."
 subagent: true
 mainAgent: true
 model: inherit

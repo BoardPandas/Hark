@@ -46,7 +46,7 @@ If `tasks/plan-repo.md` already exists, do not silently overwrite it. Tell the u
 
 If the skill was invoked with an argument, treat it as the project name or description: use it to answer question 1 (confirm your interpretation rather than asking) and ask only the remaining questions.
 
-Ask the user these questions. Do NOT ask which hosting platform to use -- that is researched in Step 4. Do NOT ask what language or framework they want (you will recommend that).
+Ask the user these questions. Do not ask which hosting platform to use -- that is researched in Step 4. Do not ask what language or framework they want (you will recommend that).
 
 ### Project Shape
 1. What does this project do? (one-sentence description)
@@ -71,7 +71,7 @@ Ask the user these questions. Do NOT ask which hosting platform to use -- that i
 14. Any hard constraints on language or framework? (team only knows X, client requires Y)
 15. Is this greenfield or does it need to integrate with an existing codebase?
 
-Do NOT ask about timelines. Planning is phase-based, not date-based.
+Do not ask about timelines. Planning is phase-based, not date-based.
 
 Record two facts from these answers before continuing, because Step 4 routes on them:
 
@@ -169,7 +169,7 @@ Constraints for anything server-side:
 
 - There is NO local Docker, no local Postgres, no local Redis. Databases and services run remotely on the chosen profile.
 - Development connects to remote services through environment variables, `wrangler dev` bindings (Cloudflare), or `railway run` / `railway connect` (Railway).
-- Do NOT add docker, docker-compose, psql, or redis-cli.
+- Do not add docker, docker-compose, psql, or redis-cli.
 
 A desktop target is the exception to "no local toolchain": desktop builds are local by nature, so the compiler, SDK, and per-OS signing tools all belong in tools.md.
 
@@ -198,7 +198,7 @@ Standard structure, by shape of project:
 - `api/CLAUDE.md` (or `apps/api/CLAUDE.md`): API conventions for the chosen profile (Workers bindings and runtime limits, or container and private networking), Better Auth integration rules, database patterns
 - `desktop/CLAUDE.md` (or `apps/desktop/CLAUDE.md`), when there is a desktop target: the boundary between UI and native core, which operations are allowed to touch the filesystem or OS APIs, local-store and migration rules, and the signing/update invariants that must not be broken
 
-Plan these but do NOT create subfolder CLAUDE.md files until the folders exist.
+Plan these but do not create subfolder CLAUDE.md files until the folders exist.
 
 ## Step 10: Save the Plan
 

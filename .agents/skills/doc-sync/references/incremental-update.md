@@ -73,7 +73,7 @@ Decision tree for an added file that does not match any existing pattern:
 
 ## Safe AUTOGEN replacement
 
-When regenerating a section, you MUST:
+When regenerating a section:
 1. Use Edit (not Write) on the page file
 2. The `old_string` must include the exact `BEGIN:AUTOGEN` line, the section content, AND the exact `END:AUTOGEN` line
 3. The `new_string` must include the same BEGIN/END markers verbatim, with new content between

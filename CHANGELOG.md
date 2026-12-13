@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.5] - 2026-12-12
+
+### Changed
+
+- **Subagents are no longer pushed on every task.** Agent descriptions drop "Use PROACTIVELY" and say when spawning is worth it, and the subagent guidance in `CLAUDE.md` and `instructions.md` now delegates only when the reading would flood the main context or independent work can run in parallel. The reviewer agent is used once on finished work against `REVIEW.md`, not after each step.
+- **Capitalized emphasis is gone from the Claude Code config.** `CLAUDE.md`, rules, skills, and hook messages no longer use MANDATORY, MUST, NEVER, ALWAYS, `Do NOT`, or `Read ALL`; every rule keeps its content, and the LL-G rule now says why it exists.
+- **The comment rule follows the surrounding code.** New comments match the file's existing density, naming, and idiom and explain a non-obvious "why".
+- **The fixed 50% context budget is removed.** Guidance now says to start a fresh session per topic and `/compact` when earlier context no longer matters; spec checkpoints are sized to fit comfortably in one session.
+- **`claude.dev` is a listed source** in `.claude/references/source-urls.md`, as the living feed of Anthropic harness guidance.
+
 ## [0.74.4] - 2026-12-10
 
 ### Changed

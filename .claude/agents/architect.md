@@ -1,6 +1,6 @@
 ---
 name: architect
-description: Use PROACTIVELY for phase-based planning, tech stack decisions, file structure design, and architectural review. Uses phases (Foundation, Core, Polish, Ship), never timelines.
+description: Phase-based planning, tech stack decisions, file structure design, and architectural review. Worth a separate context when a decision spans many files or competing designs; small choices stay inline. Uses phases (Foundation, Core, Polish, Ship), never timelines.
 model: opus
 effort: high
 memory: project

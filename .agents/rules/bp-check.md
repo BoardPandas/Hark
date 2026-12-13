@@ -8,7 +8,7 @@ globs: "CLAUDE.md, .claude/**, .github/**, package.json, **/Cargo.toml, Cargo.lo
 
 # RULE 3 Enforcement: Check BP Before Configuration Work
 
-Before creating or modifying infrastructure, tooling, or configuration files matching the paths above, you MUST consult the BP knowledge base to follow proven patterns.
+Before creating or modifying infrastructure, tooling, or configuration files matching the paths above, consult the BP knowledge base: it records this org's proven patterns, which a model cannot infer from the repo alone.
 
 ## Required Steps
 
@@ -24,7 +24,7 @@ Before creating or modifying infrastructure, tooling, or configuration files mat
    WebFetch https://raw.githubusercontent.com/BoardPandas/BP/main/practices/<concern>/llms.txt
    ```
 
-4. **Read ALL FOUNDATIONAL entries** for matched concerns.
+4. **Read all FOUNDATIONAL entries** for matched concerns.
 
 5. **Read RECOMMENDED entries** whose tech tags match this project's stack.
 
@@ -38,7 +38,7 @@ Before creating or modifying infrastructure, tooling, or configuration files mat
 - Adding versioning or changelog automation
 - Configuring environment/secrets management
 
-## Do NOT skip this check
+## Re-checking
 
-- If you already checked BP earlier in this conversation for the same concern, you do not need to re-fetch.
-- If no entries are relevant, proceed -- but you must have looked first.
+- If you already checked BP earlier in this conversation for the same concern, no need to re-fetch.
+- If no entries are relevant, proceed once you have looked.

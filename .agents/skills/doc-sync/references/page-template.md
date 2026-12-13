@@ -71,7 +71,7 @@ Sources: [file.ext:M-K](file.ext#LM-LK), [other.ext:P](other.ext#LP)
 ---
 ```
 
-Do NOT add AUTOGEN markers to manual sections.
+Do not add AUTOGEN markers to manual sections.
 
 ## Heading levels
 

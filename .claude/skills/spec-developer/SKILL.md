@@ -48,7 +48,7 @@ and an approval gate. Do not insist, and do not run it yourself.
 
 ## Important: Plan in This Session, Execute in Another
 
-This skill produces artifacts ONLY. It does not implement anything. The user will start a
+This skill produces artifacts only. It does not implement anything. The user will start a
 fresh session to execute the plan, keeping context clean.
 
 ## What this produces
@@ -91,11 +91,11 @@ Every prompt must name the feature so the explorer can focus its search:
 4. **Tests subagent (medium/large):** "Understand the test setup, patterns, and coverage gaps around the areas '$ARGUMENTS' will touch. WHY: The spec must include a test plan that matches the existing test infrastructure."
 5. **Data flow subagent (if applicable):** "Trace how data flows from input to storage to display for an existing feature similar to '$ARGUMENTS'. WHY: The new feature's data flow must integrate with existing patterns."
 
-### 1b. LL-G and BP check (RULE 1 and RULE 3, mandatory)
+### 1b. LL-G and BP check (RULE 1 and RULE 3)
 
 While the explorers run, consult both knowledge bases:
 
-1. Fetch `https://raw.githubusercontent.com/BoardPandas/LL-G/main/llms.txt`, then the sub-index for each technology the feature will touch (e.g., `kb/<tech>/llms.txt`). Read ALL HIGH-severity entries for those technologies and any MEDIUM entry whose title matches this feature.
+1. Fetch `https://raw.githubusercontent.com/BoardPandas/LL-G/main/llms.txt`, then the sub-index for each technology the feature will touch (e.g., `kb/<tech>/llms.txt`). Read all HIGH-severity entries for those technologies and any MEDIUM entry whose title matches this feature.
 2. Fetch `https://raw.githubusercontent.com/BoardPandas/BP/main/llms.txt`, then each relevant concern index. Load all FOUNDATIONAL entries and RECOMMENDED entries whose tech tags match this project's stack.
 3. Carry what you find forward: LL-G gotchas become "Potential gotchas" bullets in the Implementation Steps; BP patterns shape the Architecture and Implementation Steps sections.
 
@@ -173,7 +173,7 @@ Produce an implementation plan sized per the table above, covering:
 - State management approach (if applicable)
 
 ### 3. Implementation Steps
-Numbered steps in implementation order, grouped into **checkpoints**: commit-sized chunks that each complete well under 50% of a session's context, so the implementing session can commit, `/compact`, or hand off between them. For each step:
+Numbered steps in implementation order, grouped into **checkpoints**: commit-sized chunks that each fit comfortably in one session, so the implementing session can commit, `/compact`, or hand off between them. For each step:
 - File to create or modify
 - What to add or change (specific, not vague)
 - Patterns to follow from existing code (reference specific files)

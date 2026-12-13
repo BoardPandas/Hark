@@ -14,15 +14,15 @@ cat <<'EOF'
 This session may involve scripting, automation, new features, or tooling/config work.
 Before writing code or starting new work, consult the knowledge bases:
 
-1. LL-G (Lessons Learned / Gotchas) -- what NOT to do:
+1. LL-G (Lessons Learned / Gotchas) -- what not to do:
    WebFetch https://raw.githubusercontent.com/BoardPandas/LL-G/main/llms.txt
    Then fetch kb/<tech>/llms.txt for each technology you will use.
-   Read ALL HIGH-severity entries; read MEDIUM entries matching your task.
+   Read all HIGH-severity entries; read MEDIUM entries matching your task.
 
 2. BP (Best Practices) -- what TO do:
    WebFetch https://raw.githubusercontent.com/BoardPandas/BP/main/llms.txt
    Then fetch practices/<concern>/llms.txt for each relevant concern.
-   Load ALL FOUNDATIONAL entries; load RECOMMENDED entries matching the stack.
+   Load all FOUNDATIONAL entries; load RECOMMENDED entries matching the stack.
 
 Skip only if this session is purely conversational or trivial. If you already
 loaded the relevant entries earlier in this conversation, you need not re-fetch.

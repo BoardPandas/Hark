@@ -129,15 +129,15 @@ if [ "$KEY" = "plan" ]; then
 You are about to write a plan. Consult BOTH knowledge bases and fold the results
 into the plan itself, before writing it:
 
-1. LL-G (what NOT to do):
+1. LL-G (what not to do):
    WebFetch $LLG/llms.txt
    Then $LLG/kb/<tech>/llms.txt for each technology the plan touches.
-   Read ALL HIGH-severity entries; read MEDIUM entries matching the work.
+   Read all HIGH-severity entries; read MEDIUM entries matching the work.
 
 2. BP (what TO do):
    WebFetch $BP/llms.txt
    Then $BP/practices/<concern>/llms.txt for each concern the plan touches.
-   Load ALL FOUNDATIONAL entries; load RECOMMENDED entries matching the stack.
+   Load all FOUNDATIONAL entries; load RECOMMENDED entries matching the stack.
 
 Relevant gotchas belong in the plan's "Lessons Learned / Gotchas" section, which
 every plan must end with. If you already loaded these shelves earlier in this
@@ -154,7 +154,7 @@ else
       echo "   WebFetch $LLG/kb/$shelf/llms.txt"
     done
     echo
-    echo "Read ALL HIGH-severity entries on those shelves; read MEDIUM entries whose"
+    echo "Read all HIGH-severity entries on those shelves; read MEDIUM entries whose"
     echo "title matches this specific task. These document silent-wrong-output failures,"
     echo "so skipping them for a \"small edit\" is exactly when they bite."
     echo

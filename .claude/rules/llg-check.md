@@ -9,7 +9,7 @@ paths:
 
 # RULE 1 Enforcement: Check LL-G Before Writing Code
 
-Before writing or editing any file matching the paths above, you MUST consult the LL-G knowledge base to avoid known failure patterns.
+Before writing or editing any file matching the paths above, consult the LL-G knowledge base: it records failure patterns specific to this org's stack that no model knows from training.
 
 ## Required Steps
 
@@ -27,12 +27,12 @@ Before writing or editing any file matching the paths above, you MUST consult th
    WebFetch https://raw.githubusercontent.com/BoardPandas/LL-G/main/kb/<tech>/llms.txt
    ```
 
-4. **Read ALL HIGH-severity entries** for matched technologies.
+4. **Read all HIGH-severity entries** for matched technologies.
 
 5. **Read MEDIUM entries** whose title matches the specific task.
 
-## Do NOT skip this check
+## When it applies
 
-- Even for small edits — HIGH-severity gotchas cause silent wrong output.
-- If you already checked LL-G earlier in this conversation for the same tech, you do not need to re-fetch.
-- If no entries are relevant, proceed — but you must have looked first.
+- Small edits too: HIGH-severity gotchas cause silent wrong output.
+- If you already checked LL-G earlier in this conversation for the same tech, no need to re-fetch.
+- If no entries are relevant, proceed once you have looked.

@@ -72,7 +72,7 @@ Reference this file before starting work. Add entries when you discover non-obvi
 - [ ] RULE 1 (LL-G integration) present in `CLAUDE.md` with 4-step protocol
 - [ ] RULE 3 (BP integration) present in `CLAUDE.md`
 - [ ] Credential deny-list in `settings.json`
-- [ ] Context management guidance (compact at 50%, handoff docs)
+- [ ] Context management guidance (fresh session per topic, handoff docs)
 - [ ] Plans must end with lessons learned stated in `CLAUDE.md`
 - [ ] Plan-then-execute workflow documented
 - [ ] Anti-pattern awareness documented

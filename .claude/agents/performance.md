@@ -1,6 +1,6 @@
 ---
 name: performance
-description: Use PROACTIVELY for performance analysis covering query optimization, memory leaks, bundle size, caching, and algorithmic efficiency.
+description: Performance analysis covering query optimization, memory leaks, bundle size, caching, and algorithmic efficiency. Use when investigating slowness or checking a finished change for scale.
 model: sonnet
 effort: medium
 maxTurns: 40

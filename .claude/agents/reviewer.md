@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Use PROACTIVELY for code review focused on correctness, maintainability, naming, DRY violations, and adherence to project standards.
+description: Code review focused on correctness, maintainability, naming, DRY violations, and adherence to project standards. Use once on finished work against REVIEW.md, not after each intermediate step.
 model: sonnet
 effort: medium
 memory: project

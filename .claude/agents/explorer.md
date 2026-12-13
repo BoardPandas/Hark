@@ -1,6 +1,6 @@
 ---
 name: explorer
-description: Use PROACTIVELY to explore codebases, research approaches, fetch documentation, and gather context. Always include WHY you need the information. Spin up multiple explorers in parallel for competing approaches.
+description: Explores codebases, researches approaches, fetches documentation, and gathers context. Worth spawning when the reading would flood the main context and only the conclusion matters; a lookup of a few tool calls stays inline. Include why you need the information. For competing approaches, run one per approach in parallel.
 model: sonnet
 effort: medium
 permissionMode: plan

@@ -1,6 +1,6 @@
 ---
 name: security
-description: "Use PROACTIVELY for security-focused analysis covering OWASP Top 10, secrets detection, dependency vulnerabilities, and input validation gaps."
+description: "Security-focused analysis covering OWASP Top 10, secrets detection, dependency vulnerabilities, and input validation gaps. Use before a release or after security-sensitive changes."
 subagent: true
 mainAgent: true
 model: inherit

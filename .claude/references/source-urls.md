@@ -23,6 +23,7 @@ Removals are also governed by the two-strikes dead-URL rule in `update-practices
 - https://raw.githubusercontent.com/anthropics/skills/main/README.md
 - https://github.com/anthropics/claude-cookbooks
 - https://raw.githubusercontent.com/anthropics/claude-cookbooks/main/README.md
+- https://claude.dev/
 
 ## Official Antigravity Sources
 

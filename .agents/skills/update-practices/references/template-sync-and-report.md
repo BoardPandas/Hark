@@ -10,9 +10,9 @@ Fetch the tree API URL from `.claude/references/source-urls.md` using Bash so yo
 curl -s "<tree-api-url>"
 ```
 
-Extract all paths under `.claude/` plus each file's git blob SHA. Ignore files outside `.claude/` unless listed in **Files outside `.claude/` that MUST still sync** below.
+Extract all paths under `.claude/` plus each file's git blob SHA. Ignore files outside `.claude/` unless listed in **Files outside `.claude/` that still sync** below.
 
-Do NOT use WebFetch to compare file contents: WebFetch runs pages through a model and can truncate or reformat long files. Compare git blob SHAs instead:
+Do not use WebFetch to compare file contents: WebFetch runs pages through a model and can truncate or reformat long files. Compare git blob SHAs instead:
 
 1. **If missing locally:** check `.claude/references/template-sync-ignore.md`:
    - Listed → **TEMPLATE-IGNORED** (deliberately removed by this project; do not re-create).
@@ -40,18 +40,18 @@ Only sync these categories of `.claude/` files from the template:
 | References | `.claude/references/source-urls.md` | Merge: add new URLs from template not already present. Remove a URL only when verified unreachable on two consecutive runs (`deadUrls` in sync state). |
 | References | `.claude/references/hooks-and-settings.md` | Generic catalog. Replace with template version unless local copy has project-specific notes appended (merge new rows in). |
 | References | `.claude/references/ux-laws.md` | Generic catalog. Replace with template version unless local copy has project-specific notes appended (merge new entries in). |
-| References | `.claude/references/infrastructure.md` | Do NOT sync; infrastructure is project-specific. |
-| References | `.claude/references/tools.md` | Do NOT sync; tools depend on project stack. |
-| References | `.claude/references/design-guardrails.md` | Do NOT sync; guardrails depend on project stack. |
+| References | `.claude/references/infrastructure.md` | Do not sync; infrastructure is project-specific. |
+| References | `.claude/references/tools.md` | Do not sync; tools depend on project stack. |
+| References | `.claude/references/design-guardrails.md` | Do not sync; guardrails depend on project stack. |
 | Settings | `.claude/settings.json` | Deep-merge: add new hooks, permissions, and env vars from template. Never remove existing entries. Preserve project-specific matchers and custom hooks. |
 | Settings | `.claude/settings.local.json.example` | Replace with template version. |
 | References | `.claude/references/managed-settings.example.json` | Replace with template version. |
 
-Historical removals owned by adopting projects (do NOT sync, audit, or delete if present):
+Historical removals owned by adopting projects (do not sync, audit, or delete if present):
 - Eval suite removed in 0.21.0 (`.claude/evals/`, `scripts/run-evals.mjs`, `.github/workflows/agent-evals.yml`).
 - AI review and scheduled security workflows removed in 0.21.8 (`claude-review.yml`, `security-scan.yml`).
 
-## Files Outside `.claude/` That MUST Still Sync
+## Files Outside `.claude/` That Still Sync
 
 These live outside `.claude/` and are load-bearing for CI guards and generated mirrors:
 
@@ -68,7 +68,7 @@ These live outside `.claude/` and are load-bearing for CI guards and generated m
 
 After syncing any of these, run `npm run sync:codex` (if present), `npm run check:claude`, and `npm test` before reporting success.
 
-## Files to NEVER Sync
+## Files Never Synced
 
 - `.claude/agent-memory/*`: project-specific memory, never overwrite.
 - `.claude/references/template-sync-state.json`: generated locally by `update-practices`.
@@ -165,7 +165,7 @@ Categorize every finding as **NEW**, **UPDATED**, **DEPRECATED**, or **CURRENT**
 - **Agent frontmatter:** `background`, `isolation`, `context`, `skills`, `memory`, `effort`, `maxTurns`.
 - **Skill frontmatter:** `context: fork`, `agent` (takes effect only alongside `context: fork`), `model`, `effort`, `disable-model-invocation`.
 - **Hook events & settings:** check against `.claude/references/hooks-and-settings.md` (single source of truth; add newly introduced upstream hook events/types/settings to that reference file rather than inline in a skill).
-- **Cost / token efficiency (do NOT disable 1M context window):**
+- **Cost / token efficiency (do not disable 1M context window):**
   - `effort:` set appropriately (`low`/`medium` mechanical, `medium` analysis, `high`/`max` orchestration/planning).
   - Cheapest fitting `model:` (`haiku` step-by-step, `sonnet` analysis, `opus` orchestration/planning).
   - Cache preservation (avoid unnecessary mid-session model switches).

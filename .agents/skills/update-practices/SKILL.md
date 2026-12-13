@@ -63,7 +63,7 @@ Run `git remote get-url origin` and compare it against the template repo URL fro
 
 ### Categorize and apply template changes
 
-Read `.agents/skills/update-practices/references/template-sync-and-report.md` in full before proceeding. It contains the exact git blob-SHA categorization commands, the `.claude/` sync whitelist, the load-bearing files outside `.claude/` that MUST still sync (`REVIEW.md`, `scripts/check-claude-wiring*.mjs`, `scripts/sync-codex*.mjs`, `scripts/sync-antigravity.mjs`, `scripts/antigravity-format.mjs`, `scripts/antigravity-hooks.test.mjs`), the NEVER-sync list, and the `template-sync-state.json` schema.
+Read `.agents/skills/update-practices/references/template-sync-and-report.md` in full before proceeding. It contains the exact git blob-SHA categorization commands, the `.claude/` sync whitelist, the load-bearing files outside `.claude/` that must still sync (`REVIEW.md`, `scripts/check-claude-wiring*.mjs`, `scripts/sync-codex*.mjs`, `scripts/sync-antigravity.mjs`, `scripts/antigravity-format.mjs`, `scripts/antigravity-hooks.test.mjs`), the never-sync list, and the `template-sync-state.json` schema.
 
 1. Fetch the tree API URL via `curl -s "<tree-api-url>"` (never WebFetch, which can truncate or reformat files) and classify each whitelisted path by git blob SHA (`git hash-object <local-path>`) into **TEMPLATE-IGNORED** (in `template-sync-ignore.md`), **TEMPLATE-NEW**, **TEMPLATE-CURRENT**, **TEMPLATE-UPDATED** (incremental diff), or **TEMPLATE-REWRITTEN** (body substantially replaced).
 2. Apply changes per category:
@@ -184,7 +184,7 @@ Walk every category in `.agents/skills/update-practices/references/template-sync
 1. **Core files, path-scoped rules (`.claude/rules/*.md`), and agent memory (`.claude/agent-memory/`).**
 2. **Skill and agent frontmatter** (`model`, `effort`, `context: fork` + `agent`, `memory`, `isolation`, `skills`, `maxTurns`).
 3. **Hook events and settings** against `.claude/references/hooks-and-settings.md` (single source of truth — add newly discovered upstream hook events, types, or settings to that reference rather than inside a skill).
-4. **Cost / token efficiency** (`effort` levels, cheapest fitting `model` routing, prompt-cache preservation by avoiding mid-session model switches, cheaper extractors, and subagent delegation — do NOT disable the 1M context window).
+4. **Cost / token efficiency** (`effort` levels, cheapest fitting `model` routing, prompt-cache preservation by avoiding mid-session model switches, cheaper extractors, and subagent delegation — do not disable the 1M context window).
 
 ## Step 4: Implement Changes
 

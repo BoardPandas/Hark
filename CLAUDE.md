@@ -49,7 +49,7 @@ Full detail + citations: `.claude/agent-memory/explorer/hark_cloud_stt_providers
 
 - Handle errors explicitly (`Result`/`?`); never swallow. Validate at boundaries (mic input, model output, BYOK responses, file/DB I/O).
 - Avoid premature abstraction. Three similar lines beat a forced helper.
-- Comment only the non-obvious "why", not self-explanatory code.
+- Match the surrounding code's comment density, naming, and idiom; a new comment explains a non-obvious "why", not what the code does.
 - Prefer splitting a file once it passes ~500 lines **and there is a natural seam**. This is a smell to investigate, not a cap to trim to: after the 2026-11-14 split pass 37 source files are still over it, tests aside (largest that builds on Windows: `hark-pipeline/src/meeting/coordinator.rs`, 809; the two Linux-only files near 990 were left whole because this machine cannot compile them), and lookup tables like `hark-hotkey/src/keycode.rs` and `known.rs` are exempt — splitting a table on an arbitrary line makes it worse. Never compress a file to duck the number.
 - Prefer editing existing files over creating new ones.
 - `cargo fmt` + `cargo clippy --all-targets -- -D warnings` must pass. Run tests before declaring done (this machine is coding-only: build/test/lint here; run the app on real macOS/Windows/Linux).
@@ -66,17 +66,17 @@ Keep each file focused and under ~200 lines. Prune after model updates.
 
 ## Subagent usage
 
-Aggressively offload research, doc fetching, log analysis, and codebase exploration to subagents to keep the main context narrow. **Always include a "why"** in every subagent prompt. Spin up parallel `explorer` agents for competing approaches. Use the custom `explorer` agent, never the built-in `Explore` type (it loads every MCP schema and blows the context window).
+Delegate when the reading would flood the main context and only the conclusion matters (wide codebase sweeps, long logs, multi-page docs), or when independent work can run in parallel. Do a lookup of a few tool calls inline: each handoff costs tokens and drops detail. **Always include a "why"** in every subagent prompt. Use parallel `explorer` agents for competing approaches. Use the custom `explorer` agent, never the built-in `Explore` type (it loads every MCP schema and blows the context window).
 
 ## Planning
 
 - Planning is **phase-based**, not timeline-based: Foundation → Core → Polish → Ship.
 - Plan in one session, execute in another. Save plans to `tasks/`.
-- Every plan MUST end with a **Lessons Learned / Gotchas** section. After implementation, route discoveries to LL-G via `/add-lesson` — not to local files only.
+- Every plan ends with a **Lessons Learned / Gotchas** section. After implementation, route discoveries to LL-G via `/add-lesson` — not to local files only.
 
 ## Context management
 
-- Break tasks small enough to finish under 50% context. `/compact` proactively around 50%. Start fresh conversations for unrelated topics.
+- Start a fresh session for an unrelated topic; `/compact` when earlier context no longer matters, not at a fixed percentage.
 - Lock the tool list and model at session start to preserve the prompt cache.
 - Use `/handoff` before ending a session; load it as sole context in the next.
 
@@ -125,17 +125,17 @@ Intent captures the problem in the originator's own words and needs no engineeri
 knowledge. Spec turns it into requirements and design with policy already applied. Plan is
 the implementation order. Never skip straight to a diff for work larger than a single file.
 
-## RULE 0 — Read-Only First (MANDATORY)
+## RULE 0 — Read-Only First
 
 Gather information before acting. Read-only/diagnostic commands first; state-changing commands only with user approval; destructive operations never without explicit request. (BP `safety/read-only-first-rule`.)
 
-## RULE 1 — Check LL-G Before Scripting (MANDATORY)
+## RULE 1 — Check LL-G Before Scripting
 
-Before writing any code, automation, or scripts, fetch the LL-G index and load relevant entries:
+Before writing any code, automation, or scripts, fetch the LL-G index and load relevant entries. LL-G records failures specific to this org's stack that no model knows from training:
 
 1. Fetch `https://raw.githubusercontent.com/BoardPandas/LL-G/main/llms.txt`
 2. For each technology you'll use (Rust, SQLite, Bash, Windows, WiX/MSI…), fetch its `kb/<tech>/llms.txt`
-3. Read ALL HIGH-severity entries; read MEDIUM entries matching your task
+3. Read all HIGH-severity entries; read MEDIUM entries matching your task
 
 Every plan's Lessons Learned section feeds back to LL-G. Lessons kept local stay local.
 

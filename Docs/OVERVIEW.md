@@ -191,7 +191,7 @@ Sources: [README: Architecture](../README.md#architecture), [CLAUDE.md:26-30](..
 | Goal | Start Here |
 |---|---|
 | Give an AI agent the fastest safe orientation | [Agent Guide](../AGENTS.md) |
-| Pick a Claude subagent and see when to use it | [Agent Registry](../AGENT-REGISTRY.md) |
+| Pick a Claude subagent and see when delegating to it is worth it | [Agent Registry](../AGENT-REGISTRY.md) |
 | Inspect generated Google Antigravity workspace configuration | [Antigravity Config](../.agents/README.md) |
 | Understand process/thread structure and the pipeline in depth | [Architecture](core/ARCHITECTURE.md) |
 | Install or build the app locally | [Getting Started](GETTING_STARTED.md) |

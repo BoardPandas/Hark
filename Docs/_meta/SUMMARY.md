@@ -556,3 +556,9 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 
 - Upgraded `ProviderKind::Gemini`'s default model in `crates/hark-config/src/provider.rs` from `gemini-3.5-transcribe-live` to `gemini-transcribe-live-1` (Google's drop-in Live API successor), along with `gemini_live_probe`, unit tests, `config/default-config.toml`, `CLAUDE.md`, `CHANGELOG.md`, and all mapped `Docs/` pages.
 - Verified on Windows (`rustc 1.99.1`): `npm run check:claude`, `npm run check:docs` (17 mapped pages checked against `784272c`, 0 drift), `cargo fmt --all -- --check`, `cargo clippy --ignore-rust-version --workspace --all-targets -- -D warnings`, and workspace tests (`--exclude hark-app --exclude hark-local-stt`, plus `--no-default-features` for `hark-app` and `hark-local-stt`, since local `sherpa-onnx-c-api` is not linked here). Live Gemini API probing (including `SMART` mode) and full Linux/macOS CI runs remain pending.
+
+## Claude Code config un-hobbling — 2026-12-12 (0.74.5)
+
+- Removed delegation mandates, capitalized emphasis, and the fixed 50% context budget from `CLAUDE.md`, `instructions.md`, `.claude/` rules, skills, agents, and hook messages, and regenerated the Antigravity mirror under `.agents/`. Product code and prompts are untouched.
+- Refreshed the three mapped pages that cite `CLAUDE.md` (`OVERVIEW.md`, `GETTING_STARTED.md`, `GLOSSARY.md`) so they describe the scoped subagent guidance. No `CLAUDE.md` line numbers moved.
+- Verified: `npm run check:claude` and `npm run check:docs` pass.

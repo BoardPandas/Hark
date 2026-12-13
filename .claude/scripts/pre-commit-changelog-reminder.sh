@@ -33,7 +33,7 @@ reminder_text() {
 === CHANGELOG & VERSION UPDATE REQUIRED ===
 
 You are about to commit, but the changelog contract is not satisfied yet. The
-next hook will block this command. Before committing, you MUST:
+next hook will block this command. Before committing:
 
 1. Review what you are shipping: git diff --cached --stat
 2. Add a new section at the TOP of CHANGELOG.md, in Keep a Changelog form:
@@ -47,7 +47,7 @@ next hook will block this command. Before committing, you MUST:
    every commit bumps at least Patch):
    - Patch: bug fixes, security patches, perf improvements, docs, refactors, config, chores
    - Minor: new features or enhancements
-   - Major: NEVER bump autonomously -- ask user first
+   - Major: never bump autonomously -- ask user first
 4. Stage both: git add CHANGELOG.md package.json
 5. Then retry the commit.
 

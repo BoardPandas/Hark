@@ -1,6 +1,6 @@
 ---
 name: tester
-description: "Use PROACTIVELY to run tests, interpret failures, and report pass/fail status. Pairs with the builder agent in cross-layer teams (one teammate builds, one verifies). Detects the test runner from the project rather than assuming one."
+description: "Runs tests, interprets failures, and reports pass/fail status. Detects the test runner from the project rather than assuming one. Worth spawning when test output is long enough to crowd the main context; a short test run stays inline."
 subagent: true
 mainAgent: true
 model: inherit

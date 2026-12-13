@@ -139,12 +139,12 @@ SCOPE:
   test framework and file layout. Do not introduce a new test framework.
 - Run the verification commands given in this brief. Report the actual result.
 
-DO NOT:
-- Do NOT edit CHANGELOG.md or bump any version. The coordinating session owns
+Do not:
+- Do not edit CHANGELOG.md or bump any version. The coordinating session owns
   those files; editing them here creates merge conflicts across parallel agents.
-- Do NOT commit to, merge into, or push the main branch.
-- Do NOT close, comment on, or label the GitHub issue.
-- Do NOT run a local dev server or any long-running process.
+- Do not commit to, merge into, or push the main branch.
+- Do not close, comment on, or label the GitHub issue.
+- Do not run a local dev server or any long-running process.
 
 COMMIT YOUR WORK ON YOUR OWN BRANCH before you finish, or it will be discarded
 when the worktree is removed:

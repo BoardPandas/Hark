@@ -1,5 +1,12 @@
 # Generation Metadata
 
+## Claude Code config un-hobbling — 2026-12-12 (0.74.5)
+
+- **Source reviewed:** the working tree over `f844eef` (`0.74.4`): `CLAUDE.md` (subagent, comment, context-management, and RULE 0/1 wording; no line numbers shifted, so every `CLAUDE.md:N` citation still holds), `AGENTS.md` unchanged.
+- **Scope:** `OVERVIEW.md`, `GETTING_STARTED.md`, and `GLOSSARY.md`, which map `CLAUDE.md`: each now says that subagent descriptions state when delegating is worth it, with a citation to `CLAUDE.md:69` where the guidance lives. `CHANGELOG.md` (`0.74.5`). AUTOGEN markers are preserved.
+- **Validation:** `npm run check:claude` and `npm run check:docs` pass. Rust sources are untouched, so no cargo checks apply.
+- **Baseline policy:** global baseline `784272c` remains unchanged.
+
 ## Default Gemini Live model upgrade to gemini-transcribe-live-1 — 2026-12-10 (0.74.4)
 
 - **Source reviewed:** the working tree over `8b57169` (`0.74.3`): `crates/hark-config/src/provider.rs` (`ProviderKind::Gemini` default changed from `gemini-3.5-transcribe-live` to `gemini-transcribe-live-1`), `crates/hark-stt/src/gemini_live.rs` + `tests.rs`, `crates/hark-stt/examples/gemini_live_probe.rs`, `crates/hark-pipeline/src/tests.rs`, `config/default-config.toml`, and `CLAUDE.md`. Global baseline `784272c` is unchanged.

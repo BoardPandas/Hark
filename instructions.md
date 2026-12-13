@@ -276,7 +276,7 @@ CLAUDE.md files are loaded top-down: root user level → project level → subfo
 5. A landing page task never loads your backend CLAUDE.md. Context stays narrow.
 6. Keep each file focused and under 200 lines.
 7. Prune after every model update -- remove what the model handles natively.
-8. Do NOT bloat CLAUDE.md with generic advice the model already knows.
+8. Do not bloat CLAUDE.md with generic advice the model already knows.
 
 ### When to Create Subfolder CLAUDE.md
 
@@ -294,12 +294,9 @@ CLAUDE.md files are loaded top-down: root user level → project level → subfo
 
 ## Subagent Best Practices
 
-### Always Offload to Subagents
+### When to Delegate to Subagents
 
-- Online research and doc fetching
-- Codebase exploration and pattern discovery
-- Log analysis and debugging
-- Context gathering before implementation
+Delegate when the reading would flood the main context and only the conclusion matters (wide codebase sweeps, long logs, multi-page docs), or when independent work can run in parallel. Do a lookup of a few tool calls inline: each handoff costs tokens and drops detail.
 
 ### Always Include a "Why"
 
@@ -372,9 +369,8 @@ allowed-tools:
 ### Context Window Management
 
 - Keep CLAUDE.md under 200 lines
-- Use `/compact` proactively around 50% context (disable auto-compact in `/config` for manual control)
+- Use `/compact` when earlier context no longer matters to the task, not at a fixed percentage (disable auto-compact in `/config` for manual control)
 - Start fresh conversations for unrelated topics
-- Break tasks small enough to complete in under 50% context usage
 - System prompt + tools consume ~10% of context. Enable `ENABLE_TOOL_SEARCH: "true"` in settings to lazy-load MCP tools and save tokens.
 - Preserve the prompt cache: lock the MCP/tool list and model at the start of a session. Adding tools or switching models mid-session invalidates the cached prefix and inflates cost.
 - For long-running sessions, set `ENABLE_PROMPT_CACHING_1H` to extend the prompt-cache TTL from 5 minutes to 1 hour.
