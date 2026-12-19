@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## macOS runner routing (0.74.6, 2026-12-19)
+
+- Reviewed the CI matrix and all three macOS release jobs over `ac81b4a`.
+- Updated `operations/RELEASE_AND_PACKAGING.md` to document the self-hosted runner labels, isolated builds and queue behavior. The global baseline remains `784272c`.
+
 ## Claude Code config un-hobbling — 2026-12-12 (0.74.5)
 
 - **Source reviewed:** the working tree over `f844eef` (`0.74.4`): `CLAUDE.md` (subagent, comment, context-management, and RULE 0/1 wording; no line numbers shifted, so every `CLAUDE.md:N` citation still holds), `AGENTS.md` unchanged.

@@ -562,3 +562,8 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 - Removed delegation mandates, capitalized emphasis, and the fixed 50% context budget from `CLAUDE.md`, `instructions.md`, `.claude/` rules, skills, agents, and hook messages, and regenerated the Antigravity mirror under `.agents/`. Product code and prompts are untouched.
 - Refreshed the three mapped pages that cite `CLAUDE.md` (`OVERVIEW.md`, `GETTING_STARTED.md`, `GLOSSARY.md`) so they describe the scoped subagent guidance. No `CLAUDE.md` line numbers moved.
 - Verified: `npm run check:claude` and `npm run check:docs` pass.
+
+## macOS runner routing (0.74.6, 2026-12-19)
+
+- Updated the release job table and CI runner notes in `operations/RELEASE_AND_PACKAGING.md`.
+- `npm run check:claude` and `npm run check:docs` passed. Both workflow files passed actionlint with the Mini and Ubuntu 26.04 labels declared.
