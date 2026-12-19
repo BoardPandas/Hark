@@ -8,6 +8,11 @@
 - **Sections:** 76 AUTOGEN sections
 - **Source citations:** 1036 (all converted to absolute GitHub blob URLs pinned to the generation commit)
 
+## Windows and Linux runner routing (0.74.7, 2026-12-19)
+
+- Reviewed the CI matrix and Windows release jobs over `3129200`.
+- Updated `operations/RELEASE_AND_PACKAGING.md` with the Windows runner accounts, fork handling and Linux CI retry policy. The global baseline remains `784272c`.
+
 ## Pages
 
 | Page | Sections | Citations | Diagrams |

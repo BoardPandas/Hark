@@ -27,6 +27,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# GitHub first. Only the controller sets BP_LINUX_<run>_<attempt> for one trusted retry.
 jobs:
   # Rule scoping and hook matchers fail SILENTLY when miswired: a rule with a
   # dead glob is indistinguishable from one that simply has not triggered. This
@@ -45,11 +46,15 @@ jobs:
   # to compile; it stays a fail-fast gate on both legs.
   wiring:
     name: Claude wiring guard (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Keep the public fork leg on a GitHub-hosted Windows machine.
+    runs-on: ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.windows_runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-26.04, windows-latest]
+        include:
+          - os: windows-latest
+            windows_runner: [self-hosted, Windows, X64, boardpandas-uther]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -82,7 +87,7 @@ jobs:
   # claim that the resulting prose is complete or correct.
   docs:
     name: Documentation drift
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,7 +111,7 @@ jobs:
   # from `wiring` so it is not run twice by that job's matrix.
   fmt:
     name: Formatting
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -137,7 +142,7 @@ jobs:
   # already there are handled. Do not delete this job.
   audit:
     name: cargo audit
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -181,7 +186,7 @@ jobs:
   # triggers or its signing path.
   deny:
     name: cargo deny (licenses, bans, sources)
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -220,7 +225,7 @@ jobs:
   coverage:
     name: coverage (llvm-cov)
     needs: [wiring, fmt]
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -314,13 +319,15 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.2"
     needs: [wiring, fmt]
-    runs-on: ${{ matrix.runner || matrix.os }}
+    runs-on: ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || matrix.runner || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.windows_runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-26, ubuntu-26.04]
-        # Keep the check name stable. Only the macOS leg uses a disposable VM.
+        # Keep the check names stable. Fork PRs use the Windows image above.
         include:
+          - os: windows-latest
+            windows_runner: [self-hosted, Windows, X64, boardpandas-uther]
           - os: macos-26
             runner: [self-hosted, macOS, ARM64, boardpandas-mac-mini]
     steps:

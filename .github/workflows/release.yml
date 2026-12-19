@@ -245,14 +245,14 @@ jobs:
   # signing steps and never spends Trusted Signing quota. It just no longer
   # makes an ~11 min build wait for them.
   #
-  # SCOPE: this runner is windows-latest, so cargo fmt/clippy/test here catch
+  # SCOPE: this runner uses Windows, so cargo fmt/clippy/test here catch
   # Windows and platform-independent failures only -- which is exactly why
   # linux-check and macos-check run their own copies rather than trusting
   # this one.
   windows-check:
     name: Windows checks (fmt, clippy, test)
     needs: version
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, boardpandas-uther]
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -313,7 +313,7 @@ jobs:
   windows-build:
     name: Windows build (release exe)
     needs: version
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, boardpandas-uther]
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -357,7 +357,7 @@ jobs:
   windows:
     name: Windows (sign, package, attach)
     needs: [version, release, windows-check, windows-build]
-    runs-on: windows-latest
+    runs-on: [self-hosted, Windows, X64, boardpandas-uther-signing]
     permissions:
       contents: write
     steps:
@@ -447,10 +447,8 @@ jobs:
           if (-not $sig.TimeStamperCertificate) { throw "Signature carries no trusted timestamp." }
 
       # Package the signed exe into a per-user installer (installer/hark.iss).
-      # ISCC is not preinstalled on windows-latest. The bundled exe is already
-      # signed above; ISCC signs everything else itself, below.
-      - name: Install Inno Setup
-        run: choco install innosetup --no-progress -y
+      # UTHER has Inno Setup 6 installed for all users. The signing account
+      # can use ISCC without installing software on the machine.
 
       # The installer is signed by ISCC's SignTool, NOT by the signing action
       # after compilation. setup.exe is only a loader: it extracts the real
@@ -654,7 +652,7 @@ jobs:
   # -- a red job on the run, and a release with no .exe.
   #
   # linux-check runs its own fmt/clippy/test pass rather than trusting the
-  # Windows one. windows-check runs on windows-latest and so only ever
+  # Windows one. windows-check runs on Windows and so only ever
   # exercises the Windows cfg branches; everything Linux-specific in 0.36.0 --
   # the evdev listener, the uinput paste, the XDG autostart entry, the GTK tray
   # thread -- is invisible to it. Same reasoning the Windows gate is inline:

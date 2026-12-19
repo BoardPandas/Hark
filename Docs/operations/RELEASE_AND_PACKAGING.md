@@ -130,9 +130,9 @@ The workflow's default permission is `contents: read`. Only `release` and the fo
 | Job | Runner | Needs | Does |
 |---|---|---|---|
 | `version` | `ubuntu-26.04` | | Verifies the tag and runs the `.claude` wiring guard ([release.yml:106-184](../../.github/workflows/release.yml#L106-L184)) |
-| `windows-check` | `windows-latest` | `version` | fmt, clippy, tests on the Windows cfg ([release.yml:220-309](../../.github/workflows/release.yml#L220-L309)) |
-| `windows-build` | `windows-latest` | `version` | Clean release build; uploads `hark-app.exe` and `hark-pq-sign.exe` as separate artifacts ([release.yml](../../.github/workflows/release.yml)) |
-| `windows` | `windows-latest` | `windows-check`, `windows-build` | Signs, packages, generates/verifies `.mldsa87.sig` when configured, and attaches the installer + signature ([release.yml](../../.github/workflows/release.yml)) |
+| `windows-check` | `boardpandas-uther` | `version` | fmt, clippy, tests on the Windows cfg ([release.yml:220-309](../../.github/workflows/release.yml#L220-L309)) |
+| `windows-build` | `boardpandas-uther` | `version` | Clean release build; uploads `hark-app.exe` and `hark-pq-sign.exe` as separate artifacts ([release.yml](../../.github/workflows/release.yml)) |
+| `windows` | `boardpandas-uther-signing` | `windows-check`, `windows-build` | Signs, packages, generates/verifies `.mldsa87.sig` when configured, and attaches the installer + signature ([release.yml](../../.github/workflows/release.yml)) |
 | `linux-check` | `ubuntu-26.04` | `version` | fmt, clippy, tests on the Linux cfg ([release.yml](../../.github/workflows/release.yml)) |
 | `linux-build` | `ubuntu-24.04` | `version` | Clean release build (`hark-app` + `hark-pq-sign`), `.deb`, `.rpm`, `.tar.gz` and their gates ([release.yml](../../.github/workflows/release.yml)) |
 | `linux` | `ubuntu-26.04` | `linux-check`, `linux-build` | Generates/verifies `.mldsa87.sig` files and attaches the Linux assets ([release.yml](../../.github/workflows/release.yml)) |
@@ -145,7 +145,9 @@ The workflow's default permission is `contents: read`. Only `release` and the fo
 
 Each macOS job runs in a fresh macOS 26 VM on the BoardPandas Mac mini. CI keeps the `macos-26` check name. The CI, release check, build and signing jobs all require `self-hosted`, `macOS`, `ARM64` and `boardpandas-mac-mini`. If the Mini is offline these jobs queue until it returns.
 
-The hosted jobs use `ubuntu-26.04` and `windows-latest`. `linux-build` stays on `ubuntu-24.04` because the binary's glibc floor is the build runner's glibc, and building on 26.04 would drop Ubuntu 24.04 LTS and Debian 13. `ubuntu-latest` moves to 26.04 in November 2026, so that job has to name its version to keep the floor ([release.yml:676-695](../../.github/workflows/release.yml#L676-L695), [Linux packaging](../../packaging/LINUX.md)).
+Trusted Windows builds use Uther. The signing job has a separate runner account. Fork pull requests keep their GitHub-hosted Windows checks.
+
+Linux CI requests GitHub-hosted Ubuntu first. The controller can route one retry of a trusted run to a disposable Ubuntu VM with the `boardpandas-linux-backup` label after a confirmed hosting failure or ten minutes without starting. Test failures stay visible. Linux release builds keep their original hosted images. `linux-build` stays on `ubuntu-24.04` because the binary's glibc floor is the build runner's glibc, and building on 26.04 would drop Ubuntu 24.04 LTS and Debian 13. `ubuntu-latest` moves to 26.04 in November 2026, so that job has to name its version to keep the floor ([release.yml:676-695](../../.github/workflows/release.yml#L676-L695), [Linux packaging](../../packaging/LINUX.md)).
 
 Every publish job also needs `version`, for its outputs, and `release`, so it never appends to a release that does not exist yet. Because `release` needs all three check jobs, a tag that fails any check publishes nothing: no empty release for the in-app updater to offer. Until 0.68.9, `version` created the release before anything was checked ([release.yml:186-218](../../.github/workflows/release.yml#L186-L218)). The checks run beside the builds, not ahead of them, and the gate still holds: a publish job cannot start until its check job passes, so a tree that fails the checks never reaches signing. Arch's `--nocheck` build is justified by `arch` needing `linux-check`. The Arch build starts with everything else, and only its upload waits for the ubuntu suite ([release.yml:924-931](../../.github/workflows/release.yml#L924-L931)).
 

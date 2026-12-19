@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.7] - 2026-12-19
+
+### Changed
+
+- Linux CI still starts on GitHub. Trusted runs can retry on a BoardPandas backup runner when GitHub cannot start a job or the run stays queued for ten minutes.
+- Windows checks and release builds now run on UTHER. Fork pull requests keep GitHub-hosted Windows checks, and release signing uses a separate Windows account.
+
 ## [0.74.6] - 2026-12-19
 
 ### Changed

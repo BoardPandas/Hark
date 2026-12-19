@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Windows and Linux runner routing (0.74.7, 2026-12-19)
+
+- Reviewed the CI matrix and Windows release jobs over `3129200`.
+- Updated `operations/RELEASE_AND_PACKAGING.md` with the Windows runner accounts, fork handling and Linux CI retry policy. The global baseline remains `784272c`.
+
 ## macOS runner routing (0.74.6, 2026-12-19)
 
 - Reviewed the CI matrix and all three macOS release jobs over `ac81b4a`.
