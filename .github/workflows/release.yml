@@ -1215,7 +1215,7 @@ jobs:
   macos-check:
     name: macOS checks (fmt, clippy, test)
     needs: version
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, boardpandas-mac-mini]
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1252,7 +1252,7 @@ jobs:
   macos-build:
     name: macOS build (arm64 binary)
     needs: version
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, boardpandas-mac-mini]
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1288,7 +1288,7 @@ jobs:
   macos:
     name: macOS (arm64, sign, notarize, attach)
     needs: [version, release, macos-check, macos-build]
-    runs-on: macos-26
+    runs-on: [self-hosted, macOS, ARM64, boardpandas-mac-mini]
     permissions:
       contents: write
     steps:

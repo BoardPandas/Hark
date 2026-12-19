@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.6] - 2026-12-19
+
+### Changed
+
+- macOS checks, release builds and signing now run in separate, disposable virtual machines on the BoardPandas Mac mini.
+
 ## [0.74.5] - 2026-12-12
 
 ### Changed

@@ -314,11 +314,15 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.2"
     needs: [wiring, fmt]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-26, ubuntu-26.04]
+        # Keep the check name stable. Only the macOS leg uses a disposable VM.
+        include:
+          - os: macos-26
+            runner: [self-hosted, macOS, ARM64, boardpandas-mac-mini]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
