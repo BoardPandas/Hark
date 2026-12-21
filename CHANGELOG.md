@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.8] - 2026-12-21
+
+### Changed
+
+- Windows checks, builds and release signing start on GitHub. UTHER handles only approved retries after a hosted runner issue. Fork pull requests stay on GitHub.
+
 ## [0.74.7] - 2026-12-19
 
 ### Changed

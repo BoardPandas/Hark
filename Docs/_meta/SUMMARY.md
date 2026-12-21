@@ -8,6 +8,10 @@
 - **Sections:** 76 AUTOGEN sections
 - **Source citations:** 1036 (all converted to absolute GitHub blob URLs pinned to the generation commit)
 
+## Windows backup routing (0.74.8, 2026-12-21)
+
+- Checked the CI matrix and all three release job expressions. First attempts and ordinary reruns use GitHub. Approved retries keep separate build and signing accounts. Fork pull requests stay on GitHub.
+
 ## Windows and Linux runner routing (0.74.7, 2026-12-19)
 
 - Reviewed the CI matrix and Windows release jobs over `3129200`.

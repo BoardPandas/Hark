@@ -23,8 +23,9 @@ Updates now download this installer and run it (`hark-update`).
    The tag version must equal `package.json`'s `version`, or the workflow
    fails before building.
 3. The workflow builds `hark-app` in release and signs the exe, then packages
-   it into a per-user installer (Inno Setup, installed on the runner via
-   `choco install innosetup`). ISCC signs the installer itself while compiling
+   it into a per-user installer with Inno Setup 6. GitHub-hosted runners install
+   it with Chocolatey if missing. UTHER's backup signing account uses the
+   preinstalled copy. ISCC signs the installer itself while compiling
    (its `SignTool`, via signtool + the Artifact Signing dlib), which is the only
    way the setup engine that setup.exe extracts to `%TEMP%` gets signed; a
    signature added afterwards covers the outer loader only, and Smart App

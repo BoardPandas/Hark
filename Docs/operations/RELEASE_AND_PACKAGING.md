@@ -130,9 +130,9 @@ The workflow's default permission is `contents: read`. Only `release` and the fo
 | Job | Runner | Needs | Does |
 |---|---|---|---|
 | `version` | `ubuntu-26.04` | | Verifies the tag and runs the `.claude` wiring guard ([release.yml:106-184](../../.github/workflows/release.yml#L106-L184)) |
-| `windows-check` | `boardpandas-uther` | `version` | fmt, clippy, tests on the Windows cfg ([release.yml:220-309](../../.github/workflows/release.yml#L220-L309)) |
-| `windows-build` | `boardpandas-uther` | `version` | Clean release build; uploads `hark-app.exe` and `hark-pq-sign.exe` as separate artifacts ([release.yml](../../.github/workflows/release.yml)) |
-| `windows` | `boardpandas-uther-signing` | `windows-check`, `windows-build` | Signs, packages, generates/verifies `.mldsa87.sig` when configured, and attaches the installer + signature ([release.yml](../../.github/workflows/release.yml)) |
+| `windows-check` | `windows-latest` | `version` | fmt, clippy, tests on the Windows cfg ([release.yml](../../.github/workflows/release.yml)) |
+| `windows-build` | `windows-latest` | `version` | Clean release build and separate uploads of `hark-app.exe` and `hark-pq-sign.exe` ([release.yml](../../.github/workflows/release.yml)) |
+| `windows` | `windows-latest` | `windows-check`, `windows-build` | Signs, packages, generates/verifies `.mldsa87.sig` when configured, and attaches the installer + signature ([release.yml](../../.github/workflows/release.yml)) |
 | `linux-check` | `ubuntu-26.04` | `version` | fmt, clippy, tests on the Linux cfg ([release.yml](../../.github/workflows/release.yml)) |
 | `linux-build` | `ubuntu-24.04` | `version` | Clean release build (`hark-app` + `hark-pq-sign`), `.deb`, `.rpm`, `.tar.gz` and their gates ([release.yml](../../.github/workflows/release.yml)) |
 | `linux` | `ubuntu-26.04` | `linux-check`, `linux-build` | Generates/verifies `.mldsa87.sig` files and attaches the Linux assets ([release.yml](../../.github/workflows/release.yml)) |
@@ -145,7 +145,7 @@ The workflow's default permission is `contents: read`. Only `release` and the fo
 
 Each macOS job runs in a fresh macOS 26 VM on the BoardPandas Mac mini. CI keeps the `macos-26` check name. The CI, release check, build and signing jobs all require `self-hosted`, `macOS`, `ARM64` and `boardpandas-mac-mini`. If the Mini is offline these jobs queue until it returns.
 
-Trusted Windows builds use Uther. The signing job has a separate runner account. Fork pull requests keep their GitHub-hosted Windows checks.
+Windows CI and release jobs start on GitHub. After a hosted runner issue, only a retry with `BP_WINDOWS_<run_id>_<run_attempt>` set to `1` can use UTHER. Fork pull requests always stay on GitHub. Release retries must run from a `v*` tag or a manual dispatch on `main`. Checks and builds use `boardpandas-uther` for backup. Signing uses the separate `boardpandas-uther-signing` account.
 
 Linux CI requests GitHub-hosted Ubuntu first. The controller can route one retry of a trusted run to a disposable Ubuntu VM with the `boardpandas-linux-backup` label after a confirmed hosting failure or ten minutes without starting. Test failures stay visible. Linux release builds keep their original hosted images. `linux-build` stays on `ubuntu-24.04` because the binary's glibc floor is the build runner's glibc, and building on 26.04 would drop Ubuntu 24.04 LTS and Debian 13. `ubuntu-latest` moves to 26.04 in November 2026, so that job has to name its version to keep the floor ([release.yml:676-695](../../.github/workflows/release.yml#L676-L695), [Linux packaging](../../packaging/LINUX.md)).
 
@@ -181,7 +181,7 @@ The Windows steps, in order, across the three Windows jobs:
 | `windows` | Preflight signing secrets | Checks each Azure secret's trimmed length and throws if any is empty, so a misconfigured secret fails with a clear message instead of an opaque `SignerSign()` error deep in signtool ([release.yml:370-400](../../.github/workflows/release.yml#L370-L400)) |
 | `windows` | Sign `hark-app.exe` | Azure Trusted Signing against that folder (non-recursive, so it can only match the one exe), SHA256 digest, RFC3161 timestamp ([release.yml:402-420](../../.github/workflows/release.yml#L402-L420)) |
 | `windows` | Verify the signature | `Get-AuthenticodeSignature`; throws unless `Status -eq 'Valid'` and a timestamper certificate is present ([release.yml:422-431](../../.github/workflows/release.yml#L422-L431)) |
-| `windows` | Install Inno Setup + set up signtool | `choco install innosetup`, then downloads signtool (`Microsoft.Windows.SDK.BuildTools`) and the Artifact Signing dlib (`Microsoft.ArtifactSigning.Client`), each pinned by version and sha256, and writes the dlib's `metadata.json` ([release.yml:433-498](../../.github/workflows/release.yml#L433-L498)) |
+| `windows` | Install Inno Setup + set up signtool | Installs Inno Setup 6 only if missing on GitHub. UTHER has it preinstalled. Downloads signtool (`Microsoft.Windows.SDK.BuildTools`) and the Artifact Signing dlib (`Microsoft.ArtifactSigning.Client`), each pinned by version and sha256, and writes the dlib's `metadata.json` ([release.yml](../../.github/workflows/release.yml)) |
 | `windows` | Build and sign the installer | Invokes `ISCC.exe` with `/DAppVersion`, `/DSourceExe` (the already-signed exe), `/DSign` and `/Shark=<signtool command>`. ISCC signs the embedded setup engine, the uninstaller and the final setup.exe during compilation ([release.yml:500-529](../../.github/workflows/release.yml#L500-L529), `installer/hark.iss`) |
 | `windows` | Verify the installer | `Get-AuthenticodeSignature` on setup.exe, then a real silent per-user install that copies the extracted engine (`is-*.tmp\*.tmp`) while it runs and reads `unins000.exe` afterwards; both must be valid, timestamped and signed by the installer's publisher ([release.yml:530-577](../../.github/workflows/release.yml#L530-L577)) |
 | `windows` | Stage the signed installer | Resolves the installer path and fails fast if it is missing; no portable copy is made any more ([release.yml:579-592](../../.github/workflows/release.yml#L579-L592)) |

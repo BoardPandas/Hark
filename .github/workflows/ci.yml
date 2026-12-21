@@ -27,7 +27,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# GitHub first. Only the controller sets BP_LINUX_<run>_<attempt> for one trusted retry.
+# Linux and Windows start on GitHub. The controller approves a backup
+# separately for each platform, run and retry after a hosting issue.
 jobs:
   # Rule scoping and hook matchers fail SILENTLY when miswired: a rule with a
   # dead glob is indistinguishable from one that simply has not triggered. This
@@ -47,7 +48,12 @@ jobs:
   wiring:
     name: Claude wiring guard (${{ matrix.os }})
     # Keep the public fork leg on a GitHub-hosted Windows machine.
-    runs-on: ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.windows_runner || matrix.os }}
+    runs-on: >-
+      ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
+          && 'boardpandas-linux-backup' ||
+          github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && matrix.windows_runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -319,7 +325,12 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.2"
     needs: [wiring, fmt]
-    runs-on: ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || matrix.runner || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.windows_runner || matrix.os }}
+    runs-on: >-
+      ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
+          && 'boardpandas-linux-backup' || matrix.runner ||
+          github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && matrix.windows_runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:

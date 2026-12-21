@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Windows backup routing (0.74.8, 2026-12-21)
+
+- Reviewed Windows CI and release routing over `1e6563f` and updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Windows and Linux runner routing (0.74.7, 2026-12-19)
 
 - Reviewed the CI matrix and Windows release jobs over `3129200`.
