@@ -1319,7 +1319,12 @@ jobs:
   macos:
     name: macOS (arm64, sign, notarize, attach)
     needs: [version, release, macos-check, macos-build]
-    runs-on: [self-hosted, macOS, ARM64, boardpandas-mac-mini]
+    # GitHub-hosted on purpose, unlike macos-check and macos-build. On the Mac
+    # mini's VM codesign fails with "unable to build chain to self-signed root"
+    # / errSecInternalComponent (0.74.10 and 0.74.11 both shipped without a DMG).
+    # Importing the Developer ID G2 intermediate there did not fix it. This job
+    # compiles nothing, so only the signing itself runs here.
+    runs-on: macos-26
     permissions:
       contents: write
     steps:
@@ -1362,15 +1367,6 @@ jobs:
           security create-keychain -p "$keychain_password" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$keychain_password" "$keychain"
-          # codesign must embed the chain up to Apple's root. The .p12 holds only
-          # the leaf, and a clean macOS VM has no Developer ID intermediate
-          # (GitHub's images preinstall it), so signing fails there with
-          # "unable to build chain" / errSecInternalComponent. Expires 2031-09-17.
-          intermediate="$RUNNER_TEMP/DeveloperIDG2CA.cer"
-          curl --fail --silent --show-error --retry 4 --retry-all-errors --max-time 30 \
-            -o "$intermediate" https://www.apple.com/certificateauthority/DeveloperIDG2CA.cer
-          echo "f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a  $intermediate" | shasum -a 256 -c -
-          security import "$intermediate" -k "$keychain"
           security import "$RUNNER_TEMP/hark-signing.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
           security list-keychains -d user -s "$keychain" login.keychain-db

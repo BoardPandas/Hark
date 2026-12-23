@@ -7,11 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.74.11] - 2026-12-23
+## [0.74.12] - 2026-12-23
 
 ### Fixed
 
-- The Mac download is back. 0.74.10 was published for Windows and Linux only, because the new Mac build machine was missing one of Apple's signing certificates. This version has the same dictation fixes as 0.74.10.
+- The Mac download is back. 0.74.10 and 0.74.11 were published for Windows and Linux only, because signing failed on the new Mac build machine. The Mac app is signed on GitHub's machines again. This version has the same dictation fixes as 0.74.10.
+
+## [0.74.11] - 2026-12-23
+
+**Known gaps:** this version has no Mac download. It was meant to bring it back, but Mac signing failed again. Use 0.74.12.
+
+### Changed
+
+- Release build changes only. The app is the same as 0.74.10.
 
 ## [0.74.10] - 2026-12-23
 
@@ -770,7 +778,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Older releases are in [CHANGELOG-archive.md](CHANGELOG-archive.md).
 
-[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.11...HEAD
+[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.12...HEAD
+[0.74.12]: https://github.com/BoardPandas/Hark/compare/v0.74.11...v0.74.12
 [0.74.11]: https://github.com/BoardPandas/Hark/compare/v0.74.10...v0.74.11
 [0.74.10]: https://github.com/BoardPandas/Hark/compare/v0.74.4...v0.74.10
 [0.74.4]: https://github.com/BoardPandas/Hark/compare/v0.74.3...v0.74.4
