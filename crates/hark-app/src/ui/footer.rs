@@ -257,7 +257,7 @@ mod tests {
         let settings = hark_config::Settings::from_toml("[provider]\nkind = \"openai\"").unwrap();
         assert_eq!(
             provider_line(&settings),
-            "openai · gpt-transcribe · cleanup gpt-5-nano"
+            "openai · gpt-transcribe · cleanup gpt-6-luna"
         );
     }
 

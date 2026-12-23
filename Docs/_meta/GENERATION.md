@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Spellbook over-correction and the retired OpenAI cleanup model (0.74.10, 2026-12-23)
+
+- Reviewed the working tree over `4fcf2fd`: `hark-spellbook` (new `known.rs` and `data/english_words.txt`, guard in `lib.rs`), `present_terms` in `hark-voice`, and the OpenAI cleanup preset in `hark-config`.
+- Updated `features/SPELLBOOK.md`, `features/VOICE_CLEANUP.md`, `features/INVOCATIONS.md`, `features/MEETINGS.md`, `core/ARCHITECTURE.md`, `core/CONFIGURATION.md` and `operations/RELEASE_AND_PACKAGING.md`, and re-pointed line citations into the changed files wherever they appear. `_toc.yaml` maps `known.rs`. The global baseline remains `784272c`.
+
 ## Inno Setup 7 and tray-icon 0.29 (0.74.9, 2026-12-23)
 
 - Reviewed the working tree over `fec77c4`: `installer/hark.iss`, the Windows signing job in `release.yml`, two stale version comments in `ci.yml`, `RELEASING.md`, and `tray-icon` 0.28.0 → 0.29.0 and `quick-xml` 0.42.0 → 0.43.0 in `crates/hark-app/Cargo.toml`.

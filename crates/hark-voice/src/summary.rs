@@ -227,7 +227,7 @@ pub struct SummaryConfig {
     /// e.g. "https://api.openai.com/v1"; shares the chat-completions contract
     /// with cleanup and STT.
     pub base_url: String,
-    /// e.g. "gpt-5-nano".
+    /// e.g. "gpt-6-luna".
     pub model: String,
     /// From the keychain. Never logged.
     pub api_key: String,

@@ -458,11 +458,15 @@ mod tests {
         assert_eq!(out.text, "access grantor", "0.90 must reject it");
         assert_eq!(out.fired, None);
 
-        // The same pair on the spellbook's unchanged 0.85 path still fires,
-        // which is what makes this a threshold test and not a spelling test.
-        let (corrected, n) =
-            crate::Corrector::from_terms(&["granted".to_string()]).correct("grantor");
-        assert_eq!((corrected.as_str(), n), ("granted", 1));
+        // The same pair at the spellbook's 0.85 still matches, which is what
+        // makes this a threshold test and not a spelling test.
+        let term = matcher::build_entries(&dm, &["granted".to_string()]);
+        assert!(matcher::window_matches(
+            &term[0],
+            &tokenize::tokenize("grantor"),
+            &[matcher::encode(&dm, "grantor")],
+            matcher::JW_CONFIRM_THRESHOLD,
+        ));
     }
 
     // --- build-time hygiene

@@ -74,7 +74,7 @@ struct ChatRequest<'a> {
     // non-default temperature with a 400. Presets set it per provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     temperature: Option<f32>,
-    // OpenAI GPT-5 family only ("minimal" for short deterministic rewrites);
+    // OpenAI reasoning models only ("none" for short deterministic rewrites);
     // every other preset leaves it unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_effort: Option<&'a str>,
@@ -205,7 +205,7 @@ pub struct CleanupConfig {
     pub label: String,
     /// e.g. "https://api.openai.com/v1"; chat and STT share base URLs.
     pub base_url: String,
-    /// e.g. "gpt-5-nano", "llama-3.1-8b-instant".
+    /// e.g. "gpt-6-luna", "llama-3.1-8b-instant".
     pub model: String,
     /// From the keychain or STT-key reuse. Never logged.
     pub api_key: String,

@@ -107,16 +107,34 @@ pub fn skips_cleanup(text: &str, min_words: u32) -> bool {
     (text.split_whitespace().count() as u64) < u64::from(min_words)
 }
 
-/// Spellbook terms that actually appear in `text` (case-insensitive
-/// containment), in spellbook order. Keeps the protected-terms clause tiny
-/// for the common case: terms the user never spoke stay out of the prompt.
+/// Spellbook terms that actually appear in `text` as whole words
+/// (case-insensitive), in spellbook order. Keeps the protected-terms clause
+/// tiny for the common case: terms the user never spoke stay out of the prompt.
+///
+/// Whole words, because telling a model to leave "cloud" exactly as written
+/// when the speaker said "Cloudflare" invites it to write "cloud".
 pub fn present_terms<'a>(text: &str, terms: &'a [String]) -> Vec<&'a str> {
     let haystack = text.to_lowercase();
     terms
         .iter()
-        .filter(|t| !t.trim().is_empty() && haystack.contains(&t.to_lowercase()))
+        .filter(|t| !t.trim().is_empty() && contains_whole(&haystack, &t.to_lowercase()))
         .map(String::as_str)
         .collect()
+}
+
+/// `needle` occurs in `haystack` without cutting a word in two. An edge that
+/// is itself punctuation ("C++", ".NET") has no word to cut.
+fn contains_whole(haystack: &str, needle: &str) -> bool {
+    let cuts = |inside: Option<char>, outside: Option<char>| {
+        inside.is_some_and(char::is_alphanumeric) && outside.is_some_and(char::is_alphanumeric)
+    };
+    haystack.match_indices(needle).any(|(at, found)| {
+        !cuts(needle.chars().next(), haystack[..at].chars().next_back())
+            && !cuts(
+                needle.chars().next_back(),
+                haystack[at + found.len()..].chars().next(),
+            )
+    })
 }
 
 /// Protected-terms token budget, chars/4 heuristic like hark-stt's

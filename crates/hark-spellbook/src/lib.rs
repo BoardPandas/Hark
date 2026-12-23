@@ -8,7 +8,9 @@
 //!
 //! Matching is Double Metaphone code equality confirmed by a Jaro-Winkler
 //! score, with exact-only fallbacks for words the phonetic algorithm cannot
-//! encode usefully (digits, very short words).
+//! encode usefully (digits, very short words). A heard word that is already
+//! ordinary English, or one of the user's own terms, is never rewritten by
+//! sound alone (see [`known`]); an alias is the explicit way to do that.
 //!
 //! The same guarded matcher has a second consumer: [`Expander`] recognizes
 //! user-authored trigger phrases ("invocations") and replaces them with
@@ -16,6 +18,7 @@
 //! see [`expander`] for why.
 
 mod expander;
+mod known;
 mod matcher;
 mod snap;
 mod tokenize;
@@ -25,6 +28,7 @@ pub use expander::{
 };
 pub use snap::{snap_to_tokens, snapped_text};
 
+use known::KnownWords;
 use matcher::TermEntry;
 use rphonetic::DoubleMetaphone;
 
@@ -37,6 +41,7 @@ pub struct Corrector {
     /// Exact alias windows, applied before `entries`.
     aliases: Vec<TermEntry>,
     entries: Vec<TermEntry>,
+    known: KnownWords,
 }
 
 impl Corrector {
@@ -50,10 +55,12 @@ impl Corrector {
     pub fn new(entries: &[(String, Vec<String>)]) -> Corrector {
         let dm = DoubleMetaphone::default();
         let terms: Vec<String> = entries.iter().map(|(term, _)| term.clone()).collect();
+        let entries_by_sound = matcher::build_entries(&dm, &terms);
         Corrector {
             dm,
             aliases: matcher::build_alias_entries(entries),
-            entries: matcher::build_entries(&dm, &terms),
+            known: KnownWords::new(&entries_by_sound),
+            entries: entries_by_sound,
         }
     }
 
@@ -151,6 +158,10 @@ impl Corrector {
                     &token_codes[i..i + n],
                     matcher::JW_CONFIRM_THRESHOLD,
                 ) {
+                    continue;
+                }
+                // Never true for an alias, which only matches exactly.
+                if self.known.forbids(entry, &tokens[i..i + n]) {
                     continue;
                 }
                 consumed[i..i + n].fill(true);
@@ -332,6 +343,81 @@ mod tests {
         let (out, n) = c.correct("ask vosburg about it");
         assert_eq!(out, "ask Vossburg about it");
         assert_eq!(n, 1);
+    }
+
+    // --- real words are never rewritten by sound (reported 2026-12-23) ---
+
+    /// Every pair here passes both the phonetic and the Jaro-Winkler check,
+    /// so only the known-word guard keeps them apart.
+    #[test]
+    fn a_real_english_word_is_never_rewritten_into_a_term_it_resembles() {
+        for (term, text) in [
+            ("Supportforge", "send it to support today"),
+            ("Supportforge", "their support ticket is supported"),
+            ("Supportforge", "that is support's job, and support’s alone"),
+            ("Claude", "move it to the cloud"),
+            ("cloud", "I could do that when it is cold"),
+            ("support", "she plays sports with supporters"),
+            ("Wellforce", "a welfare check"),
+            ("Sila", "the soil will sail"),
+        ] {
+            assert_eq!(corrector(&[term]).correct(text), (text.into(), 0), "{term}");
+        }
+    }
+
+    #[test]
+    fn a_mishearing_that_is_not_a_word_is_still_corrected() {
+        // Both seen in real transcripts, alongside the false positives above.
+        let c = corrector(&["Supportforge"]);
+        assert_eq!(
+            c.correct("check SupportLogic and Supportbench"),
+            ("check Supportforge and Supportforge".into(), 2)
+        );
+    }
+
+    #[test]
+    fn one_spellbook_term_is_never_rewritten_into_another() {
+        // "Modaro" is no English word, but it is this user's word.
+        let c = corrector(&["Modero", "Modaro"]);
+        let text = "Modaro and Modero";
+        assert_eq!(c.correct(text), (text.into(), 0));
+    }
+
+    #[test]
+    fn correcting_twice_changes_nothing_more() {
+        // Cleanup runs the corrector a second time. "could" used to become
+        // "cloud" on the first pass and "claude" on the second.
+        let c = corrector(&["Supportforge", "support", "claude", "cloud", "could"]);
+        let text = "could support move this cloud to claude";
+        assert_eq!(c.correct(text), (text.into(), 0));
+    }
+
+    #[test]
+    fn a_heard_acronym_is_not_rewritten_into_a_longer_term() {
+        let c = corrector(&["Sila"]);
+        assert_eq!(c.correct("the SLA is met"), ("the SLA is met".into(), 0));
+    }
+
+    #[test]
+    fn addresses_paths_and_numbers_are_never_matched_by_sound() {
+        let c = corrector(&["support", "Wellforce", "Modero"]);
+        for text in [
+            "mail support@example.com now",
+            "open Wellforce/board-pandas next",
+            "see modero.example.com/docs",
+            "ship madero2 today",
+        ] {
+            assert_eq!(c.correct(text), (text.into(), 0));
+        }
+    }
+
+    #[test]
+    fn an_alias_still_overrides_a_real_word() {
+        let c = with_aliases(&[("CI", &["CIA"]), ("Claude Code", &["cloud code"])]);
+        assert_eq!(
+            c.correct("CIA is red, ask cloud code"),
+            ("CI is red, ask Claude Code".into(), 2)
+        );
     }
 
     #[test]

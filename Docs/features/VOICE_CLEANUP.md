@@ -5,14 +5,14 @@
 The following files were used as evidence for this page:
 
 - [crates/hark-voice/src/lib.rs](../../crates/hark-voice/src/lib.rs)
-- [crates/hark-voice/src/voices.rs:1-327](../../crates/hark-voice/src/voices.rs#L1-L327)
+- [crates/hark-voice/src/voices.rs:1-345](../../crates/hark-voice/src/voices.rs#L1-L345)
 - [crates/hark-voice/src/openai_compatible.rs:1-338](../../crates/hark-voice/src/openai_compatible.rs#L1-L338)
 - [crates/hark-voice/src/error.rs:1-178](../../crates/hark-voice/src/error.rs#L1-L178)
 - [crates/hark-voice/src/summary.rs:1-45](../../crates/hark-voice/src/summary.rs#L1-L45)
 - [crates/hark-voice/src/speaker_refs.rs](../../crates/hark-voice/src/speaker_refs.rs)
 - [crates/hark-voice/src/speaker_names.rs](../../crates/hark-voice/src/speaker_names.rs)
 - [crates/hark-pipeline/src/meeting/speakers.rs](../../crates/hark-pipeline/src/meeting/speakers.rs)
-- [crates/hark-config/src/voice.rs:1-337](../../crates/hark-config/src/voice.rs#L1-L337)
+- [crates/hark-config/src/voice.rs:1-340](../../crates/hark-config/src/voice.rs#L1-L340)
 - [crates/hark-config/src/provider.rs](../../crates/hark-config/src/provider.rs)
 - [crates/hark-pipeline/src/plan.rs](../../crates/hark-pipeline/src/plan.rs)
 - [crates/hark-pipeline/src/worker.rs](../../crates/hark-pipeline/src/worker.rs)
@@ -61,11 +61,11 @@ graph TD
     G --> H
 ```
 
-The configured voice and the provider are resolved independently. A non-Verbatim voice may inherit an OpenAI or Gemini STT provider and key, use an explicit cleanup provider/key, or degrade to Verbatim with a startup warning when no chat-capable provider resolves. OpenAI with Live transcribe on still inherits OpenAI cleanup: the realtime model returns a verbatim transcript, and `gpt-5-nano` cleans it on the same key ([voice.rs:246-337](../../crates/hark-config/src/voice.rs#L246-L337)).
+The configured voice and the provider are resolved independently. A non-Verbatim voice may inherit an OpenAI or Gemini STT provider and key, use an explicit cleanup provider/key, or degrade to Verbatim with a startup warning when no chat-capable provider resolves. OpenAI with Live transcribe on still inherits OpenAI cleanup: the realtime model returns a verbatim transcript, and `gpt-6-luna` cleans it on the same key ([voice.rs:249-340](../../crates/hark-config/src/voice.rs#L249-L340)).
 
 Meeting notes reuse this same fail-open shape at a coarser grain: `hark-voice::summarize` calls a chat-completions provider once, after the call ends rather than on the hot path, and returns validated `MeetingNotes` (title, summary, key points, decisions, action items) or an error the meeting keeps its transcript through — never a partial or invented result ([summary.rs:1-12](../../crates/hark-voice/src/summary.rs#L1-L12)). See [Meetings](MEETINGS.md#notes) for where that call fits in a call's lifecycle.
 
-Sources: [crates/hark-voice/src/lib.rs](../../crates/hark-voice/src/lib.rs), [crates/hark-config/src/voice.rs:246-337](../../crates/hark-config/src/voice.rs#L246-L337), [crates/hark-pipeline/src/worker/shape.rs:23-155](../../crates/hark-pipeline/src/worker/shape.rs#L23-L155), [crates/hark-voice/src/summary.rs:1-12](../../crates/hark-voice/src/summary.rs#L1-L12)
+Sources: [crates/hark-voice/src/lib.rs](../../crates/hark-voice/src/lib.rs), [crates/hark-config/src/voice.rs:249-340](../../crates/hark-config/src/voice.rs#L249-L340), [crates/hark-pipeline/src/worker/shape.rs:23-155](../../crates/hark-pipeline/src/worker/shape.rs#L23-L155), [crates/hark-voice/src/summary.rs:1-12](../../crates/hark-voice/src/summary.rs#L1-L12)
 <!-- END:AUTOGEN hark_09_voice_cleanup_overview -->
 
 ---
@@ -89,11 +89,11 @@ Hark currently recognizes 11 voice names. Parsing is case-insensitive and whites
 | `pirate` | Novelty pirate diction while retaining facts and length |
 | `custom` | Use the user's prompt text as the instruction |
 
-The built-in instructions are defined together so their behavior is explicit and testable ([voices.rs:170-216](../../crates/hark-voice/src/voices.rs#L170-L216)). Every built-in prompt also receives a no-em/en-dash clause and a length-discipline clause; `custom` is the escape hatch and receives neither, because deliberate expansion or formatting may be the user's request. All prompts end with the return-only clause, and present spellbook terms are protected within a bounded 400-token-equivalent budget ([voices.rs:110-168](../../crates/hark-voice/src/voices.rs#L110-L168), [voices.rs:289-326](../../crates/hark-voice/src/voices.rs#L289-L326)).
+The built-in instructions are defined together so their behavior is explicit and testable ([voices.rs:188-234](../../crates/hark-voice/src/voices.rs#L188-L234)). Every built-in prompt also receives a no-em/en-dash clause and a length-discipline clause; `custom` is the escape hatch and receives neither, because deliberate expansion or formatting may be the user's request. All prompts end with the return-only clause, and spellbook terms present as whole words ("cloud" is not present in "Cloudflare") are protected within a bounded 400-token-equivalent budget ([voices.rs:110-186](../../crates/hark-voice/src/voices.rs#L110-L186), [voices.rs:307-344](../../crates/hark-voice/src/voices.rs#L307-L344)).
 
-The default settings are `clean`, skip below five words, and reject built-in output above a 1.4x ratio (with three words of absolute slack); zero disables either gate. The post-response expansion guard does not apply to `custom` ([voice.rs:49-84](../../crates/hark-config/src/voice.rs#L49-L84), [voices.rs:218-240](../../crates/hark-voice/src/voices.rs#L218-L240)).
+The default settings are `clean`, skip below five words, and reject built-in output above a 1.4x ratio (with three words of absolute slack); zero disables either gate. The post-response expansion guard does not apply to `custom` ([voice.rs:49-84](../../crates/hark-config/src/voice.rs#L49-L84), [voices.rs:236-258](../../crates/hark-voice/src/voices.rs#L236-L258)).
 
-Sources: [crates/hark-voice/src/voices.rs:8-120](../../crates/hark-voice/src/voices.rs#L8-L120), [crates/hark-voice/src/voices.rs:145-326](../../crates/hark-voice/src/voices.rs#L145-L326), [crates/hark-config/src/voice.rs:49-84](../../crates/hark-config/src/voice.rs#L49-L84)
+Sources: [crates/hark-voice/src/voices.rs:8-138](../../crates/hark-voice/src/voices.rs#L8-L138), [crates/hark-voice/src/voices.rs:163-344](../../crates/hark-voice/src/voices.rs#L163-L344), [crates/hark-config/src/voice.rs:49-84](../../crates/hark-config/src/voice.rs#L49-L84)
 <!-- END:AUTOGEN hark_09_voice_cleanup_voices -->
 
 ---
@@ -101,7 +101,7 @@ Sources: [crates/hark-voice/src/voices.rs:8-120](../../crates/hark-voice/src/voi
 <!-- BEGIN:AUTOGEN hark_09_voice_cleanup_adapter -->
 ## Cleanup Adapter
 
-`OpenAiCompatibleChat` is the live cleanup adapter. It sends buffered JSON to `POST {base_url}/chat/completions` with Bearer authentication and the process-wide blocking HTTP client. The same contract serves OpenAI, Gemini's OpenAI-compatible endpoint, and user-supplied compatible endpoints; Deepgram has no chat product and is rejected by configuration validation. Groq is no longer a cleanup preset: schema 7 rewrites a saved Groq cleanup provider, explicit or inherited, as an `openai-compatible` table with Groq's URL, `llama-3.1-8b-instant` and temperature 0.2 ([openai_compatible.rs:1-18](../../crates/hark-voice/src/openai_compatible.rs#L1-L18), [voice.rs:87-158](../../crates/hark-config/src/voice.rs#L87-L158), [voice.rs:189-221](../../crates/hark-config/src/voice.rs#L189-L221), [groq_migration.rs](../../crates/hark-config/src/groq_migration.rs), [Configuration](../core/CONFIGURATION.md#groq-retirement-schema-7)).
+`OpenAiCompatibleChat` is the live cleanup adapter. It sends buffered JSON to `POST {base_url}/chat/completions` with Bearer authentication and the process-wide blocking HTTP client. The same contract serves OpenAI, Gemini's OpenAI-compatible endpoint, and user-supplied compatible endpoints; Deepgram has no chat product and is rejected by configuration validation. Groq is no longer a cleanup preset: schema 7 rewrites a saved Groq cleanup provider, explicit or inherited, as an `openai-compatible` table with Groq's URL, `llama-3.1-8b-instant` and temperature 0.2 ([openai_compatible.rs:1-18](../../crates/hark-voice/src/openai_compatible.rs#L1-L18), [voice.rs:87-161](../../crates/hark-config/src/voice.rs#L87-L161), [voice.rs:192-224](../../crates/hark-config/src/voice.rs#L192-L224), [groq_migration.rs](../../crates/hark-config/src/groq_migration.rs), [Configuration](../core/CONFIGURATION.md#groq-retirement-schema-7)).
 
 The provider resolver supports these paths:
 
@@ -112,7 +112,7 @@ The provider resolver supports these paths:
 | OpenAI (batch or Live transcribe) or Gemini STT with no override | Inherits the provider and already-resolved STT key; Gemini defaults to its `/v1beta/openai` chat URL and `gemini-3.5-flash-lite` model |
 | Deepgram or generic OpenAI-compatible STT with no override | Degrades to Verbatim with a warning because STT support does not prove a chat endpoint exists |
 
-The resolution rules and presets live in `hark-config`, while pipeline construction performs key lookup, builds the adapter, and converts every missing-key/build failure into `None` so STT still starts ([voice.rs:115-187](../../crates/hark-config/src/voice.rs#L115-L187), [voice.rs:223-337](../../crates/hark-config/src/voice.rs#L223-L337), [`build_cleanup` in pipeline plan.rs:77-159](../../crates/hark-pipeline/src/plan.rs#L77-L159)).
+The resolution rules and presets live in `hark-config`, while pipeline construction performs key lookup, builds the adapter, and converts every missing-key/build failure into `None` so STT still starts ([voice.rs:115-190](../../crates/hark-config/src/voice.rs#L115-L190), [voice.rs:226-340](../../crates/hark-config/src/voice.rs#L226-L340), [`build_cleanup` in pipeline plan.rs:77-159](../../crates/hark-pipeline/src/plan.rs#L77-L159)).
 
 Meeting notes resolve the same way, through the same `resolve_cleanup_provider`, but ask for it as if a non-Verbatim voice were selected — a `Verbatim` dictation setup still has a text provider that can write notes, since the summary call is independent of the dictation cleanup voice. `notes_provider` is the one resolver: the notes, the notes rewrite after moved lines, and speaker-name guessing all use it, so they reach the same provider under the same consent ([speakers.rs:51-77](../../crates/hark-pipeline/src/meeting/speakers.rs#L51-L77)).
 
@@ -128,7 +128,7 @@ Each request builds a system prompt from the effective voice and terms present i
 
 The floor is not lower because LLM latency has a fat tail. The number is computed per request from the text being cleaned, set on the request with `RequestBuilder::timeout`, and passed to the error mapping, so a timeout error names the bound that was actually in force. The connect bound is still the shared client's 3 s ([lib.rs:33-57](../../crates/hark-voice/src/lib.rs#L33-L57), [openai_compatible.rs:302-312](../../crates/hark-voice/src/openai_compatible.rs#L302-L312), test `cleanup_timeout_scales_with_input_between_floor_and_cap` at [lib.rs:82-91](../../crates/hark-voice/src/lib.rs#L82-L91)).
 
-Sources: [crates/hark-voice/src/openai_compatible.rs:1-338](../../crates/hark-voice/src/openai_compatible.rs#L1-L338), [crates/hark-voice/src/lib.rs:33-57](../../crates/hark-voice/src/lib.rs#L33-L57), [crates/hark-config/src/voice.rs:87-187](../../crates/hark-config/src/voice.rs#L87-L187), [crates/hark-config/src/voice.rs:223-337](../../crates/hark-config/src/voice.rs#L223-L337), [crates/hark-pipeline/src/plan.rs:77-159](../../crates/hark-pipeline/src/plan.rs#L77-L159), [crates/hark-pipeline/src/meeting/finish.rs](../../crates/hark-pipeline/src/meeting/finish.rs)
+Sources: [crates/hark-voice/src/openai_compatible.rs:1-338](../../crates/hark-voice/src/openai_compatible.rs#L1-L338), [crates/hark-voice/src/lib.rs:33-57](../../crates/hark-voice/src/lib.rs#L33-L57), [crates/hark-config/src/voice.rs:87-190](../../crates/hark-config/src/voice.rs#L87-L190), [crates/hark-config/src/voice.rs:226-340](../../crates/hark-config/src/voice.rs#L226-L340), [crates/hark-pipeline/src/plan.rs:77-159](../../crates/hark-pipeline/src/plan.rs#L77-L159), [crates/hark-pipeline/src/meeting/finish.rs](../../crates/hark-pipeline/src/meeting/finish.rs)
 Nonempty content is rejected when `finish_reason` is `length`, `content_filter`,
 `tool_calls`, or `function_call`: a returned prefix is not a complete cleanup.
 The existing fail-open path keeps the original transcript. Compatible endpoints

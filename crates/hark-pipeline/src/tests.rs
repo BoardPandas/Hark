@@ -469,7 +469,7 @@ fn openai_stt_inherits_into_a_cleanup_plan_without_keychain() {
     );
     let plan = build_cleanup(&s, client(), "STT-KEY").expect("inherit path builds a plan");
     assert_eq!(plan.voice, hark_voice::Voice::Clean);
-    assert_eq!(plan.model, "gpt-5-nano");
+    assert_eq!(plan.model, "gpt-6-luna");
     assert_eq!(plan.skip_below_words, 3);
     assert_eq!(plan.cleaner.label(), "openai");
     // Same endpoint as STT: no second pre-warm needed.

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.10] - 2026-12-23
+
+### Fixed
+
+- The Spellbook no longer rewrites real words that sound like one of your terms. With "Supportforge" in the Spellbook, saying "support" stays "support"; "could" no longer turns into "cloud" or "claude". To correct a real word anyway, add it under "Also heard as".
+- The Spellbook no longer changes email addresses, web addresses, file paths, or short acronyms that resemble a term.
+- One Spellbook term is never rewritten into another.
+- Voice cleanup no longer gets told to keep a term you did not say because it sits inside a longer word, such as "cloud" in "Cloudflare".
+- Voice cleanup, meeting notes and speaker names work again with OpenAI. OpenAI shut down the default model, `gpt-5-nano`, on 2026-12-11, so every cleanup failed and your words were pasted uncleaned. The default is now `gpt-6-luna`.
+
 ## [0.74.9] - 2026-12-23
 
 ### Changed
@@ -754,7 +764,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Older releases are in [CHANGELOG-archive.md](CHANGELOG-archive.md).
 
-[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.4...HEAD
+[Unreleased]: https://github.com/BoardPandas/Hark/compare/v0.74.10...HEAD
+[0.74.10]: https://github.com/BoardPandas/Hark/compare/v0.74.4...v0.74.10
 [0.74.4]: https://github.com/BoardPandas/Hark/compare/v0.74.3...v0.74.4
 [0.74.3]: https://github.com/BoardPandas/Hark/compare/v0.74.1...v0.74.3
 [0.74.1]: https://github.com/BoardPandas/Hark/compare/v0.74.0...v0.74.1

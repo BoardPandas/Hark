@@ -124,7 +124,7 @@ After release the worker assembles and gates the same audio window, finalizes li
 | Step | Module |
 |---|---|
 | Cloud request with its single retry, and the on-device engine, bound to the cloud/local policy | [worker/engines.rs](../../crates/hark-pipeline/src/worker/engines.rs) |
-| Spellbook pass 1, invocations, optional cleanup with spellbook pass 2, and the single-word period | [worker/shape.rs](../../crates/hark-pipeline/src/worker/shape.rs) |
+| Spellbook pass 1, invocations, optional cleanup with spellbook pass 2, and the single-word period. Pass 2 repeats pass 1's rules, and a word that is already a Spellbook term or ordinary English is never rewritten by sound, so running both cannot compound a correction | [worker/shape.rs](../../crates/hark-pipeline/src/worker/shape.rs) |
 | The `DictationRecord`, naming the engine, model and voice that actually produced the text | [worker/record.rs](../../crates/hark-pipeline/src/worker/record.rs) |
 
 The record is built before the worker looks at the injection result, so the text survives a failed paste: success emits `Injected`, and a paste error emits `NotPasted` with the same record ([worker.rs:563-610](../../crates/hark-pipeline/src/worker.rs#L563-L610)).

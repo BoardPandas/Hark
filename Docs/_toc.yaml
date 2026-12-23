@@ -656,6 +656,7 @@ pages:
     source_files:
       - "crates/hark-spellbook/src/lib.rs"
       - "crates/hark-spellbook/src/matcher.rs"
+      - "crates/hark-spellbook/src/known.rs"
       - "crates/hark-spellbook/src/tokenize.rs"
       - "crates/hark-spellbook/src/snap.rs"
       - "crates/hark-spellbook/src/expander.rs"
@@ -685,6 +686,7 @@ pages:
         source_files:
           - "crates/hark-spellbook/src/lib.rs"
           - "crates/hark-spellbook/src/matcher.rs"
+          - "crates/hark-spellbook/src/known.rs"
           - "crates/hark-spellbook/src/expander.rs"
         diagrams_needed: false
         diagram_types: []

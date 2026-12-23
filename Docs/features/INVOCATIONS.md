@@ -66,7 +66,9 @@ Sources: [worker/shape.rs:23-76](../../crates/hark-pipeline/src/worker/shape.rs#
 
 `Expander` lives in the spellbook crate and is a second consumer of the same guarded phonetic matcher that powers term correction, not a parallel implementation of it ([expander.rs:1-12](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L1-L12)). Reuse is a safety decision: Double Metaphone code equality alone collides common words with proper nouns, so the >= 4-char / all-alphabetic gate, the digit/short-word exact-only path, and the Jaro-Winkler confirmation all have to stay on the path.
 
-The one thing the two consumers do differently is the confirmation threshold. `window_matches` takes it as a parameter, and each caller supplies its own ([matcher.rs:106-117](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/matcher.rs#L106-L117)):
+The Spellbook adds one check that triggers do not get: it never rewrites a heard word that is already ordinary English ([known.rs](../../crates/hark-spellbook/src/known.rs)). A trigger is a phrase made of ordinary words, so that check would stop most near-misses from firing.
+
+Inside the shared matcher, the one thing the two consumers do differently is the confirmation threshold. `window_matches` takes it as a parameter, and each caller supplies its own ([matcher.rs:106-117](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/matcher.rs#L106-L117)):
 
 | Consumer | Threshold | Constant | Rationale |
 |---|---|---|---|

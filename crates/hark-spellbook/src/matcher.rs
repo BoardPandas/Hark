@@ -94,6 +94,11 @@ impl TermEntry {
     pub fn word_count(&self) -> usize {
         self.words.len()
     }
+
+    /// The term's words, lowercased, in window order.
+    pub fn word_texts(&self) -> impl Iterator<Item = &str> {
+        self.words.iter().map(|w| w.lower.as_str())
+    }
 }
 
 /// Precompute entries from the configured terms. Terms that tokenize to

@@ -168,6 +168,17 @@ fn multi_word_terms_match_as_a_unit() {
 }
 
 #[test]
+fn a_term_inside_a_longer_word_is_not_present() {
+    // "Leave cloud exactly as written" turned a spoken "Cloudflare" into it.
+    let terms = s(&["cloud", "CI", "C++", ".NET"]);
+    assert!(present_terms("the Cloudflare account, precisely", &terms).is_empty());
+    assert_eq!(
+        present_terms("cloud's CI, C++ and .NET", &terms),
+        vec!["cloud", "CI", "C++", ".NET"]
+    );
+}
+
+#[test]
 fn blank_terms_are_ignored() {
     let terms = s(&["", "  ", "Hark"]);
     assert_eq!(present_terms("hark hark", &terms), vec!["Hark"]);

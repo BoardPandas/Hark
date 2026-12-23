@@ -103,7 +103,7 @@ pub struct VoiceProvider {
     /// temperature. Gemini preset: 0.2.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
-    /// OpenAI GPT-5 family only; openai preset "minimal", others unset.
+    /// OpenAI reasoning models only; openai preset "none", others unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     /// Keychain account override for the edge where two distinct
@@ -115,7 +115,9 @@ pub struct VoiceProvider {
 /// Per-kind default chat model (§2.4 of the Phase 3 plan; provisional).
 fn default_chat_model(kind: ProviderKind) -> &'static str {
     match kind {
-        ProviderKind::Openai => "gpt-5-nano",
+        // OpenAI shut gpt-5-nano down on 2026-12-11 (every call is a 404) and
+        // names this as its replacement.
+        ProviderKind::Openai => "gpt-6-luna",
         // Flash Lite: a cleanup pass is a short, low-temperature rewrite, and
         // the cheapest fast model that can follow the voice prompt is the
         // right tool. Measured 554 ms for a one-sentence rewrite (2026-09-17).
@@ -135,7 +137,8 @@ fn preset_temperature(kind: ProviderKind) -> Option<f32> {
 
 fn preset_reasoning_effort(kind: ProviderKind) -> Option<&'static str> {
     match kind {
-        ProviderKind::Openai => Some("minimal"),
+        // gpt-6-luna has no "minimal"; a short rewrite needs no reasoning.
+        ProviderKind::Openai => Some("none"),
         _ => None,
     }
 }
@@ -303,7 +306,7 @@ pub fn resolve_cleanup_provider(
         // One key covers both the transcription and the cleanup call, so
         // selecting Gemini no longer silently drops the configured voice.
         // OpenAI with Live transcribe on is still OpenAI here: the realtime
-        // model hands back a verbatim transcript, and gpt-5-nano cleans it.
+        // model hands back a verbatim transcript, and gpt-6-luna cleans it.
         ProviderKind::Openai | ProviderKind::Gemini => {
             CleanupResolution::Resolved(ResolvedCleanupProvider {
                 kind: stt.kind,
@@ -375,9 +378,9 @@ mod tests {
             CleanupResolution::Resolved(p) => {
                 assert_eq!(p.kind, ProviderKind::Openai);
                 assert_eq!(p.base_url, "https://api.openai.com/v1");
-                assert_eq!(p.model, "gpt-5-nano");
+                assert_eq!(p.model, "gpt-6-luna");
                 assert_eq!(p.temperature, None, "GPT-5 family: temperature stays unset");
-                assert_eq!(p.reasoning_effort.as_deref(), Some("minimal"));
+                assert_eq!(p.reasoning_effort.as_deref(), Some("none"));
                 assert_eq!(p.key_source, CleanupKeySource::ReuseSttKey);
             }
             other => panic!("expected Resolved, got {other:?}"),
@@ -392,7 +395,7 @@ mod tests {
         match resolve(&s) {
             CleanupResolution::Resolved(p) => {
                 assert_eq!(p.kind, ProviderKind::Openai);
-                assert_eq!(p.model, "gpt-5-nano");
+                assert_eq!(p.model, "gpt-6-luna");
                 assert_eq!(p.key_source, CleanupKeySource::ReuseSttKey);
             }
             other => panic!("expected Resolved, got {other:?}"),
@@ -495,7 +498,7 @@ mod tests {
         match resolve(&s) {
             CleanupResolution::Resolved(p) => {
                 assert_eq!(p.kind, ProviderKind::Openai);
-                assert_eq!(p.model, "gpt-5-nano");
+                assert_eq!(p.model, "gpt-6-luna");
                 // Explicit table resolves its own key; no STT reuse.
                 assert_eq!(
                     p.key_source,
@@ -522,7 +525,7 @@ mod tests {
                 assert_eq!(p.model, "gpt-4.1-mini");
                 assert_eq!(p.temperature, Some(0.5));
                 // Unset fields still take the kind's preset.
-                assert_eq!(p.reasoning_effort.as_deref(), Some("minimal"));
+                assert_eq!(p.reasoning_effort.as_deref(), Some("none"));
             }
             other => panic!("expected Resolved, got {other:?}"),
         }
