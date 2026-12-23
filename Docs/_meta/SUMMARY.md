@@ -8,6 +8,10 @@
 - **Sections:** 76 AUTOGEN sections
 - **Source citations:** 1036 (all converted to absolute GitHub blob URLs pinned to the generation commit)
 
+## Inno Setup 7 and tray-icon 0.29 (0.74.9, 2026-12-23)
+
+- Ran the edited Inno Setup steps on Windows with a self-signed certificate and a throwaway `AppId`: the extracted setup engine and `unins000.exe` were signed, a 6.7.1 install updated in place, and uninstall left nothing behind. Azure signing itself was not run.
+
 ## Windows backup routing (0.74.8, 2026-12-21)
 
 - Checked the CI matrix and all three release job expressions. First attempts and ordinary reruns use GitHub. Approved retries keep separate build and signing accounts. Fork pull requests stay on GitHub.

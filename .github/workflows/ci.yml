@@ -64,7 +64,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Pinned to 24: the guard needs fs.globSync, which lands in Node 22.
+      # Pinned to 26, the current LTS (package.json `engines` agrees): the guard
+      # needs fs.globSync, which lands in Node 22.
       # Matches the pin in release.yml -- change both together.
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -207,8 +208,8 @@ jobs:
 
       # Pinned, unlike cargo-audit: deny.toml's schema is cargo-deny's own and
       # has changed between releases, so an unrelated upstream release must not
-      # be able to turn this job red. 0.20.2 is the version deny.toml was written
-      # and verified against; bump it on purpose.
+      # be able to turn this job red. 0.22.3 is the version deny.toml was last
+      # verified against; bump it on purpose.
       - name: Install cargo-deny
         run: cargo install cargo-deny --version 0.22.3 --locked
 

@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "hark-app"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "cc",
  "eframe",
@@ -2428,7 +2428,7 @@ dependencies = [
  "hark-voice",
  "jiff",
  "log",
- "quick-xml 0.42.0",
+ "quick-xml 0.43.0",
  "raw-window-handle",
  "rfd",
  "tempfile",
@@ -2439,7 +2439,7 @@ dependencies = [
 
 [[package]]
 name = "hark-audio"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "aec3",
  "cc",
@@ -2461,7 +2461,7 @@ dependencies = [
 
 [[package]]
 name = "hark-autostart"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-config",
  "objc2-service-management",
@@ -2472,7 +2472,7 @@ dependencies = [
 
 [[package]]
 name = "hark-config"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-hotkey",
  "log",
@@ -2484,7 +2484,7 @@ dependencies = [
 
 [[package]]
 name = "hark-crypto"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "hark-hotkey"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "evdev",
  "libc",
@@ -2508,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "hark-inject"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "arboard",
  "enigo",
@@ -2523,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "hark-keychain"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-crypto",
  "keyring",
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "hark-local-stt"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-config",
  "log",
@@ -2545,7 +2545,7 @@ dependencies = [
 
 [[package]]
 name = "hark-meeting"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-audio",
  "log",
@@ -2557,7 +2557,7 @@ dependencies = [
 
 [[package]]
 name = "hark-pipeline"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-audio",
  "hark-config",
@@ -2583,7 +2583,7 @@ dependencies = [
 
 [[package]]
 name = "hark-single-instance"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-config",
  "libc",
@@ -2594,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "hark-spellbook"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "rphonetic",
  "strsim",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "hark-store"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-crypto",
  "jiff",
@@ -2613,7 +2613,7 @@ dependencies = [
 
 [[package]]
 name = "hark-stt"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "base64 0.23.1",
  "env_logger",
@@ -2633,7 +2633,7 @@ dependencies = [
 
 [[package]]
 name = "hark-update"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-crypto",
  "log",
@@ -2648,7 +2648,7 @@ dependencies = [
 
 [[package]]
 name = "hark-voice"
-version = "0.74.8"
+version = "0.74.9"
 dependencies = [
  "hark-stt",
  "log",
@@ -4576,9 +4576,9 @@ dependencies = [
 
 [[package]]
 name = "quick-xml"
-version = "0.42.0"
+version = "0.43.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+checksum = "d2163a4eb88ec81db00536d33b0a98bc395555c95c6df9da1e5e12b9733b40d7"
 dependencies = [
  "memchr",
 ]
@@ -6007,9 +6007,9 @@ dependencies = [
 
 [[package]]
 name = "tray-icon"
-version = "0.28.0"
+version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c4ea5f492c12baa44222dfec8412992f5f5ddec759282c5d270e52ab0211ebd"
+checksum = "c6f6f00d909e03460178f4cefdaf7e92bd1ce0d4dff2316c525631ee673da5ed"
 dependencies = [
  "crossbeam-channel",
  "dirs",

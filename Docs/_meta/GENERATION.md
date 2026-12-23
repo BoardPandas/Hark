@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Inno Setup 7 and tray-icon 0.29 (0.74.9, 2026-12-23)
+
+- Reviewed the working tree over `fec77c4`: `installer/hark.iss`, the Windows signing job in `release.yml`, two stale version comments in `ci.yml`, `RELEASING.md`, and `tray-icon` 0.28.0 → 0.29.0 and `quick-xml` 0.42.0 → 0.43.0 in `crates/hark-app/Cargo.toml`.
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Windows backup routing (0.74.8, 2026-12-21)
 
 - Reviewed Windows CI and release routing over `1e6563f` and updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.

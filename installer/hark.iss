@@ -1,4 +1,4 @@
-; Hark per-user Windows installer (Inno Setup 6).
+; Hark per-user Windows installer (Inno Setup 7).
 ;
 ; Design (confirmed with the user 2026-07-17):
 ;   - Per-user install to %LOCALAPPDATA%\Programs\Hark, NO admin / NO UAC.

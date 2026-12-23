@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.9] - 2026-12-23
+
+### Changed
+
+- The Windows installer is now built with Inno Setup 7.1.1 (was 6.7.1). Updating over an existing install works as before.
+- Release builds download Inno Setup from its GitHub releases, pinned by version and checksum, instead of using the copy on the build machine.
+- Updated the tray icon library (`tray-icon` 0.29.0) and the XML parser used in tests (`quick-xml` 0.43.0).
+
 ## [0.74.8] - 2026-12-21
 
 ### Changed
