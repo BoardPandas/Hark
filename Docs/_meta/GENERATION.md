@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Rust 1.101 Clippy fix (0.74.13, 2026-12-24)
+
+- Reviewed the working tree over `720cb6b`: `estimated_wpm` in `hark-store/src/insights/types.rs` uses `then_some` instead of `then`. No behavior changed and no line citation moved.
+- Updated `core/DATA_STORAGE.md`, which maps that file. The global baseline remains `784272c`.
+
 ## Spellbook over-correction and the retired OpenAI cleanup model (0.74.10, 2026-12-23)
 
 - Reviewed the working tree over `4fcf2fd`: `hark-spellbook` (new `known.rs` and `data/english_words.txt`, guard in `lib.rs`), `present_terms` in `hark-voice`, and the OpenAI cleanup preset in `hark-config`.
