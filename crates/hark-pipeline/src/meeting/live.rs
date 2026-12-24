@@ -521,12 +521,4 @@ mod tests {
             "the network path is Backoff's: it resends once the link is back"
         );
     }
-
-    #[test]
-    fn the_paused_notice_says_the_full_transcript_still_comes() {
-        assert_eq!(
-            PAUSED_NOTICE,
-            "Live transcript paused (slow connection). The full transcript is made after the call."
-        );
-    }
 }

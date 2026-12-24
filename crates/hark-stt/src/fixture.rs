@@ -11,18 +11,3 @@
 
 /// Complete WAV bytes, ready for [`crate::SttProvider::transcribe`].
 pub const SPIKE_WAV: &[u8] = include_bytes!("../fixtures/spike_clip.wav");
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn embedded_fixture_matches_the_on_disk_clip() {
-        let on_disk = std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/fixtures/spike_clip.wav"
-        ))
-        .expect("fixture file exists");
-        assert_eq!(SPIKE_WAV, on_disk.as_slice());
-    }
-}

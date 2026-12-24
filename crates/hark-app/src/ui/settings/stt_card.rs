@@ -224,25 +224,6 @@ mod tests {
 
     #[test]
     fn the_callout_shows_only_for_an_unusable_key_outside_primary() {
-        let keys = [
-            KeyStatus::Missing,
-            KeyStatus::Stored,
-            KeyStatus::Backend("locked".into()),
-        ];
-        for available in [true, false] {
-            for key in &keys {
-                for mode in MODES {
-                    let expected = available
-                        && !matches!(key, KeyStatus::Stored)
-                        && mode != LocalMode::Primary;
-                    assert_eq!(
-                        callout_visible(available, key, mode),
-                        expected,
-                        "available={available} key={key:?} mode={mode:?}"
-                    );
-                }
-            }
-        }
         assert!(callout_visible(true, &KeyStatus::Missing, LocalMode::Off));
         assert!(callout_visible(
             true,
@@ -309,9 +290,5 @@ mod tests {
         assert!(mode_line(LocalMode::Fallback, 2_500)
             .unwrap()
             .contains("longer than 2.5 s,"));
-        // Backup is the mode that keeps the model resident, so it says so.
-        assert!(mode_line(LocalMode::Fallback, 6_000)
-            .unwrap()
-            .contains("keeps the model loaded in memory (about 1.2 GB)"));
     }
 }

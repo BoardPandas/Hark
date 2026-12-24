@@ -275,34 +275,26 @@ fn nothing_is_swallowed_while_idle() {
 }
 
 #[test]
-fn alt_or_win_in_the_chord_disables_suppression() {
+fn some_chords_disable_suppression_altogether() {
     // A swallowed press is invisible to Windows, so it cannot mark Alt or
     // Win "used in a chord" -- the menu would pop on every dictation.
-    for text in ["LCtrl+LAlt+ScrollLock", "LWin+CapsLock", "RAlt+CapsLock"] {
-        let t = engaged_tracker(text);
-        let lock = chord(text)
-            .keys()
-            .iter()
-            .copied()
-            .find(|k| k.is_suppressible_lock())
-            .unwrap();
-        assert!(!t.swallow(lock, true, false), "{text} must not swallow");
-    }
-}
-
-#[test]
-fn num_lock_is_never_swallowed() {
+    let menu = "the menu would pop";
     // Windows applies Num Lock's toggle above the hook, so swallowing
     // would eat the keystroke and flip the lock anyway.
-    let t = engaged_tracker("LCtrl+NumLock");
-    assert!(!t.swallow(PttKeyCode::NumLock, true, false));
-}
-
-#[test]
-fn two_lock_keys_disable_suppression() {
-    let t = engaged_tracker("CapsLock+ScrollLock");
-    assert!(!t.swallow(PttKeyCode::CapsLock, true, false));
-    assert!(!t.swallow(PttKeyCode::ScrollLock, true, false));
+    let num_lock = "Num Lock toggles above the hook";
+    let two_locks = "two lock keys";
+    for (text, why) in [
+        ("LCtrl+LAlt+ScrollLock", menu),
+        ("LWin+CapsLock", menu),
+        ("RAlt+CapsLock", menu),
+        ("LCtrl+NumLock", num_lock),
+        ("CapsLock+ScrollLock", two_locks),
+    ] {
+        let t = engaged_tracker(text);
+        for key in chord(text).keys() {
+            assert!(!t.swallow(*key, true, false), "{text}, {key:?}: {why}");
+        }
+    }
 }
 
 #[test]

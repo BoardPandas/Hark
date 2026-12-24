@@ -31,6 +31,8 @@ Hark is a native Rust desktop app. Cloud transcription is BYOK by default; the o
 | STT access | A key for Deepgram, OpenAI, Gemini, or another compatible endpoint; not required for live STT when local Primary is selected ([README: Prerequisites](../README.md#prerequisites)) |
 | Platform build tools | Xcode command-line tools on macOS; MSVC on Windows; ALSA, GTK, AppIndicator, X11/XKB, PipeWire, and build packages listed in the README on Linux; `libxdo`/`xdotool` is no longer needed ([README: Prerequisites](../README.md#prerequisites)) |
 
+`cargo test` compiles the audio libraries (`aec3`, `rubato`, `rustfft`, `symphonia`, LAME) with optimisation and everything else without, so the first build is a little slower and every test run after it is faster ([Cargo.toml:36-46](../Cargo.toml#L36-L46)).
+
 Sources: [README: Features](../README.md#features), [README: Prerequisites](../README.md#prerequisites), [Cargo.toml:23-33](../Cargo.toml#L23-L33)
 <!-- END:AUTOGEN hark_03_getting_started_prerequisites -->
 

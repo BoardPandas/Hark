@@ -137,13 +137,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_store_needs_nothing() {
-        let plan = plan_eviction(&[], 0, &[]);
-        assert!(plan.evict.is_empty());
-        assert_eq!((plan.used_after, plan.over_cap), (0, false));
-    }
-
-    #[test]
     fn exactly_at_the_cap_is_under_it() {
         let recs = [rec("a", 100, Some(1)), rec("b", 100, Some(2))];
         assert!(plan_eviction(&recs, 200 * MB, &[]).evict.is_empty());

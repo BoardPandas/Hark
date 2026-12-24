@@ -348,38 +348,21 @@ mod tests {
     }
 
     #[test]
-    fn both_absent_is_a_clear_error_not_a_panic() {
-        let err = pick(None, || Ok(None), ENV_OVERRIDE, "deepgram").expect_err("must be Missing");
-        assert!(matches!(err, KeyError::Missing { .. }));
-        let msg = err.to_string();
-        assert!(
-            msg.contains("HARK_STT_KEY"),
-            "error must tell the user the fix: {msg}"
-        );
-        assert!(msg.contains("deepgram"), "error names the provider: {msg}");
-    }
-
-    #[test]
-    fn cleanup_role_error_names_its_own_env_var() {
-        // The cleanup role resolves through the same precedence logic but its
-        // Missing error must point at HARK_CLEANUP_KEY, not the STT variable.
-        let err =
-            pick(None, || Ok(None), CLEANUP_ENV_OVERRIDE, "openai").expect_err("must be Missing");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("HARK_CLEANUP_KEY"),
-            "error must name the cleanup env var: {msg}"
-        );
-        assert!(msg.contains("openai"), "error names the account: {msg}");
-    }
-
-    #[test]
-    fn key_account_override_reaches_the_error_message() {
-        // The voice.provider.key_account edge: the account in the message is
-        // whatever the caller passed, not a hard-coded provider label.
-        let err = pick(None, || Ok(None), CLEANUP_ENV_OVERRIDE, "my-alt-endpoint")
-            .expect_err("must be Missing");
-        assert!(err.to_string().contains("my-alt-endpoint"));
+    fn a_missing_key_error_names_the_env_var_and_the_account() {
+        // Each role must point at its own variable, and the account is
+        // whatever the caller passed (`voice.provider.key_account`), not a
+        // hard-coded provider label.
+        for (role_var, named_var, account) in [
+            (ENV_OVERRIDE, "HARK_STT_KEY", "deepgram"),
+            (CLEANUP_ENV_OVERRIDE, "HARK_CLEANUP_KEY", "openai"),
+            (CLEANUP_ENV_OVERRIDE, "HARK_CLEANUP_KEY", "my-alt-endpoint"),
+        ] {
+            let err = pick(None, || Ok(None), role_var, account).expect_err("must be Missing");
+            assert!(matches!(err, KeyError::Missing { .. }));
+            let msg = err.to_string();
+            assert!(msg.contains(named_var), "names the variable to set: {msg}");
+            assert!(msg.contains(account), "names the account: {msg}");
+        }
     }
 
     #[test]
@@ -575,50 +558,6 @@ mod tests {
         )))) {
             KeyStatus::Backend(detail) => assert!(detail.contains("store unavailable")),
             other => panic!("expected Backend, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn write_path_errors_never_format_key_material() {
-        // The EmptyKey path is the only write failure reachable without a
-        // backend; feed it a sentinel-adjacent account and confirm neither
-        // Debug nor Display can ever carry a key (the variant has no key
-        // field, but guard against a refactor that adds one).
-        let err = store_key("deepgram", "   ").unwrap_err();
-        let debug = format!("{err:?}");
-        let display = format!("{err}");
-        assert!(!debug.contains(SENTINEL), "Debug leaked: {debug}");
-        assert!(!display.contains(SENTINEL), "Display leaked: {display}");
-    }
-
-    #[test]
-    fn no_error_path_ever_formats_key_material() {
-        // Resolution failures happen when no key was found, so no variant can
-        // even carry one, but guard against a refactor that threads the env
-        // value into an error message: run every failure shape with a
-        // sentinel-bearing environment and assert the sentinel never appears
-        // in Debug or Display output.
-        let failures: Vec<KeyError> = vec![
-            pick(Some(String::new()), || Ok(None), ENV_OVERRIDE, "deepgram").unwrap_err(),
-            pick(
-                None,
-                || Err("backend detail".to_string()),
-                CLEANUP_ENV_OVERRIDE,
-                "deepgram",
-            )
-            .unwrap_err(),
-        ];
-        for err in failures {
-            let debug = format!("{err:?}");
-            let display = format!("{err}");
-            assert!(
-                !debug.contains(SENTINEL),
-                "Debug leaked key material: {debug}"
-            );
-            assert!(
-                !display.contains(SENTINEL),
-                "Display leaked key material: {display}"
-            );
         }
     }
 

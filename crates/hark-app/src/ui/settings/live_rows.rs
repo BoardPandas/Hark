@@ -182,10 +182,4 @@ mod tests {
         assert_eq!(p.model.as_deref(), Some("whisper-1"));
         assert_eq!(buf, "whisper-1");
     }
-
-    #[test]
-    fn the_cost_note_names_the_billing_unit_and_the_comparison() {
-        assert!(LIVE_COST_NOTE.contains("per audio minute"));
-        assert!(LIVE_COST_NOTE.contains("gpt-transcribe"));
-    }
 }

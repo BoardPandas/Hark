@@ -93,17 +93,6 @@ fn segment(
 }
 
 #[test]
-fn fts5_is_available_in_the_bundled_sqlite() {
-    // Migration 004 creates an FTS5 virtual table unconditionally; if the
-    // bundled SQLite ever stops compiling FTS5 in, this fails loudly at the
-    // one place that matters instead of surfacing as "search returns
-    // nothing" downstream.
-    let conn = rusqlite::Connection::open_in_memory().expect("open");
-    conn.execute_batch("CREATE VIRTUAL TABLE t USING fts5(x)")
-        .expect("FTS5 must be compiled into the bundled SQLite hark-store links");
-}
-
-#[test]
 fn create_append_finish_list_and_detail_round_trip() {
     let mut store = Store::open_in_memory().expect("open");
     store.create_meeting(&meeting("m1", 1_000)).expect("create");

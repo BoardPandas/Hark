@@ -229,13 +229,6 @@ mod tests {
     }
 
     #[test]
-    fn default_search_range_is_twenty_to_thirty_seconds() {
-        let c = Chunker::new(ChunkParams::default());
-        assert_eq!((c.min, c.max), (320_000, 480_000));
-        assert_eq!((c.block, c.window_blocks), (160, 30));
-    }
-
-    #[test]
     fn cuts_in_the_middle_of_the_quietest_window() {
         let mut signal = sine(secs(35.0), 0.3);
         // A quiet-but-not-silent stretch at 22.0 s, and true silence at 24.0 s.

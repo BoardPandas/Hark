@@ -203,5 +203,8 @@ Sources: [README: Architecture](../README.md#architecture), [CLAUDE.md:26-30](..
 Sources: navigation curated by doc-sync from [`Docs/_toc.yaml`](_toc.yaml)
 <!-- END:AUTOGEN hark_01_overview_navigate -->
 
+Before deleting a test, check the *Regression tests to keep* list on the page for
+its area. Those tests caught or came from real bugs ([Glossary](GLOSSARY.md#testing)).
+
 ---
 </content>

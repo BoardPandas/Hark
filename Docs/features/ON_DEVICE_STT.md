@@ -131,9 +131,10 @@ thread finish and drop the engine
 ([local.rs:25-124](../../crates/hark-pipeline/src/local.rs#L25-L124),
 [local.rs:157-165](../../crates/hark-pipeline/src/local.rs#L157-L165)).
 `LocalEngine` is `Send`, which is what allows it to be built on the helper
-thread and handed to the worker; a test pins that
+thread and handed to the worker; the build fails if it stops being `Send`,
+because the preload thread sends it back over a channel
 ([engine.rs:25-30](../../crates/hark-local-stt/src/engine.rs#L25-L30),
-[local.rs:589-593](../../crates/hark-pipeline/src/local.rs#L589-L593)).
+[local.rs:47-61](../../crates/hark-pipeline/src/local.rs#L47-L61)).
 
 The consequence is that in Backup or Primary, Hark holds the model in memory
 from the moment the pipeline starts, whether or not a dictation ever needs it.
@@ -238,3 +239,10 @@ opt-in integration test that reports load and decode wall times
 HARK_LOCAL_MODEL_DIR=<model dir> \
   cargo test -p hark-local-stt --features engine -- --ignored --nocapture
 ```
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `a_failed_live_stream_goes_on_device_without_a_cloud_replay` ([hark-pipeline/src/local.rs](../../crates/hark-pipeline/src/local.rs)): the backup engine rescues a stall straight away.
+- `after_a_failed_live_stream_the_cloud_replay_rescues_a_local_failure` ([hark-pipeline/src/local.rs](../../crates/hark-pipeline/src/local.rs)): the cloud is still tried if the backup fails.

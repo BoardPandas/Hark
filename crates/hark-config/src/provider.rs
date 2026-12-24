@@ -308,7 +308,6 @@ mod tests {
         let s = Settings::from_toml("[provider]\nkind = \"gemini\"").unwrap();
         assert_eq!(s.provider.kind, ProviderKind::Gemini);
         assert_eq!(s.provider.resolved_model(), "gemini-transcribe-live-1");
-        assert_eq!(s.provider.kind.label(), "gemini");
         // Verbatim by default: `text` has to stay the ground truth the
         // spellbook, invocations and the expansion guard compare against.
         assert_eq!(s.provider.live_mode, LiveMode::Verbatim);

@@ -159,30 +159,21 @@ fn parse_notes_drops_empty_owner_but_keeps_item() {
 // --- parse_notes: rejection and error taxonomy ---
 
 #[test]
-fn parse_notes_rejects_empty_summary() {
-    let body = r#"{"title":"t","summary":"   ","key_points":[],"decisions":[],"action_items":[]}"#;
-    let err = parse_notes(body, &[]).unwrap_err();
-    match err {
-        SummaryError::Provider { detail, .. } => assert!(detail.contains("empty summary")),
-        other => panic!("expected Provider, got {other}"),
-    }
-}
-
-#[test]
-fn parse_notes_rejects_no_json_object() {
-    let err = parse_notes("no JSON here at all", &[]).unwrap_err();
-    match err {
-        SummaryError::Provider { detail, .. } => assert!(detail.contains("no JSON object")),
-        other => panic!("expected Provider, got {other}"),
-    }
-}
-
-#[test]
-fn parse_notes_rejects_unterminated_json() {
-    let err = parse_notes(r#"{"title":"t","summary":"s""#, &[]).unwrap_err();
-    match err {
-        SummaryError::Provider { detail, .. } => assert!(detail.contains("unterminated")),
-        other => panic!("expected Provider, got {other}"),
+fn parse_notes_says_what_was_wrong_with_the_reply() {
+    for (body, expected) in [
+        (
+            r#"{"title":"t","summary":"   ","key_points":[],"decisions":[],"action_items":[]}"#,
+            "empty summary",
+        ),
+        ("no JSON here at all", "no JSON object"),
+        (r#"{"title":"t","summary":"s""#, "unterminated"),
+    ] {
+        match parse_notes(body, &[]).unwrap_err() {
+            SummaryError::Provider { detail, .. } => {
+                assert!(detail.contains(expected), "{body}: {detail}")
+            }
+            other => panic!("{body}: expected Provider, got {other}"),
+        }
     }
 }
 

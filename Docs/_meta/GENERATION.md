@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Test purge (0.74.22, 2026-12-24)
+
+- Reviewed the working tree over `1bac155`: 59 tests deleted and 44 trimmed or merged across the workspace, and time limits loosened or rewritten in tests that failed on a loaded machine. No product code changed. `Cargo.toml` gained a dev-profile block that optimises the audio libraries for tests.
+- `GETTING_STARTED.md` and `RELEASE_AND_PACKAGING.md` describe that block. The 15 other mapped pages each gained a *Regression tests to keep* list (`OVERVIEW.md` and `GLOSSARY.md` explain it). `ON_DEVICE_STT.md` no longer cites a deleted test, and line citations into `tokenize.rs` and `gemini_live/session_tests.rs` moved with the code. AUTOGEN markers are preserved. The global baseline remains `784272c`.
+
 ## Deepgram meeting price with Spellbook terms (0.74.14, 2026-12-24)
 
 - Reviewed the working tree over `720cb6b`: the price text in `settings/meetings.rs`, `hark-config/src/meeting.rs` and `config/default-config.toml`. No behavior changed and no line citation moved.

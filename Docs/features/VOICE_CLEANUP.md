@@ -220,3 +220,11 @@ Sources: [error mapping](../../crates/hark-voice/src/error.rs), [response parsin
 <!-- END:AUTOGEN hark_09_voice_cleanup_errors -->
 
 ---
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `the_reported_reply_is_caught` ([hark-voice/tests/voices_pure.rs](../../crates/hark-voice/tests/voices_pure.rs)): the exact reply a user reported; cleanup must not answer a dictation.
+- `ordinary_edits_in_every_register_are_kept` ([hark-voice/tests/voices_pure.rs](../../crates/hark-voice/tests/voices_pure.rs)): the same guard does not throw away good edits.
+- `parse_response_rejects_nonempty_incomplete_cleanups` ([hark-voice/tests/chat_pure.rs](../../crates/hark-voice/tests/chat_pure.rs)): a cut-off cleanup is not pasted.

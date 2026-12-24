@@ -24,7 +24,7 @@ members = [
 # Kept in lockstep with package.json (the release source of truth): the built
 # binary reports this via env!("CARGO_PKG_VERSION"), and the update checker
 # compares it against GitHub release tags. release.yml fails if they drift.
-version = "0.74.14"
+version = "0.74.22"
 edition = "2021"
 # Tracks current stable (1.100.0, 2026-11-09), raised deliberately rather than
 # derived from a dependency: CI and every packaging leg build on stable, and
@@ -32,3 +32,15 @@ edition = "2021"
 # libsqlite3-sys 0.38/0.39 using cfg_select!; 0.40 (rusqlite 0.43) declares 1.88.
 rust-version = "1.100"
 license = "MIT"
+
+# Audio maths is most of the CPU time in `cargo test` and crawls unoptimised:
+# with these, hark-audio's tests take 1.7 s of CPU instead of 10. They rarely
+# change, so they compile once and stay cached; Hark's own crates keep the fast,
+# debuggable dev build.
+[profile.dev.package]
+aec3 = { opt-level = 3 }
+mp3lame-sys = { opt-level = 3 }
+rubato = { opt-level = 3 }
+rustfft = { opt-level = 3 }
+symphonia-bundle-mp3 = { opt-level = 3 }
+symphonia-core = { opt-level = 3 }

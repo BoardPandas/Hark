@@ -237,3 +237,11 @@ giving two of them the same name shows them as one person
 [label](../../crates/hark-meeting/src/speakers.rs#L98-L110)).
 
 Mac native capture and UI use the same local history and meeting storage workers as Windows. Permission changes restart capture without replacing the data directory. Updates stage their DMG outside the signed app and replace only the app bundle; settings, keychain credentials, meeting audio and history remain in their existing OS locations ([app lifecycle](../../crates/hark-app/src/app.rs), [Mac updater](../../crates/hark-update/src/macos.rs)).
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `stray_plaintext_rows_written_by_older_build_are_encrypted_on_reopen_without_residue` ([hark-store/tests/encryption.rs](../../crates/hark-store/tests/encryption.rs)): rows from an older build do not stay readable on disk.
+- `newer_schema_user_version_fails_closed` ([hark-store/tests/encryption.rs](../../crates/hark-store/tests/encryption.rs)): an older Hark refuses a newer database.
+- `failed_audio_delete_preserves_the_record_for_retry` ([hark-app/src/storage/meetings.rs](../../crates/hark-app/src/storage/meetings.rs)): a failed deletion can be tried again.

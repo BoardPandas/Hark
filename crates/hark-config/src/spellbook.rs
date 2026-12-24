@@ -86,15 +86,6 @@ mod tests {
     use crate::{Settings, CONFIG_VERSION};
 
     #[test]
-    fn legacy_bias_terms_key_still_parses_via_alias() {
-        // Pre-Phase-2 config files used `bias_terms`; the serde alias must
-        // keep them loading forever.
-        let s = Settings::from_toml("[spellbook]\nbias_terms = [\"Modero\"]")
-            .expect("legacy key parses");
-        assert_eq!(s.spellbook.terms(), vec!["Modero"]);
-    }
-
-    #[test]
     fn legacy_dictionary_section_still_parses_via_alias() {
         // The section was `[dictionary]` before 0.26.0. Every existing install
         // has one, and losing it would silently empty the user's terms -- the

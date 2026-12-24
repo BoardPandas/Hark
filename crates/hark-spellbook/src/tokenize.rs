@@ -70,14 +70,6 @@ mod tests {
     }
 
     #[test]
-    fn trailing_punctuation_stays_outside_the_span() {
-        let text = "modero, then";
-        let tokens = tokenize(text);
-        assert_eq!(cores(text, &tokens), vec!["modero", "then"]);
-        assert_eq!(&text[tokens[0].end..tokens[0].end + 1], ",");
-    }
-
-    #[test]
     fn surrounding_punctuation_stays_outside_the_span() {
         let text = "(modero) \"quoted\" 'apos'";
         let tokens = tokenize(text);

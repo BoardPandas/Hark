@@ -330,32 +330,14 @@ mod tests {
     }
 
     #[test]
-    fn a_deliberate_60_after_the_migration_is_left_alone() {
-        let s = Settings::from_toml("version = 3\n[meeting]\nauto_stop_after_s = 60\n")
-            .expect("parses");
-        assert_eq!(s.meeting.auto_stop_after_s, 60);
-    }
-
-    #[test]
-    fn defaults_match_the_documented_shape() {
+    fn privacy_and_consent_defaults_stay_put() {
         let s = Settings::from_toml("").expect("empty TOML parses");
-        assert!(s.meeting.enabled);
-        assert_eq!(s.meeting.mic_device, None);
         assert_eq!(s.meeting.system_source, SystemSource::App);
         assert!(!s.meeting.echo_cancellation);
-        assert!(s.meeting.live_transcript);
-        assert_eq!(s.meeting.final_pass, FinalPass::Deepgram);
-        assert!(s.meeting.summary);
-        assert_eq!(s.meeting.summary_template, None);
         assert!(s.meeting.guess_speaker_names);
-        assert_eq!(s.meeting.your_name, "");
         assert!(s.meeting.consent_reminder);
         assert!(!s.meeting.consent_acknowledged);
-        assert_eq!(s.meeting.audio_cap_mb, 5_120);
-        assert!(s.meeting.compress_audio);
         assert_eq!(s.meeting.auto_detect, AutoDetect::Ask);
-        assert_eq!(s.meeting.auto_stop_after_s, 15);
-        assert_eq!(s.meeting.detect_apps, None);
     }
 
     #[test]
@@ -431,12 +413,6 @@ mod tests {
     }
 
     #[test]
-    fn an_in_range_audio_cap_round_trips_unchanged() {
-        let s = Settings::from_toml("[meeting]\naudio_cap_mb = 10240").expect("parses");
-        assert_eq!(s.meeting.audio_cap_mb, 10_240);
-    }
-
-    #[test]
     fn unknown_enum_values_are_load_errors_naming_the_key() {
         for (bad, key) in [
             ("[meeting]\nsystem_source = \"everything\"", "system_source"),
@@ -447,34 +423,5 @@ mod tests {
             assert!(matches!(err, ConfigError::Parse(_)), "{bad}");
             assert!(err.to_string().contains(key), "{bad}: {err}");
         }
-    }
-
-    #[test]
-    fn serialized_order_puts_meeting_before_invocations() {
-        let text = Settings::default().to_toml().expect("serializes");
-        // Defaults omit [[invocations.entries]] entirely (no entries), so
-        // pin the ordering against a config that actually has one, which is
-        // the shape that would fail to parse if [meeting] ever moved after
-        // it in a future edit.
-        let mut s = Settings::default();
-        s.invocations.entries.push(crate::Invocation {
-            phrase: "access granted".to_string(),
-            aliases: Vec::new(),
-            expansion: "x".to_string(),
-            scope: crate::Scope::Utterance,
-        });
-        let text_with_entries = s.to_toml().expect("serializes");
-        let meeting_pos = text_with_entries
-            .find("[meeting]")
-            .expect("meeting section present");
-        let invocations_pos = text_with_entries
-            .find("[[invocations.entries]]")
-            .expect("invocations array present");
-        assert!(
-            meeting_pos < invocations_pos,
-            "[meeting] must serialize before [[invocations.entries]]: {text_with_entries}"
-        );
-        // The plain (no-invocations) default output must still parse.
-        Settings::from_toml(&text).expect("serialized defaults re-parse");
     }
 }

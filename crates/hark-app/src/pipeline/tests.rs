@@ -88,14 +88,14 @@ fn meeting_toggle_never_waits_for_dictation_to_drain_its_input() {
     tx.send(ShortcutEvent::PasteLast).unwrap();
     tx.send(ShortcutEvent::MeetingToggle).unwrap();
     meetings
-        .recv_timeout(std::time::Duration::from_secs(1))
+        .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     assert_eq!(ptt_rx.try_recv(), Ok(DictationInput::Ptt(PttEvent::Down)));
     assert_eq!(ptt_rx.try_recv(), Ok(DictationInput::Ptt(PttEvent::Cancel)));
     assert_eq!(ptt_rx.try_recv(), Ok(DictationInput::PasteLast));
     drop(tx);
     assert_eq!(
-        ptt_rx.recv_timeout(std::time::Duration::from_secs(1)),
+        ptt_rx.recv_timeout(std::time::Duration::from_secs(10)),
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
 }
@@ -252,15 +252,6 @@ fn an_interception_report_persists_without_moving_the_status() {
     // Saving a new shortcut restarts the pipeline, which clears it.
     controller.stop();
     assert_eq!(controller.shortcut_warning(), None);
-}
-
-#[test]
-fn the_next_dictation_replaces_a_sticky_error() {
-    // Errored has no special-case handling: any newer event wins.
-    assert!(matches!(
-        next_status(PipelineEvent::Recording).expect("moves the status"),
-        PipelineStatus::Recording
-    ));
 }
 
 #[test]

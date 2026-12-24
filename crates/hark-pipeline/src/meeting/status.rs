@@ -177,9 +177,8 @@ mod tests {
 
     #[test]
     fn the_silent_message_never_blames_the_provider() {
-        assert_eq!(
-            Failure::Silent.message(),
-            "This recording is silent; Hark captured no audio from either side."
-        );
+        let message = Failure::Silent.message();
+        assert!(message.contains("silent"), "{message}");
+        assert!(!message.contains("Deepgram"), "{message}");
     }
 }

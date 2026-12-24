@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.22] - 2026-12-24
+
+**Known gaps:** nothing tests the update check's own decision that a release is newer than the version you have. The two tests that seemed to only compared version numbers, so they are gone.
+
+### Changed
+
+- No change to the app. The test suite is smaller: 59 tests that could not fail, repeated another test, or tested a library instead of Hark are gone, and 44 more were trimmed or merged.
+- The tests use about half the processor time they did. The audio libraries they lean on are now compiled with optimisation, and the model-file tests no longer write 670 MB of zeros to disk.
+- The documentation for each area now lists the regression tests to keep, because they caught or came from real bugs.
+
+### Fixed
+
+- Tests that failed at random on a busy machine no longer do: the Gemini and OpenAI live timing checks, and the meeting speaker-name requests.
+
 ## [0.74.14] - 2026-12-24
 
 ### Fixed

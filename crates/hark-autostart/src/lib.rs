@@ -393,14 +393,6 @@ mod linux_tests {
     }
 
     #[test]
-    fn an_ordinary_path_is_left_alone() {
-        assert_eq!(
-            exec_line(Path::new("/usr/bin/hark")),
-            "Exec=\"/usr/bin/hark\" --hidden"
-        );
-    }
-
-    #[test]
     fn the_entry_is_a_wellformed_desktop_file() {
         let entry = desktop_entry(Path::new("/usr/bin/hark"));
         // The three keys the spec actually requires. A file missing any of

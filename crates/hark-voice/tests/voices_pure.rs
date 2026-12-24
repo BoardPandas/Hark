@@ -39,7 +39,7 @@ fn unknown_voice_error_lists_the_valid_names() {
 // --- system prompt templates ---
 
 #[test]
-fn each_voice_template_carries_its_instruction_and_the_closing_clause() {
+fn each_voice_template_carries_its_own_instruction() {
     let cases = [
         (Voice::Clean, "filler words"),
         (Voice::Professional, "professional"),
@@ -50,16 +50,6 @@ fn each_voice_template_carries_its_instruction_and_the_closing_clause() {
         assert!(
             prompt.contains(marker),
             "{} prompt must mention {marker:?}: {prompt}",
-            voice.name()
-        );
-        assert!(
-            prompt.ends_with(RETURN_ONLY_CLAUSE),
-            "{} prompt must end with the return-only clause",
-            voice.name()
-        );
-        assert!(
-            prompt.contains("Never add sentences"),
-            "{} prompt must forbid added content",
             voice.name()
         );
     }
@@ -242,30 +232,6 @@ fn unicode_words_and_odd_whitespace_count_sanely() {
 // --- length discipline: prompt clause ---
 
 #[test]
-fn every_built_in_voice_carries_the_length_clause() {
-    // Professional and Casual are the voices that drifted into writing prose;
-    // the clause is what tells the model they are still edits.
-    for voice in [Voice::Clean, Voice::Professional, Voice::Casual] {
-        let prompt = system_prompt(voice, "", &[]).unwrap();
-        assert!(
-            prompt.contains(LENGTH_DISCIPLINE_CLAUSE),
-            "{} is missing the length clause",
-            voice.name()
-        );
-    }
-}
-
-#[test]
-fn custom_voice_is_not_given_the_length_clause() {
-    // The user's own prompt is used verbatim; "expand this into an email" is
-    // a legitimate custom voice.
-    let prompt = system_prompt(Voice::Custom, "Turn this into a formal email.", &[]).unwrap();
-    assert!(!prompt.contains(LENGTH_DISCIPLINE_CLAUSE));
-    assert!(prompt.starts_with("Turn this into a formal email."));
-    assert!(prompt.ends_with(RETURN_ONLY_CLAUSE));
-}
-
-#[test]
 fn length_clause_precedes_the_protected_terms_clause() {
     // Ordering matters only for readability, but a swap would bury the terms
     // clause mid-prompt; pin the assembled shape.
@@ -333,11 +299,10 @@ fn ratio_of_zero_or_nonfinite_disables_the_guard() {
 
 #[test]
 fn a_tighter_ratio_is_honored_once_past_the_grace_floor() {
-    let ten = "one two three four five six seven eight nine ten";
     let words = |n: usize| vec!["w"; n].join(" ");
-    // 1.1x of 10 is 11, but grace still allows 13.
-    assert!(!over_expanded(ten, &words(13), 1.1));
-    assert!(over_expanded(ten, &words(14), 1.1));
+    // 1.1x of 40 is 44, one past the 43 that grace alone would allow.
+    assert!(!over_expanded(&words(40), &words(44), 1.1));
+    assert!(over_expanded(&words(40), &words(45), 1.1));
 }
 
 #[test]

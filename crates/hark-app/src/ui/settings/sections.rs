@@ -220,19 +220,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_settings_section_has_a_unique_scroll_identity() {
-        let ids: std::collections::HashSet<_> = Section::ALL
-            .into_iter()
-            .map(|section| egui::Id::unique(("settings-section", section)))
-            .collect();
-        assert_eq!(ids.len(), Section::ALL.len());
-    }
-
-    #[test]
-    fn on_device_lives_in_dictation_not_its_own_section() {
-        assert_eq!(Section::ALL.len(), 7);
-        assert!(Section::ALL
-            .iter()
-            .all(|section| !section.label().contains("On-device")));
+    fn every_settings_section_is_listed_once() {
+        let listed: std::collections::HashSet<_> = Section::ALL.into_iter().collect();
+        assert_eq!(listed.len(), Section::ALL.len());
     }
 }

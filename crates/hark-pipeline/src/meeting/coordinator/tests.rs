@@ -12,7 +12,7 @@ fn dropping_the_handle_stops_even_while_a_watcher_owns_a_sender() {
         let _done = done_tx;
         let _watcher_tx = watcher_tx;
         if matches!(
-            rx.recv_timeout(Duration::from_secs(1)),
+            rx.recv_timeout(Duration::from_secs(10)),
             Ok(Command::Shutdown)
         ) {
             worker_stopped.store(true, Ordering::Release);

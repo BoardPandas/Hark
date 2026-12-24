@@ -7,7 +7,7 @@ The following files were used as evidence for this page:
 - [crates/hark-spellbook/src/lib.rs:1-204](../../crates/hark-spellbook/src/lib.rs#L1-L204)
 - [crates/hark-spellbook/src/matcher.rs:1-243](../../crates/hark-spellbook/src/matcher.rs#L1-L243)
 - [crates/hark-spellbook/src/known.rs](../../crates/hark-spellbook/src/known.rs) and its word list, [data/english_words.txt](../../crates/hark-spellbook/data/english_words.txt)
-- [crates/hark-spellbook/src/tokenize.rs:1-146](../../crates/hark-spellbook/src/tokenize.rs#L1-L146)
+- [crates/hark-spellbook/src/tokenize.rs:1-138](../../crates/hark-spellbook/src/tokenize.rs#L1-L138)
 - [crates/hark-spellbook/src/snap.rs:1-107](../../crates/hark-spellbook/src/snap.rs#L1-L107)
 - [crates/hark-spellbook/src/expander.rs:1-314](../../crates/hark-spellbook/src/expander.rs#L1-L314)
 - [crates/hark-config/src/spellbook.rs:1-82](../../crates/hark-config/src/spellbook.rs#L1-L82)
@@ -118,9 +118,9 @@ The tokenizer splits on whitespace and then on interior ASCII hyphens. It preser
 | `müller café.` | `müller`, `café` | Unicode spans and lowercasing remain valid |
 | `... -- !?` | none | Punctuation-only input is a no-op |
 
-These cases are covered directly by tokenizer tests ([tokenize.rs:63-145](../../crates/hark-spellbook/src/tokenize.rs#L63-L145)). History selection uses the same tokenizer through `snap_to_tokens` and `snapped_text`, converting egui character ranges to token-aligned text so a clipped drag cannot create a correction the matcher will never see ([snap.rs:1-17](../../crates/hark-spellbook/src/snap.rs#L1-L17), [snap.rs:51-107](../../crates/hark-spellbook/src/snap.rs#L51-L107)).
+These cases are covered directly by tokenizer tests ([tokenize.rs:63-137](../../crates/hark-spellbook/src/tokenize.rs#L63-L137)). History selection uses the same tokenizer through `snap_to_tokens` and `snapped_text`, converting egui character ranges to token-aligned text so a clipped drag cannot create a correction the matcher will never see ([snap.rs:1-17](../../crates/hark-spellbook/src/snap.rs#L1-L17), [snap.rs:51-107](../../crates/hark-spellbook/src/snap.rs#L51-L107)).
 
-Sources: [crates/hark-spellbook/src/tokenize.rs:1-145](../../crates/hark-spellbook/src/tokenize.rs#L1-L145), [crates/hark-spellbook/src/snap.rs:1-107](../../crates/hark-spellbook/src/snap.rs#L1-L107)
+Sources: [crates/hark-spellbook/src/tokenize.rs:1-137](../../crates/hark-spellbook/src/tokenize.rs#L1-L137), [crates/hark-spellbook/src/snap.rs:1-107](../../crates/hark-spellbook/src/snap.rs#L1-L107)
 Canonical edge punctuation already adjacent to a matched core is reused rather
 than inserted again. `C++`, `C#`, and `.NET` therefore survive both correction
 passes unchanged, including when the first pass inserts the term through an
@@ -183,7 +183,7 @@ Sources: [crates/hark-spellbook/src/lib.rs:20-178](../../crates/hark-spellbook/s
 
 | Case | Current behavior |
 |---|---|
-| Empty entries, empty text, or punctuation-only text | Identity result with zero replacements ([lib.rs:74-86](../../crates/hark-spellbook/src/lib.rs#L74-L86), [tokenize.rs:125-130](../../crates/hark-spellbook/src/tokenize.rs#L125-L130)) |
+| Empty entries, empty text, or punctuation-only text | Identity result with zero replacements ([lib.rs:74-86](../../crates/hark-spellbook/src/lib.rs#L74-L86), [tokenize.rs:117-122](../../crates/hark-spellbook/src/tokenize.rs#L117-L122)) |
 | Exact alias competes with a phonetic term | Alias wins because explicit user intent runs first and shares the consumed-token set ([lib.rs:98-114](../../crates/hark-spellbook/src/lib.rs#L98-L114)) |
 | Multi-word overlaps | Longer token count wins; canonical terms then use character length as the tiebreaker ([matcher.rs:104-134](../../crates/hark-spellbook/src/matcher.rs#L104-L134)) |
 | Short words, digits, non-Latin text | Exact-only matching; phonetic inference is never forced where Double Metaphone is unreliable ([matcher.rs:29-75](../../crates/hark-spellbook/src/matcher.rs#L29-L75), [matcher.rs:175-185](../../crates/hark-spellbook/src/matcher.rs#L175-L185)) |
@@ -220,3 +220,11 @@ Sources: [crates/hark-spellbook/src/lib.rs:74-178](../../crates/hark-spellbook/s
 The page's **List | Book** switch (saved in egui memory as `hark-spellbook-view-v1`, List by default; see [Configuration](../core/CONFIGURATION.md)) shows the same entries as a book; see [Desktop UI](DESKTOP_UI.md#book-view) for page turning, layout and keyboard. Each term opens with a drop cap in the Spellbook's Violet, then "Also heard as" with its aliases in monospace, then **Edit** and **Delete** ([book.rs](../../crates/hark-app/src/ui/spellbook/book.rs)).
 
 Editing happens where the entry sits. **Edit** opens the term field and the alias editor; **Done** commits a pending term edit the way leaving the field would and closes the entry. Both views call the same `edit_term` and `alias_editor`, so the term still commits on Enter or lost focus, Esc cancels, and at most one entry is open. An open entry pins the book's position, so the spread cannot turn out from under the cursor. Deletes are applied after the book is drawn, as in the list. The pinned add row and the Undo row sit above both views; after an add the book opens to the spread holding the added (or merged) entry and marks it with a **New** chip. An add that came from History returns there first (see [Adding a term from History](#adding-a-term-from-history)), and the book is on that spread the next time the Spellbook is opened ([mod.rs `submit_add`, `edit_term`](../../crates/hark-app/src/ui/spellbook/mod.rs)). Every change returns the page's existing `changed` flag, so saving, the pipeline restart and the Settings-draft mirror are unchanged.
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `a_real_english_word_is_never_rewritten_into_a_term_it_resembles` ([hark-spellbook/src/lib.rs](../../crates/hark-spellbook/src/lib.rs)): ordinary words are left alone.
+- `a_typographic_apostrophe_does_not_take_the_pipeline_down` ([hark-spellbook/src/lib.rs](../../crates/hark-spellbook/src/lib.rs)): a curly apostrophe once stopped dictation.
+- `correcting_twice_changes_nothing_more` ([hark-spellbook/src/lib.rs](../../crates/hark-spellbook/src/lib.rs)): the second pass cannot undo the first.

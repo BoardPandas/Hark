@@ -357,14 +357,6 @@ mod tests {
         d
     }
 
-    /// Both this editor and the row warning say "at least two words" in
-    /// prose. Pin the constant they are describing so the copy on two
-    /// screens cannot quietly start lying if it ever changes.
-    #[test]
-    fn the_trigger_minimum_matches_the_copy() {
-        assert_eq!(MIN_TRIGGER_WORDS, 2);
-    }
-
     #[test]
     fn a_blank_or_one_word_trigger_blocks_save() {
         assert!(draft("").problem(&[]).unwrap().contains("Enter a trigger"));
