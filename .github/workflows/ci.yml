@@ -23,6 +23,13 @@ on:
 permissions:
   contents: read
 
+# CACHES: every rust-cache step below saves on main only (`save-if`). A pull
+# request restores main's caches but never writes its own. One set of PR caches
+# was about 5.6 GB against the repository's 10 GB limit, so GitHub evicted main's:
+# 10 of 40 Windows runs in the 30 days to 2026-12-24 started with no cache and
+# took 12 minutes instead of 4.5. Saving also held the Windows leg open for a
+# median of 2m48.
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -162,6 +169,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: audit
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
@@ -205,6 +213,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: deny
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Pinned, unlike cargo-audit: deny.toml's schema is cargo-deny's own and
       # has changed between releases, so an unrelated upstream release must not
@@ -262,6 +271,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Same reset as the `rust` job. The build-script output to clean is in
       # cargo-llvm-cov's own target directory (target/llvm-cov-target), but the
@@ -412,6 +422,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: rust-checks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # rust-cache prunes the downloaded native libraries but keeps sherpa's
       # build-script output and empty lib directories. Reset both: cleaning

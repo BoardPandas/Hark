@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.13] - 2026-12-24
+
+### Changed
+
+- Checks on pull requests finish sooner, because they no longer push the main branch's build cache out of storage. The app is the same as 0.74.12.
+
 ## [0.74.12] - 2026-12-23
 
 ### Fixed
