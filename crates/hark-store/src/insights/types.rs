@@ -63,7 +63,7 @@ pub struct InsightSummary {
 
 impl InsightSummary {
     pub fn estimated_wpm(&self) -> Option<f64> {
-        (self.audio_ms > 0).then(|| self.timed_words as f64 * 60_000.0 / self.audio_ms as f64)
+        (self.audio_ms > 0).then_some(self.timed_words as f64 * 60_000.0 / self.audio_ms as f64)
     }
 
     pub fn estimated_saved_ms(&self) -> Option<i64> {
