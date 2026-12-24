@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Deepgram meeting price with Spellbook terms (0.74.14, 2026-12-24)
+
+- Reviewed the working tree over `720cb6b`: the price text in `settings/meetings.rs`, `hark-config/src/meeting.rs` and `config/default-config.toml`. No behavior changed and no line citation moved.
+- Updated `features/MEETINGS.md`, `core/CONFIGURATION.md` and `GETTING_STARTED.md`. The global baseline remains `784272c`.
+
 ## Rust 1.101 Clippy fix (0.74.13, 2026-12-24)
 
 - Reviewed the working tree over `720cb6b`: `estimated_wpm` in `hark-store/src/insights/types.rs` uses `then_some` instead of `then`. No behavior changed and no line citation moved.
