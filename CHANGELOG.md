@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.14] - 2026-12-24
+
+### Changed
+
+- CI starts every check at once instead of holding the builds back for the quick ones. The app is the same as 0.74.12.
+
 ## [0.74.12] - 2026-12-23
 
 ### Fixed

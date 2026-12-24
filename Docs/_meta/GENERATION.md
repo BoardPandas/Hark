@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## CI jobs start together (0.74.14, 2026-12-24)
+
+- Reviewed over `720cb6b`: `ci.yml`, where `coverage` and `rust` no longer need `wiring` and `fmt`.
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Spellbook over-correction and the retired OpenAI cleanup model (0.74.10, 2026-12-23)
 
 - Reviewed the working tree over `4fcf2fd`: `hark-spellbook` (new `known.rs` and `data/english_words.txt`, guard in `lib.rs`), `present_terms` in `hark-voice`, and the OpenAI cleanup preset in `hark-config`.

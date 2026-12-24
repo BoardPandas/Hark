@@ -29,6 +29,11 @@ concurrency:
 
 # Linux and Windows start on GitHub. The controller approves a backup
 # separately for each platform, run and retry after a hosting issue.
+#
+# NO JOB HERE `needs` ANOTHER. `coverage` and `rust` used to wait for `wiring`
+# and `fmt`, which put the Windows wiring leg (about a minute) in front of every
+# run to save compile time on the rare run where a guard fails. The run is still
+# red when any job fails; it just reports everything at once.
 jobs:
   # Rule scoping and hook matchers fail SILENTLY when miswired: a rule with a
   # dead glob is indistinguishable from one that simply has not triggered. This
@@ -231,7 +236,6 @@ jobs:
   # job's tests; it needs the same system libraries to build.
   coverage:
     name: coverage (llvm-cov)
-    needs: [wiring, fmt]
     runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -325,7 +329,6 @@ jobs:
     name: clippy + tests (${{ matrix.os }})
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.2"
-    needs: [wiring, fmt]
     runs-on: >-
       ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
           && 'boardpandas-linux-backup' || matrix.runner ||
