@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Silent windows skipped in the Gemini final pass (0.74.23, 2026-12-24)
+
+- Reviewed the working tree over `720cb6b`: `gemini_final.rs` and `silence.rs` in `hark-pipeline/src/meeting`.
+- Updated the Gemini Files section of `features/MEETINGS.md`. The global baseline remains `784272c`.
+
 ## Deepgram meeting price with Spellbook terms (0.74.14, 2026-12-24)
 
 - Reviewed the working tree over `720cb6b`: the price text in `settings/meetings.rs`, `hark-config/src/meeting.rs` and `config/default-config.toml`. No behavior changed and no line citation moved.

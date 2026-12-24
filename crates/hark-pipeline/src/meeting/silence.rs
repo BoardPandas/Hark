@@ -58,6 +58,16 @@ fn floor_mean_square() -> f64 {
     rms * rms
 }
 
+/// Whether one track's `samples` stay under the floor from start to end, for
+/// a caller about to pay for transcribing them. Never `gate_clip`: it drops
+/// quiet speech that a final pass can still hear.
+pub(super) fn window_is_silent(samples: &[i16]) -> bool {
+    let mut track = Loudest::default();
+    track.push(samples);
+    track.close_window();
+    !track.heard()
+}
+
 /// Whether both channels of `chunks` (left = Me, right = Them) stay under
 /// the floor. Stops reading as soon as both channels have been heard, so a
 /// normal meeting costs a few seconds of audio, not the whole file.
@@ -170,6 +180,21 @@ mod tests {
         // 2 LSB RMS is about -84 dBFS, just over the floor; 1 LSB is -90.
         assert!(floor_mean_square() > 1.0);
         assert!(floor_mean_square() < 4.0);
+    }
+
+    #[test]
+    fn a_window_is_judged_by_the_same_floor_including_a_short_tail() {
+        assert!(window_is_silent(&[]));
+        for len in [TEN_SECONDS, WINDOW / 2] {
+            assert!(window_is_silent(&vec![0; len]));
+            assert!(window_is_silent(&tone(1, len)));
+            // 2 LSB is about -84 dBFS, just over the floor.
+            assert!(!window_is_silent(&tone(2, len)));
+        }
+        // Sound only in the last 50 ms, after the last full 100 ms window.
+        let mut tail = vec![0; WINDOW * 3];
+        tail.extend(tone(33, WINDOW / 2));
+        assert!(!window_is_silent(&tail));
     }
 
     #[test]
