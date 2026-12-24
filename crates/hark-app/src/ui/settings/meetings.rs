@@ -277,8 +277,9 @@ impl MeetingsSettings {
             self.deepgram.show(ui);
             ui.label(
                 RichText::new(
-                    "About $0.52 per meeting hour on Deepgram. This key is separate from your \
-                     dictation provider. Without it, meetings keep the Me / Them transcript.",
+                    "About $0.52 per meeting hour on Deepgram, or about $0.67 if the Spellbook has \
+                     any terms. This key is separate from your dictation provider. Without it, \
+                     meetings keep the Me / Them transcript.",
                 )
                 .small()
                 .weak(),

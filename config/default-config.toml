@@ -100,8 +100,8 @@ enabled = true
 system_source = "app"
 live_transcript = true    # rolling transcript in the live pane while recording
 # final_pass = "deepgram" | "none"
-#   deepgram (default) re-transcribe with diarization for Speaker 1/2/3
-#            labels (~$0.52/hour); needs its own Deepgram key
+#   deepgram (default) re-transcribe with diarization for Speaker 1/2/3 labels
+#            (~$0.52/hour, ~$0.67 with Spellbook terms); needs its own Deepgram key
 #   none     keep the live Me/Them transcript as final; no second pass, no cost
 final_pass = "deepgram"
 summary = true             # generate a summary after the final pass

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.14] - 2026-12-24
+
+### Fixed
+
+- Settings → Meetings now gives the right Deepgram price when your Spellbook has terms: about $0.67 per meeting hour, not $0.52. Deepgram charges extra for the Spellbook terms Hark sends with a recording. With an empty Spellbook the price is still about $0.52. Only the text changed; what Hark sends, and what Deepgram charges, is the same as before.
+
 ## [0.74.13] - 2026-12-24
 
 ### Changed

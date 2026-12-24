@@ -24,8 +24,8 @@ pub enum SystemSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum FinalPass {
-    /// Re-transcribe with diarization for Speaker 1/2/3 labels ($0.52/hour,
-    /// see the Speaker labels settings page). Requires its own Deepgram key.
+    /// Re-transcribe with diarization for Speaker 1/2/3 labels ($0.52/hour, $0.67
+    /// with Spellbook terms; see the Speaker labels settings page). Requires its own Deepgram key.
     #[default]
     Deepgram,
     /// Explicit alternative using Gemini Files, one track per five-minute window.
