@@ -584,3 +584,8 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 ## Model download stalls (0.74.26, 2026-12-24)
 
 - The builder's Linux tree passed 28 hark-local-stt and 281 hark-app tests and strict Clippy. The 30-second stall was measured against a loopback server.
+
+## Prepared inserts for meeting transcript replacement (0.74.32, 2026-12-24)
+
+- Updated the Data Storage and Meetings pages to describe prepared statement reuse and empty replacement behavior. The documentation guard passed against baseline `784272c`.
+- All 25 meeting and speaker tests passed. A temporary encrypted, file-backed fixture also verified rollback after an insert failure, isolation between meetings, and an empty replacement when preparing an insert would fail.

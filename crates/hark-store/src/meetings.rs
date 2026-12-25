@@ -273,12 +273,16 @@ impl Store {
             "DELETE FROM meeting_segments WHERE meeting_id = ?1",
             params![id],
         )?;
-        for (s, text) in segments.iter().zip(&encrypted_texts) {
-            tx.execute(
+        if !segments.is_empty() {
+            let mut insert = tx.prepare(
                 "INSERT INTO meeting_segments (meeting_id, start_ms, end_ms, channel, speaker, text) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, s.start_ms, s.end_ms, s.channel, s.speaker, text],
             )?;
+            for (s, text) in segments.iter().zip(&encrypted_texts) {
+                insert.execute(params![
+                    id, s.start_ms, s.end_ms, s.channel, s.speaker, text
+                ])?;
+            }
         }
         tx.execute(
             "UPDATE meetings SET refined = ?1 WHERE id = ?2",

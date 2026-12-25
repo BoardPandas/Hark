@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.32] - 2026-12-24
+
+### Changed
+
+- Hark spends less time saving long meeting transcripts after a final pass or reprocessing.
+
 ## [0.74.26] - 2026-12-24
 
 ### Fixed
