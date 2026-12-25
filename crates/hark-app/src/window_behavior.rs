@@ -19,6 +19,13 @@ fn shown_id() -> egui::Id {
     egui::Id::unique("hark_main_window_shown")
 }
 
+/// A focused root window can still be visible after a tray hide on Wayland,
+/// where winit cannot hide the window.
+pub fn hidden_in_tray(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp(shown_id())) == Some(false)
+        && !ctx.input(|input| input.viewport().focused == Some(true))
+}
+
 /// Keep the clock-relative text of an open window fresh. Call from `App::ui`.
 pub fn tick_clock(ctx: &Context) {
     if ctx.data(|data| data.get_temp(shown_id())) == Some(true) {
@@ -113,6 +120,7 @@ mod tests {
                     let should_hide = close_requested && !exit_on_close && has_tray;
                     let commands = frame(&Context::default(), close_requested, |ctx| {
                         assert_eq!(behavior.handle_close(ctx, &settings, has_tray), should_hide);
+                        assert_eq!(hidden_in_tray(ctx), should_hide);
                     });
                     let expected = if should_hide {
                         vec![
@@ -159,6 +167,7 @@ mod tests {
         );
         assert!(frame(&ctx, true, |ctx| {
             assert!(!behavior.handle_close(ctx, &General::default(), true));
+            assert!(!hidden_in_tray(ctx));
         })
         .is_empty());
     }

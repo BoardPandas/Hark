@@ -616,3 +616,8 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 ## Hidden window repaints (0.74.41, 2026-12-24)
 
 - The builder's Linux tree passed 289 hark-app tests and strict Clippy. Visibility and repaint measurements came from an X11 harness. The owner reported that the native Windows smoke test passed on Dolor using the cloud-only development build at `b530f2a`.
+
+## Settings microphone meter in the tray (0.74.42, 2026-12-24)
+
+- Updated the mapped Desktop UI Settings section and preserved its AUTOGEN markers. Both npm guards, formatting, and strict Linux all-targets Clippy pass. The workspace suite passed 1,635 tests, with 1 ignored.
+- A headless egui regression test observes the meter's 50 ms request with unknown window state, a pause on close to tray, and a return to 50 ms when shown. It also covers a focused window after a tray close. The X11 pass-rate measurements came from a stand-in harness with the overlay fix from PR #44.
