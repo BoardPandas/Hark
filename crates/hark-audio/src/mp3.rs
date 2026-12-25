@@ -19,7 +19,7 @@ use hark_crypto::stream::{
 };
 use hark_crypto::AudioKey;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use mp3lame_encoder::{Bitrate, DualPcm, Encoder as LameEncoder, FlushGap, Mode, MonoPcm, Quality};
@@ -192,19 +192,14 @@ pub fn export_mono_wav_with_key(
 ) -> Result<(), EncodeError> {
     let (pending, file) = PendingFile::new(out)?;
     {
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: spool::SPOOL_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::new(file, spec).map_err(io::Error::other)?;
+        let mut writer = mono_wav_writer(file)?;
         let mut mix = MixSource::open_with_key(src, audio_key)?;
         while let Some((l, r)) = mix.next_chunk()? {
             for s in mix_mono(&l, &r) {
                 writer.write_sample(s).map_err(io::Error::other)?;
             }
         }
+        // Flushes the buffer too, so a full disk is reported here at the latest.
         writer.finalize().map_err(io::Error::other)?;
     }
     pending.commit(out)?;
@@ -494,6 +489,23 @@ fn checked_spool_frames(path: &Path, key: Option<&AudioKey>) -> Result<Option<u6
         return Err(EncodeError::Verify("invalid meeting spool".into()));
     }
     Ok(Some(bytes / 2))
+}
+
+/// Bytes gathered per write of a WAV export, the same as a plaintext spool.
+const WAV_WRITE_BUFFER: usize = 64 * 1024;
+
+/// A mono 16 kHz i16 WAV writer over `out`. hound issues one write per sample,
+/// so `out` has to be buffered. Callers must `finalize()`: it is what flushes
+/// the last buffer and reports its failure; dropping the writer hides it.
+fn mono_wav_writer<W: Write + Seek>(out: W) -> Result<hound::WavWriter<BufWriter<W>>, EncodeError> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: spool::SPOOL_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let out = BufWriter::with_capacity(WAV_WRITE_BUFFER, out);
+    Ok(hound::WavWriter::new(out, spec).map_err(io::Error::other)?)
 }
 
 /// (L + R) / 2. The sum of two `i16`s always fits an `i32`, and halving it

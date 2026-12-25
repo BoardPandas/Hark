@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Buffered WAV exports (0.74.61, 2026-12-25)
+
+- Reviewed over `b96459c`: `crates/hark-audio/src/mp3.rs`, `crates/hark-audio/src/mp3/excerpt.rs`, `crates/hark-audio/src/mp3/tests.rs`, and `crates/hark-audio/tests/wav_export_io.rs`.
+- Updated `features/AUDIO_CAPTURE.md` and `features/MEETINGS.md`. The global baseline remains `784272c`.
+
 ## Release action update (0.74.60, 2026-12-25)
 
 - Reviewed over `8a39ca5`: `.github/workflows/release.yml` pinning `softprops/action-gh-release` v3.1.0.

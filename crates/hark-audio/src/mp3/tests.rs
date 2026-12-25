@@ -654,3 +654,90 @@ fn meeting_audio_prefers_spools_then_archive_then_none() {
     std::fs::remove_file(dir.path().join(ARCHIVE_FILE)).expect("remove");
     assert!(meeting_audio(dir.path()).is_none());
 }
+
+/// An in-memory file that counts write calls, can stall on each one, and is
+/// "full" past `capacity` bytes.
+struct TestDisk {
+    file: io::Cursor<Vec<u8>>,
+    writes: usize,
+    capacity: usize,
+    stall: std::time::Duration,
+}
+
+impl TestDisk {
+    fn new(capacity: usize) -> Self {
+        Self {
+            file: io::Cursor::new(Vec::new()),
+            writes: 0,
+            capacity,
+            stall: std::time::Duration::ZERO,
+        }
+    }
+}
+
+impl Write for &mut TestDisk {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writes += 1;
+        std::thread::sleep(self.stall);
+        if self.file.position() as usize + buf.len() > self.capacity {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        self.file.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for &mut TestDisk {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
+fn write_wav(disk: &mut TestDisk, samples: &[i16]) -> Result<(), EncodeError> {
+    let mut writer = mono_wav_writer(disk)?;
+    for &s in samples {
+        writer.write_sample(s).map_err(io::Error::other)?;
+    }
+    writer.finalize().map_err(io::Error::other)?;
+    Ok(())
+}
+
+#[test]
+fn buffered_wav_is_byte_identical_and_writes_in_blocks_on_a_slow_disk() {
+    let samples = tone(20.0, 440.0, 0.5);
+    let mut plain = io::Cursor::new(Vec::new());
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: spool::SPOOL_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut unbuffered = hound::WavWriter::new(&mut plain, spec).unwrap();
+    for &s in &samples {
+        unbuffered.write_sample(s).unwrap();
+    }
+    unbuffered.finalize().unwrap();
+
+    let mut disk = TestDisk::new(usize::MAX);
+    disk.stall = std::time::Duration::from_millis(1);
+    write_wav(&mut disk, &samples).unwrap();
+    assert!(disk.file.get_ref() == plain.get_ref());
+    // The blocks, plus the partial last one and the two header size fields.
+    let blocks = plain.get_ref().len() / WAV_WRITE_BUFFER;
+    assert!(disk.writes <= blocks + 4, "{} writes", disk.writes);
+}
+
+#[test]
+fn a_full_disk_fails_the_wav_wherever_it_runs_out() {
+    let samples = tone(5.0, 440.0, 0.5);
+    let total = 44 + samples.len() * 2;
+    // Nothing fits; full mid-file; full only when the last buffer is flushed.
+    for capacity in [0, 1000, WAV_WRITE_BUFFER, total - 1] {
+        let error = write_wav(&mut TestDisk::new(capacity), &samples);
+        assert!(error.is_err(), "capacity {capacity} of {total}");
+    }
+    write_wav(&mut TestDisk::new(total), &samples).unwrap();
+}

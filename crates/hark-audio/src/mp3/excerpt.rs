@@ -24,13 +24,7 @@ pub fn export_excerpt_wav_with_key(
 ) -> Result<u64, EncodeError> {
     let mut selected = Selection::new(src, start_ms, end_ms, audio_key)?;
     let (pending, file) = PendingFile::new(out)?;
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: spool::SPOOL_RATE,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut writer = hound::WavWriter::new(file, spec).map_err(io::Error::other)?;
+    let mut writer = mono_wav_writer(file)?;
     let mut frames = 0;
     while let Some(mono) = selected.next()? {
         frames += mono.len() as u64;
