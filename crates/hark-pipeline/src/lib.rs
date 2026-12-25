@@ -31,7 +31,8 @@ pub use state::{advance, Action, Event, PipelineState};
 use hark_config::Settings;
 use hark_stt::SttError;
 use plan::{
-    build_cleanup, build_expander, build_local, inject_settings, live_adapter, window_params,
+    batch_adapter, build_cleanup, build_expander, build_local, inject_settings, live_adapter,
+    window_params,
 };
 use route::fallback_config;
 pub(crate) use route::meeting_chunk_config;
@@ -202,8 +203,8 @@ fn join_within(
 
 /// Build and start the whole pipeline: shared HTTP client, provider adapter,
 /// continuous audio capture, the keyboard hook, and the worker thread.
-/// Blocks only until the pieces are up (the pre-warm request runs on the
-/// worker thread so startup stays fast).
+/// Blocks only until the pieces are up (the pre-warm requests run on threads
+/// of their own, so neither startup nor the first key press waits for them).
 pub fn run(
     settings: &Settings,
     api_key: String,
@@ -256,32 +257,13 @@ fn run_inner(
     let local = build_local(settings);
     let mode = settings.local_stt.mode;
 
-    // Primary mode never contacts a provider, so it must not require a key
-    // (that is the whole point of "I don't want to use a cloud model").
-    let provider = if mode.uses_cloud() {
-        // A ready local fallback earns the cloud a *shorter* leash: the full
-        // 15 s timeout plus on-device decoding would make a rescued dictation
-        // slower than no fallback at all.
-        let fallback_armed = mode == hark_config::LocalMode::Fallback
-            && local.as_ref().is_some_and(|p| p.is_ready());
-        if fallback_armed {
-            let leash_ms = settings.local_stt.fallback_after_ms;
-            log::info!("on-device fallback armed; cloud requests capped at {leash_ms} ms");
-            // The adapter sets a per-request timeout, which replaces the
-            // client's. Building it with the same fixed budget is what keeps
-            // the leash from being stretched back out to the clip-length one.
-            Some(hark_stt::build_with_total_timeout(
-                &fallback_cfg,
-                hark_stt::client_with_timeout(leash_ms)?,
-                leash_ms,
-            )?)
-        } else {
-            Some(hark_stt::build(&fallback_cfg, client.clone())?)
-        }
-    } else {
-        log::info!("local STT is primary; no cloud provider will be contacted");
-        None
-    };
+    let local_ready = local.as_ref().is_some_and(|p| p.is_ready());
+    let provider = batch_adapter(
+        &settings.local_stt,
+        local_ready,
+        &fallback_cfg,
+        client.clone(),
+    )?;
 
     let window = window_params(&settings.audio);
     let (capture, consumer) = hark_audio::start(

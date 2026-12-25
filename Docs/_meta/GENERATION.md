@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Dictation connection warm-up (0.74.37, 2026-12-24)
+
+- Reviewed the working tree over `1690b70`. Updated the architecture and feature pages for non-blocking warm-up and shared connection pooling in Backup mode. The global baseline remains `784272c`.
+
 ## Dictation cache refresh during meetings (0.74.36, 2026-12-24)
 
 - Reviewed the working tree over `6194829` and updated the affected sections in `core/DATA_STORAGE.md`, `core/ARCHITECTURE.md`, `features/DESKTOP_UI.md`, and `operations/RELEASE_AND_PACKAGING.md`.

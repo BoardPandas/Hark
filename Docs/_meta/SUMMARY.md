@@ -595,3 +595,7 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 - Updated Data Storage, Architecture, Desktop UI, and Release and Packaging for the cache change and its test-only SQLite dependency.
 - `npm run check:claude` and `npm run check:docs` passed. The documentation guard checked 17 mapped pages with no drift.
 - The headless regression used a temporary encrypted store and observed zero Home or Insights read commands after a meeting segment. Both caches updated after a saved dictation.
+
+## Dictation connection warm-up (0.74.37, 2026-12-24)
+
+- The builder's Linux tree passed the hark-app, hark-pipeline, hark-stt and hark-voice suites and Rust 1.101 Clippy. Startup timings came from a local mock provider.
