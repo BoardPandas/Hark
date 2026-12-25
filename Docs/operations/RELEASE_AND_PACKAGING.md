@@ -36,7 +36,7 @@ graph TD
     A["Push vX.Y.Z tag"] --> B["Checkout tagged commit"]
     B --> C{"Version matches package.json and Cargo.toml?"}
     C -->|"No"| D["Fail workflow"]
-    C -->|"Yes"| E1["windows-check: fmt, clippy, test"]
+    C -->|"Yes"| E1["windows-check + windows-clippy: fmt, test, clippy"]
     C -->|"Yes"| E2["windows-build: cargo build release hark-app"]
     E1 --> F["windows: sign hark-app.exe"]
     E2 --> F
@@ -131,6 +131,8 @@ Since 0.74.54 sherpa-onnx's unpacked native libraries have a cache of their own,
 
 Since 0.74.55 `audit`, `deny` and `coverage` install their cargo tools as prebuilt binaries through `taiki-e/install-action` instead of compiling them. The action is pinned by commit, and its manifest holds the version and sha256 of every binary. `fallback: none` makes a missing binary fail the job rather than compile it ([ci.yml](../../.github/workflows/ci.yml)).
 
+Since 0.74.56 Windows clippy runs in its own job, `windows-clippy`, beside the Windows tests instead of before them, with its own cache. Clippy never links, so the job points `SHERPA_ONNX_LIB_DIR` at an empty folder and skips the native library download. The check `clippy + tests (windows-latest)` keeps its name and now runs the tests only ([ci.yml](../../.github/workflows/ci.yml)).
+
 Neither new job is repeated in release.yml, which does not re-run `cargo audit` either. Since 0.61.7 the wiring job, on both Ubuntu and Windows, also runs `scripts/commit-hooks.test.mjs`: it builds a throwaway repository with a worktree and asserts the `git commit` hooks judge the repository the commit lands in (the payload's `cwd`, a `cd DIR &&`, or `git -C DIR`), not the main checkout the hook process starts in ([CI workflow](../../.github/workflows/ci.yml)). Since 0.69.0 the Ubuntu leg also runs `scripts/post-push-cleanup.test.mjs`, which pushes to a throwaway bare remote and asserts the post-push hook lists only merged branches and clean worktrees and stays silent when the default branch did not move ([CI workflow](../../.github/workflows/ci.yml)).
 
 Since 0.74.51 both workflows set `CARGO_PROFILE_DEV_DEBUG: "0"`, so CI's test builds carry no debug info: they link faster and the caches are smaller. The two must stay equal, because `rust-cache` hashes the variable into the key that the release check jobs restore. `--release` builds never read it, so the shipped binaries are unchanged ([ci.yml](../../.github/workflows/ci.yml), [release.yml](../../.github/workflows/release.yml)).
@@ -140,9 +142,10 @@ The workflow's default permission is `contents: read`. Only `release` and the fo
 | Job | Runner | Needs | Does |
 |---|---|---|---|
 | `version` | `ubuntu-26.04` | | Verifies the tag and runs the `.claude` wiring guard ([release.yml:106-184](../../.github/workflows/release.yml#L106-L184)) |
-| `windows-check` | `windows-latest` | `version` | fmt, clippy, tests on the Windows cfg ([release.yml](../../.github/workflows/release.yml)) |
+| `windows-check` | `windows-latest` | `version` | fmt, tests on the Windows cfg ([release.yml](../../.github/workflows/release.yml)) |
+| `windows-clippy` | `windows-latest` | `version` | clippy on the Windows cfg ([release.yml](../../.github/workflows/release.yml)) |
 | `windows-build` | `windows-latest` | `version` | Clean release build and separate uploads of `hark-app.exe` and `hark-pq-sign.exe` ([release.yml](../../.github/workflows/release.yml)) |
-| `windows` | `windows-latest` | `windows-check`, `windows-build` | Signs, packages, generates/verifies `.mldsa87.sig` when configured, and attaches the installer + signature ([release.yml](../../.github/workflows/release.yml)) |
+| `windows` | `windows-latest` | `windows-check`, `windows-clippy`, `windows-build` | Signs, packages, generates/verifies `.mldsa87.sig` when configured, and attaches the installer + signature ([release.yml](../../.github/workflows/release.yml)) |
 | `linux-check` | `ubuntu-26.04` | `version` | fmt, clippy, tests on the Linux cfg ([release.yml](../../.github/workflows/release.yml)) |
 | `linux-build` | `ubuntu-24.04` | `version` | Clean release build (`hark-app` + `hark-pq-sign`), `.deb`, `.rpm`, `.tar.gz` and their gates ([release.yml](../../.github/workflows/release.yml)) |
 | `linux` | `ubuntu-26.04` | `linux-check`, `linux-build` | Generates/verifies `.mldsa87.sig` files and attaches the Linux assets ([release.yml](../../.github/workflows/release.yml)) |
@@ -151,7 +154,7 @@ The workflow's default permission is `contents: read`. Only `release` and the fo
 | `macos-check` | `boardpandas-mac-mini` | `version` | fmt, clippy, tests on the macOS cfg ([release.yml](../../.github/workflows/release.yml)) |
 | `macos-build` | `boardpandas-mac-mini` | `version` | Clean release build; uploads `hark-app` and `hark-pq-sign` as separate artifacts ([release.yml](../../.github/workflows/release.yml)) |
 | `macos` | `macos-26` | `macos-check`, `macos-build` | Signs, notarizes, staples, generates/verifies `.mldsa87.sig`, and attaches the DMG + signature ([release.yml](../../.github/workflows/release.yml)) |
-| `release` | `ubuntu-26.04` | `version`, `windows-check`, `linux-check`, `macos-check` | Creates the release object and its notes; every publish job needs it ([release.yml:186-218](../../.github/workflows/release.yml#L186-L218)) |
+| `release` | `ubuntu-26.04` | `version`, `windows-check`, `windows-clippy`, `linux-check`, `macos-check` | Creates the release object and its notes; every publish job needs it ([release.yml:186-218](../../.github/workflows/release.yml#L186-L218)) |
 
 The macOS checks and build each run in a fresh macOS 26 VM on the BoardPandas Mac mini. The signing job (`macos`) runs on GitHub's `macos-26` image, because `codesign` could not build the certificate chain on the Mini's VM and 0.74.10 and 0.74.11 shipped without a Mac package ([release.yml](../../.github/workflows/release.yml)). CI keeps the `macos-26` check name. The CI, release check and build jobs all require `self-hosted`, `macOS`, `ARM64` and `boardpandas-mac-mini`. If the Mini is offline these jobs queue until it returns.
 
@@ -184,7 +187,8 @@ The Windows steps, in order, across the three Windows jobs:
 | `version` | Resolve and verify version | Parses the tag against `^v\d+\.\d+\.\d+$`, then fails the run if it disagrees with `package.json` or the Cargo workspace version ([release.yml:129-158](../../.github/workflows/release.yml#L129-L158)) |
 | `windows-check` | Install Rust | `dtolnay/rust-toolchain`, SHA-pinned with `toolchain: stable`; relies on the workspace `rust-version = "1.100"` floor to error on an older stable ([release.yml:261-270](../../.github/workflows/release.yml#L261-L270)) |
 | `windows-check` | Restore main's CI cache | `Swatinem/rust-cache` with `shared-key: rust-checks` and `save-if: false`: warm from ci.yml's last main run, never written by a tag ([release.yml:272-289](../../.github/workflows/release.yml#L272-L289)) |
-| `windows-check` | Gate on fmt, clippy, tests | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo test`; the signing job `needs` this job, so nothing is signed until they pass ([release.yml:299-309](../../.github/workflows/release.yml#L299-L309)) |
+| `windows-check` | Gate on fmt and tests | `cargo fmt --check` and `cargo test`; the signing job `needs` this job and `windows-clippy`, so nothing is signed until they pass ([release.yml](../../.github/workflows/release.yml)) |
+| `windows-clippy` | Gate on clippy | `cargo clippy --all-targets -- -D warnings` beside `windows-check`, skipping the native sherpa-onnx download via `SHERPA_ONNX_LIB_DIR` ([release.yml](../../.github/workflows/release.yml)) |
 | `windows-build` | Build release binary | `cargo build --release -p hark-app` from a clean, uncached tree, with default features, so every shipped binary has `local-engine` (on-device STT) and `live-stt` (the WebSocket client behind Gemini Live and OpenAI's Live transcribe; `gemini-live` remains as an alias for older build commands) ([release.yml:328-330](../../.github/workflows/release.yml#L328-L330), [hark-app Cargo.toml](../../crates/hark-app/Cargo.toml)) |
 | `windows-build` | Hand the exe to the signing job | `actions/upload-artifact` of `hark-app.exe` alone, kept five days so a failed signing job can be re-run without rebuilding ([release.yml:332-342](../../.github/workflows/release.yml#L332-L342)) |
 | `windows` | Fetch the unsigned exe | `actions/download-artifact` into its own folder under `RUNNER_TEMP`, which fails on a digest mismatch ([release.yml:361-368](../../.github/workflows/release.yml#L361-L368)) |

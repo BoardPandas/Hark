@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Windows clippy in its own job (0.74.56, 2026-12-24)
+
+- Reviewed over `ee48f11`: the new `windows-clippy` jobs in `ci.yml` and `release.yml`, and the release gate that needs them.
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Prebuilt cargo tools in CI (0.74.55, 2026-12-24)
 
 - Reviewed over `bc14bba`: `taiki-e/install-action` in `ci.yml`'s `audit`, `deny` and `coverage` jobs.
