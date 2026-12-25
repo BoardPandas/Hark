@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.61] - 2026-12-25
+
+### Fixed
+
+- Saving meeting audio as WAV, whole or as an excerpt, uses more than 10 times less processor time and finishes much sooner on long meetings. The saved file is the same, and a full disk is still reported without touching a file you saved earlier.
+
 ## [0.74.60] - 2026-12-25
 
 ### Changed
