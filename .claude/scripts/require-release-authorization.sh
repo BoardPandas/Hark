@@ -20,6 +20,18 @@ set -u
 
 HOOK_INPUT=$(cat)
 
+# This runs on EVERY Bash call, and the parser below starts node twice to read one
+# field. Leave first when the payload holds no word that a deploy needs.
+#
+# KEEP IN STEP WITH `segment_deploys`: each command it matches must contain one of
+# these words, or the gate goes quiet for that command.
+# scripts/commit-hooks.test.mjs fails if a program listed there has no blocked
+# example. `\u00` is here because an encoder may spell a letter that way.
+case "$HOOK_INPUT" in
+  *push*|*release*|*deploy*|*publish*|*railway*|*--prod*|*apply*|*upgrade*|*'\u00'*) ;;
+  *) exit 0 ;;
+esac
+
 . "$(dirname "${BASH_SOURCE[0]}")/_json-parser.sh"
 
 CMD=$(json_field "$HOOK_INPUT" tool_input.command)
@@ -127,7 +139,8 @@ is_release_command() {
 # arrives as positional arguments.
 #
 # ADD THIS PROJECT'S DEPLOY COMMAND HERE. The list travels with the repo, so
-# keep it accurate rather than broad.
+# keep it accurate rather than broad. Then add a word from it to the `case` at the
+# top of this file, or the gate exits before it gets here.
 segment_deploys() {
   local prog
 

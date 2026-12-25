@@ -12,6 +12,12 @@
 # verdict built from a command that did not work.
 # (LL-G kb/bash/validate-api-reads-before-deriving-terminal-state.md)
 
+# Runs after every git command, and the parser it sources starts node four times.
+# Nothing below can matter unless the payload mentions a push (`\u00`: an encoder
+# may spell a letter that way).
+HOOK_INPUT=$(cat)
+case "$HOOK_INPUT" in *push*|*'\u00'*) ;; *) exit 0 ;; esac
+
 . "$(dirname "$0")/_git-commit-filter.sh"
 . "$(dirname "$0")/_hook-context.sh"
 
@@ -22,7 +28,7 @@ REMOTE=origin
 # later push of some other branch does not re-list what the main push already listed.
 PUSH_WINDOW=120
 
-read_hook_input
+read_hook_input <<<"$HOOK_INPUT"
 
 # Text first, as a cheap filter. Codex has no handler-level `if`, so there this
 # script runs on every Bash call. The text says only that a push was attempted; the

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.44] - 2026-12-24
+
+### Changed
+
+- Development tooling only: the checks that run around every agent shell command are about 25 times cheaper. The app is the same as 0.74.43.
+
 ## [0.74.43] - 2026-12-24
 
 ### Changed

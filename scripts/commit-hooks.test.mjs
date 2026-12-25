@@ -21,7 +21,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync, execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, realpathSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -323,4 +323,69 @@ test("the here-string block points at a message file that can exist in a worktre
   const r = runHook("check-commit-herestring.sh", { command: "git commit -F - @'\nmsg\n'@", cwd: wt });
   assertBlocks(r, "here-string syntax", /here-string/);
   assert.doesNotMatch(r.stderr, /\.git\/CLAUDE_COMMIT_MSG/, "in a worktree .git is a file");
+});
+
+// ---- require-release-authorization.sh: the production-deploy gate.
+//
+// It leaves early when the payload holds no deploy word, so the thing to prove is
+// that the early exit never lets a deploy through.
+
+const GATE = join(SCRIPTS, "require-release-authorization.sh");
+const releaseGate = (input) =>
+  spawnSync(BASH, [GATE.replace(/\\/g, "/")], {
+    cwd: main,
+    env,
+    encoding: "utf8",
+    input: typeof input === "string" ? input : JSON.stringify(input),
+  });
+const bash = (command) => ({ tool_name: "Bash", tool_input: { command } });
+
+// One entry per program in the gate's `segment_deploys`.
+const DEPLOYS = {
+  git: ["git push origin v1.2.3", "git push --follow-tags", "git -C /repo push origin refs/tags/v1"],
+  gh: ["gh release create v1.2.3", "gh release delete v1", "gh workflow run release.yml"],
+  wrangler: ["wrangler deploy", "wrangler publish"],
+  railway: ["railway up", "railway redeploy"],
+  vercel: ["vercel --prod"],
+  fly: ["fly deploy"],
+  flyctl: ["flyctl deploy"],
+  terraform: ["terraform apply"],
+  kubectl: ["kubectl apply -f prod.yaml"],
+  helm: ["helm upgrade app ./chart -n prod"],
+  npm: ["npm run deploy:prod"],
+  pnpm: ["pnpm deploy:prod"],
+  yarn: ["yarn deploy:prod"],
+};
+
+test("every program the release gate lists has a blocked example here", () => {
+  const body = readFileSync(GATE, "utf8").match(/^segment_deploys\(\) \{[\s\S]*?^\}/m)[0];
+  const listed = [...body.matchAll(/^ {4}([a-z][a-z|]*)\)/gm)].flatMap(([, names]) => names.split("|"));
+  assert.ok(listed.length > 5, "could not read the program list out of segment_deploys");
+  assert.deepEqual(listed.sort(), Object.keys(DEPLOYS).sort());
+});
+
+test("the release gate blocks every deploy it lists, and says why", () => {
+  for (const command of Object.values(DEPLOYS).flat()) {
+    const r = releaseGate(bash(`cd /repo && ${command}`));
+    assert.equal(r.status, 2, command);
+    assert.match(r.stderr, /RELEASE_AUTHORIZED_BY/, command);
+  }
+});
+
+test("a letter spelled as a JSON escape does not slip past the release gate", () => {
+  const r = releaseGate('{"tool_input":{"command":"git \\u0070ush origin v1.2.3"}}');
+  assert.equal(r.status, 2);
+});
+
+test("the release gate leaves ordinary commands and authorised releases alone", () => {
+  for (const command of [
+    "ls -la",
+    "cargo test --workspace",
+    "git status",
+    "git push origin main",
+    "echo 'wrangler deploy'",
+    "RELEASE_AUTHORIZED_BY=chaz git push origin v1.2.3",
+  ]) {
+    assert.equal(releaseGate(bash(command)).status, 0, command);
+  }
 });
