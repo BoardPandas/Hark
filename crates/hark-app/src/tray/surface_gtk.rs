@@ -39,8 +39,9 @@ use tray_icon::TrayIconBuilder;
 const PUMP: Duration = Duration::from_millis(50);
 
 pub(super) struct Surface {
-    /// Dropping this stops the GTK thread and removes the tray icon.
-    updates: Sender<TrayUpdate>,
+    /// Dropping this stops the GTK thread and removes the tray icon. An
+    /// `Option` only so `Drop` can let go of it before joining.
+    updates: Option<Sender<TrayUpdate>>,
     /// Joined on drop so the icon is gone before the process continues to
     /// exit; a detached thread could outlive the panel's redraw and leave a
     /// ghost icon until the panel next refreshed.
@@ -49,6 +50,10 @@ pub(super) struct Surface {
 
 impl Drop for Surface {
     fn drop(&mut self) {
+        // The sender must go before the join: the thread ends only once the
+        // channel disconnects, and fields drop after this body returns, so
+        // joining first waits forever and Hark never exits.
+        drop(self.updates.take());
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -104,7 +109,7 @@ impl Surface {
 
         match ready_rx.recv() {
             Ok(Ok(())) => Ok(Surface {
-                updates,
+                updates: Some(updates),
                 thread: Some(thread),
             }),
             Ok(Err(e)) => {
@@ -119,7 +124,11 @@ impl Surface {
     /// is gone; the tray is already absent, so there is nothing to retry and
     /// the in-window footer remains the authoritative status surface.
     pub(super) fn apply(&mut self, update: TrayUpdate) {
-        if self.updates.send(update).is_err() {
+        let sent = self
+            .updates
+            .as_ref()
+            .is_some_and(|tx| tx.send(update).is_ok());
+        if !sent {
             log::warn!("tray update dropped: the GTK thread is no longer running");
         }
     }
@@ -184,5 +193,36 @@ fn apply_on_gtk_thread(
         } => {
             let _ = (start_enabled, stop_label, stop_enabled);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Quitting drops the `Surface` on the main thread, so a drop that never
+    /// returns keeps the whole process alive, single-instance lock included.
+    #[test]
+    fn dropping_the_surface_stops_its_thread() {
+        // A plain thread that, like `pump`, ends only on disconnect: this is
+        // about the teardown order, and needs neither GTK nor a display.
+        let (updates, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || while rx.recv().is_ok() {});
+        let surface = Surface {
+            updates: Some(updates),
+            thread: Some(thread),
+        };
+
+        // Dropped on a detached helper, so a regression fails the assert below
+        // instead of hanging the test run. The timeout only bounds that wait.
+        let (done_tx, done_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(surface);
+            let _ = done_tx.send(());
+        });
+        assert!(
+            done_rx.recv_timeout(Duration::from_secs(10)).is_ok(),
+            "dropping the tray surface never returned"
+        );
     }
 }

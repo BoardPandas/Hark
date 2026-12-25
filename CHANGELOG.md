@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.38] - 2026-12-24
+
+### Fixed
+
+- Quitting Hark on Linux now releases the tray thread and lets the app open again.
+
 ## [0.74.37] - 2026-12-24
 
 ### Fixed
