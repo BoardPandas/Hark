@@ -599,3 +599,7 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 ## Dictation connection warm-up (0.74.37, 2026-12-24)
 
 - The builder's Linux tree passed the hark-app, hark-pipeline, hark-stt and hark-voice suites and Rust 1.101 Clippy. Startup timings came from a local mock provider.
+
+## Linux tray shutdown (0.74.38, 2026-12-24)
+
+- On the builder's Linux tree, 282 hark-app tests and Rust 1.101 Clippy passed. A private X11/D-Bus harness exercised the tray module.

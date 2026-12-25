@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Linux tray shutdown (0.74.38, 2026-12-24)
+
+- Reviewed the working tree over `29a3084`. Documented the tray shutdown order in `features/DESKTOP_UI.md`. The global baseline remains `784272c`.
+
 ## Dictation connection warm-up (0.74.37, 2026-12-24)
 
 - Reviewed the working tree over `1690b70`. Updated the architecture and feature pages for non-blocking warm-up and shared connection pooling in Backup mode. The global baseline remains `784272c`.
