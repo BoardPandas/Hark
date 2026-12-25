@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Gemini dictation HTTP warm-up (0.74.40, 2026-12-24)
+
+- Reviewed the working tree over `67d1389`. Updated the architecture, glossary and feature pages for the startup rule that follows the finished-clip and cleanup routes. The global baseline remains `784272c`.
+
 ## Meeting notes presence in summaries (0.74.39, 2026-12-24)
 
 - Reviewed the working tree over `ee38eca` and the four summary projections in `crates/hark-store/src/meetings.rs`.

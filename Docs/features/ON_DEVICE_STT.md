@@ -120,15 +120,15 @@ would dominate release-to-inject latency, which is the product.
 **It is loaded when the pipeline starts, not on first use.** In Backup
 (`fallback`) and Primary mode with the model on disk, the worker asks a
 short-lived helper thread, `hark-local-preload`, to read the model in as soon as
-it starts, and leaves the network connection to a second helper,
-`hark-prewarm`. The worker waits for neither, so a key pressed meanwhile starts
+it starts. Any HTTP warm-up runs on a separate `hark-prewarm` thread. The
+worker waits for neither helper, so a key pressed meanwhile starts
 recording at once. The first dictation in Primary, or the first rescue in
 Backup, then finds the engine already loaded and skips the cold load, which the
 code puts at about 1.2 s. Off never loads anything, and a model that is not
 downloaded has nothing to load
 ([local.rs:17-23](../../crates/hark-pipeline/src/local.rs#L17-L23),
 [local.rs:150-166](../../crates/hark-pipeline/src/local.rs#L150-L166),
-[worker.rs:132-150](../../crates/hark-pipeline/src/worker.rs#L132-L150)).
+[worker.rs:132-153](../../crates/hark-pipeline/src/worker.rs#L132-L153)).
 
 The slot that holds the engine has three states: empty, loading, and loaded. A
 dictation that needs the engine while the preload is still running waits for it

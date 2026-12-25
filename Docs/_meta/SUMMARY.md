@@ -608,3 +608,7 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 
 - Updated the schema section of `core/DATA_STORAGE.md` and the storage section of `features/MEETINGS.md`. Existing AUTOGEN markers and the global baseline `784272c` are preserved.
 - `npm run check:claude` and `npm run check:docs` passed. The docs guard checked 17 mapped pages and found zero drift.
+
+## Gemini dictation HTTP warm-up (0.74.40, 2026-12-24)
+
+- On Linux, the eight focused warm-up tests passed. Loopback measured one fewer Gemini speech GET with no HTTP cleanup and with separate HTTP cleanup. Shared-base cleanup and OpenAI Live REST fallback each sent one GET. The workspace passed 1,639 tests with one real-model test ignored. Formatting, strict Clippy and both documentation guards passed.

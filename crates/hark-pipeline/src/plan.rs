@@ -132,9 +132,8 @@ pub(crate) fn build_cleanup(
         }
     };
 
-    // Second pre-warm only when the cleanup endpoint differs from the STT
-    // one (base-URL comparison; a same-host false positive just costs one
-    // harmless extra GET).
+    // A shared base URL relies on the speech warm-up. A different base URL
+    // gets its own GET, even if it happens to be on the same host.
     let prewarm_url = (settings.provider.resolved_base_url().as_deref()
         != Some(resolved.base_url.as_str()))
     .then(|| resolved.base_url.clone());
@@ -254,4 +253,16 @@ pub(crate) fn inject_settings(inject: &hark_config::Inject) -> InjectSettings {
         paste_restore_delay_ms: inject.paste_restore_delay_ms,
         clipboard_retries: inject.clipboard_retries,
     }
+}
+
+/// The blocking HTTP base URL used by the finished-clip route or by cleanup
+/// when it shares that URL. Gemini replays over WebSockets, so only a resolved
+/// cleanup plan that relies on the shared warm-up can use this HTTP connection.
+pub(crate) fn speech_prewarm_url(
+    fallback: &ProviderConfig,
+    cleanup: Option<&worker::CleanupPlan>,
+) -> Option<String> {
+    let shared_cleanup = cleanup.is_some_and(|plan| plan.prewarm_url.is_none());
+    (fallback.kind != hark_stt::ProviderKind::GeminiLive || shared_cleanup)
+        .then(|| fallback.base_url.clone())
 }

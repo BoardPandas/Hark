@@ -56,8 +56,8 @@ pub(crate) struct CleanupPlan {
     /// Output longer than this multiple of the input word count is discarded
     /// and the uncleaned transcript injected; 0 disables the check.
     pub max_expansion_ratio: f32,
-    /// Set only when the cleanup endpoint differs from the STT one, so the
-    /// first cleaned dictation also skips a cold TLS handshake.
+    /// A separate warm-up URL when cleanup differs from the speech base URL.
+    /// Otherwise the cleanup plan relies on the shared warm-up.
     pub prewarm_url: Option<String>,
 }
 
@@ -88,8 +88,8 @@ pub(crate) struct Worker {
     pub expander: Expander,
     /// Optional voice cleanup between spellbook pass 1 and injection.
     pub cleanup: Option<CleanupPlan>,
-    /// Base URL to pre-warm (DNS + TCP + TLS) before the first dictation.
-    pub prewarm_url: String,
+    /// Base URL to warm for HTTP transcription or shared-base HTTP cleanup.
+    pub prewarm_url: Option<String>,
     /// The shared HTTP client (same instance the provider adapter holds),
     /// used only for the pre-warm requests.
     pub client: reqwest::blocking::Client,
@@ -136,10 +136,13 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
     if let Some(plan) = worker.local.as_mut() {
         plan.start_preload(worker.control.clone());
     }
-    // Primary-mode never issues a cloud request, so warming a connection to a
-    // provider we will not call would just be a pointless network round trip.
-    if worker.provider.is_some() {
-        start_prewarm(&worker, &worker.prewarm_url);
+    // Primary has no cloud STT adapter; keep its existing speech warm-up gate.
+    if let Some(url) = worker
+        .prewarm_url
+        .as_deref()
+        .filter(|_| worker.provider.is_some())
+    {
+        start_prewarm(&worker, url);
     }
     if let Some(url) = worker
         .cleanup
