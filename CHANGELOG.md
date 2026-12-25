@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.53] - 2026-12-24
+
+### Fixed
+
+- Linux checks no longer wait up to ten minutes for a slow Ubuntu package mirror. The app is the same as 0.74.52.
+
 ## [0.74.52] - 2026-12-24
 
 ### Changed

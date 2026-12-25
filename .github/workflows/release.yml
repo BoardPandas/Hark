@@ -706,10 +706,10 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
-      # Same list as ci.yml's Linux leg and linux-build below; keep all three
-      # in step. The isolated PipeWire socket tests load protocol-native at
-      # runtime; its modules package is not pulled in by -dev with no
-      # recommends.
+      # Same list as ci.yml's (.github/actions/linux-packages) and linux-build
+      # below; keep all three in step. The isolated PipeWire socket tests load
+      # protocol-native at runtime; its modules package is not pulled in by -dev
+      # with no recommends.
       - name: Install build dependencies
         run: |
           sudo apt-get update

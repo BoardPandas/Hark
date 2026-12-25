@@ -1109,6 +1109,7 @@ pages:
       - "package.json"
       - "Cargo.toml"
       - ".github/workflows/ci.yml"
+      - ".github/actions/linux-packages/action.yml"
       - "deny.toml"
     sections:
       - id: hark_13_release_packaging_overview
@@ -1132,6 +1133,7 @@ pages:
         source_files:
           - ".github/workflows/release.yml"
           - ".github/workflows/ci.yml"
+          - ".github/actions/linux-packages/action.yml"
           - "deny.toml"
         diagrams_needed: false
         diagram_types: []
