@@ -43,3 +43,9 @@ Agents here spent 43% to 67% of their time waiting on tools (measured 2026-11-09
 - **Run anything over about 20 seconds in the background** (`run_in_background: true` in Claude Code): cargo builds and tests, big downloads, long scripts. Keep working; you are told when it ends, so do not `sleep` for it.
 - **Never send a quick read after a slow command in the same message.** It waits for the slow one: 61 of 65 did, for 7,010 seconds in total. Start the slow one in the background first.
 - **Never watch CI in the foreground.** Two `gh run watch` calls blocked one session for 872 seconds. Use `watch_pull_request` for a PR if you have it; otherwise watch in the background.
+
+## Build output
+
+- **In a fresh worktree or scratch copy, run `bash scripts/seed-target.sh` before the first `cargo` command.** It reflinks the ~500 compiled dependencies from another checkout for about one CPU second, so only Hark's crates compile. A session that starts in a worktree gets it from a `SessionStart` hook; a subagent's worktree does not.
+- After a `Cargo.lock` change passes its checks, `bash scripts/seed-target.sh --save` refreshes the copy that outlives the worktree.
+- **Never point two checkouts at one `CARGO_TARGET_DIR`.** Workspace crates hash the same in both, so Cargo treats the other checkout's build as fresh and tests its code, not yours (reproduced on Cargo 1.100).

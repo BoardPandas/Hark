@@ -69,6 +69,12 @@
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/scripts/session-start-kb-check.sh",
             "statusMessage": "Surfacing LL-G / BP knowledge-base reminder..."
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/seed-target.sh",
+            "timeout": 60,
+            "statusMessage": "Reusing compiled dependencies from another checkout..."
           }
         ]
       }

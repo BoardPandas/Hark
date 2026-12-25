@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.48] - 2026-12-24
+
+### Changed
+
+- Development tooling: a new git worktree reuses the compiled dependencies of another checkout, so an agent's first build there compiles only Hark's own crates. `scripts/seed-target.sh` does the copy, a `SessionStart` hook runs it for sessions that start in a worktree, and the builder agent runs it in its own. It needs a filesystem with reflinks (XFS, btrfs) and does nothing elsewhere.
+
 ## [0.74.47] - 2026-12-24
 
 ### Changed
