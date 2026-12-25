@@ -5,6 +5,11 @@
 - Reviewed the follow-up over `e34ed00`. Rust and coverage jobs start alongside the wiring and formatting jobs, and all Rust cache writers are restricted to `main`. The two live-drain regression tests now run with I/O enabled and the timer disabled.
 - Updated Release and Packaging and Transcription. The global baseline remains `784272c`.
 
+## Silent windows skipped in the Gemini final pass (0.74.23, 2026-12-24)
+
+- Reviewed the working tree over `720cb6b`: `gemini_final.rs` and `silence.rs` in `hark-pipeline/src/meeting`.
+- Updated the Gemini Files section of `features/MEETINGS.md`. The global baseline remains `784272c`.
+
 ## Test purge (0.74.22, 2026-12-24)
 
 - Reviewed the working tree over `1bac155`: 59 tests deleted and 44 trimmed or merged across the workspace, and time limits loosened or rewritten in tests that failed on a loaded machine. No product code changed. `Cargo.toml` gained a dev-profile block that optimises the audio libraries for tests.

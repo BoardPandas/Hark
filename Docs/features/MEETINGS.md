@@ -257,6 +257,14 @@ exports preserve that scope
 ([gemini_final.rs](../../crates/hark-pipeline/src/meeting/gemini_final.rs),
 [export.rs](../../crates/hark-meeting/src/export.rs)).
 
+A window with no sound in it is never uploaded: `window_is_silent` applies the
+silent-recording floor (loudest 100 ms under -85 dBFS) to one track's window, and
+a silent one counts as a success with no segments. Later windows keep their
+number and times. The floor is far below the live transcript's speech gate on
+purpose. Speech too quiet for that gate is dropped from the live transcript, so
+this pass is the only place it can appear
+([silence.rs](../../crates/hark-pipeline/src/meeting/silence.rs)).
+
 Uploads use the resumable Files API, then a structured Interactions request with
 `store: false`. Hark allocates a content-free file name before sending audio,
 validates the finalized name, rejects redirected or off-origin upload locations,

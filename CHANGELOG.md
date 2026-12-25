@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI starts builds and coverage alongside formatting and wiring checks. Pull requests restore shared build caches and only `main` saves them, reducing cache churn and Windows rebuilds.
 - The Gemini and OpenAI live-drain tests use a runtime with its timer disabled, so a timer regression fails regardless of machine load.
 
+## [0.74.23] - 2026-12-24
+
+### Changed
+
+- The optional Gemini transcript after a call no longer uploads five-minute stretches of a track that contain no sound, such as a microphone muted on the headset itself. You no longer pay Gemini for them. Quiet speech is still sent.
+
 ## [0.74.22] - 2026-12-24
 
 **Known gaps:** nothing tests the update check's own decision that a release is newer than the version you have. The two tests that seemed to only compared version numbers, so they are gone.
