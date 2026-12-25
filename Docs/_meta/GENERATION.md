@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Release action update (0.74.60, 2026-12-25)
+
+- Reviewed over `8a39ca5`: `.github/workflows/release.yml` pinning `softprops/action-gh-release` v3.1.0.
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Local data protection and cleanup (0.74.59, 2026-12-25)
 
 - Reviewed the working tree over `c474b9b` and updated 17 mapped pages. The global baseline remains `784272c`.
