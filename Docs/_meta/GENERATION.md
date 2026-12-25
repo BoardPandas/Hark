@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Model download stalls (0.74.26, 2026-12-24)
+
+- Reviewed the working tree over `ff3f72f`. Updated `features/ON_DEVICE_STT.md` for stalled downloads, cancellation and resume. The global baseline remains `784272c`.
+
 ## Silent windows skipped in the Gemini final pass (0.74.23, 2026-12-24)
 
 - Reviewed the working tree over `720cb6b`: `gemini_final.rs` and `silence.rs` in `hark-pipeline/src/meeting`.

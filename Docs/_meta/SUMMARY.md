@@ -580,3 +580,7 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 
 - Updated the release job table and CI runner notes in `operations/RELEASE_AND_PACKAGING.md`.
 - `npm run check:claude` and `npm run check:docs` passed. Both workflow files passed actionlint with the Mini and Ubuntu 26.04 labels declared.
+
+## Model download stalls (0.74.26, 2026-12-24)
+
+- The builder's Linux tree passed 28 hark-local-stt and 281 hark-app tests and strict Clippy. The 30-second stall was measured against a loopback server.
