@@ -14,6 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
+/// How long the download server may send nothing before the download gives up
+/// with its partial files kept. Also the longest a Cancel can take, because
+/// the worker cannot see the flag while it waits for data.
+const DOWNLOAD_STALL_TIMEOUT_MS: u64 = 30_000;
+
 /// Where the download is in its lifecycle.
 pub enum Phase {
     /// Nothing running. The model may or may not be on disk; ask `status()`.
@@ -84,7 +89,10 @@ impl ModelDownload {
         if self.is_busy() {
             return;
         }
-        let client = match hark_stt::shared_client() {
+        // Not `shared_client`: its 15 s is tuned for dictation, too short a
+        // pause to give up on here. On a blocking client this is a limit per
+        // read, not on the whole transfer.
+        let client = match hark_stt::client_with_timeout(DOWNLOAD_STALL_TIMEOUT_MS) {
             Ok(c) => c,
             Err(e) => {
                 self.phase = Phase::Failed(format!("cannot start the download: {e}"));

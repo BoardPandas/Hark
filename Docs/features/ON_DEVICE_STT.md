@@ -65,6 +65,16 @@ check on every file, including `tokens.txt` ([download.rs](../../crates/hark-loc
 prevents upstream `main` weight changes from breaking fresh downloads while
 matching existing users' 2026-07-21 baseline weights byte for byte.
 
+A server that stays connected but sends nothing for 30 s ends the download with
+"The server stopped responding", and the partial file is kept, so one click on
+**Resume download** continues it
+([model_download.rs:17-20](../../crates/hark-app/src/model_download.rs#L17-L20)).
+There is no limit on the whole transfer, so a slow link can take as long as it
+needs. Cancel is immediate while data is arriving. During a silence it takes
+effect when the 30 s run out, because the worker cannot see the flag while it
+waits for the network; the result is still reported as cancelled, not as a
+failure ([download.rs:235-257](../../crates/hark-local-stt/src/download.rs#L235-L257)).
+
 `greedy_search` is not a tuning choice ([engine.rs:83](../../crates/hark-local-stt/src/engine.rs#L83)). `modified_beam_search` with hotwords is
 the open [sherpa-onnx #3267](https://github.com/k2-fsa/sherpa-onnx/issues/3267)
 hallucination bug; Hark never needs it because the spellbook's phonetic
@@ -187,7 +197,7 @@ section says so plainly instead of offering a toggle that cannot work
 ```
 hark-local-stt/
   model.rs     ModelSpec, pinned commit URL + file sizes + mandatory sha512, on-disk status
-  download.rs  streaming resumable download, progress, cancel, verify
+  download.rs  streaming resumable download, progress, cancel, stall limit, verify
   engine.rs    LocalEngine (behind `engine`): sherpa-onnx offline transducer
 hark-pipeline/
   local.rs           LocalPlan (resident engine, preloaded at start) + the cloud/local policy
@@ -211,12 +221,15 @@ with a stand-in instead of the real model
 - **Never `.bytes()` a model file.** `hark-update` buffers its small installer
   that way; doing the same to a 652 MB encoder is a 652 MB RAM spike. The
   downloader streams to disk.
-- **The shared HTTP client's 15 s timeout must be overridden per download
-  request**, or every model download dies at 15 seconds.
-- **`Accept-Encoding: identity` on download requests** ([download.rs:139](../../crates/hark-local-stt/src/download.rs#L139)). A compressed transfer
+- **Never put a request-level `.timeout()` on a model download.** On reqwest's
+  blocking client the client-level timeout covers the wait for headers and then
+  each read, so it is a limit on silence. A request-level timeout replaces it
+  with one deadline for the whole body. A 2 h deadline here used to let a silent
+  server block Cancel for up to 2 hours ([download.rs:8-12](../../crates/hark-local-stt/src/download.rs#L8-L12)).
+- **`Accept-Encoding: identity` on download requests** ([download.rs:140](../../crates/hark-local-stt/src/download.rs#L140)). A compressed transfer
   makes `Content-Length` disagree with the bytes written, which silently breaks
   resume arithmetic.
-- **A `200` response to a `Range` request means the server ignored it** ([download.rs:155-161](../../crates/hark-local-stt/src/download.rs#L155-L161)). Append
+- **A `200` response to a `Range` request means the server ignored it** ([download.rs:155-163](../../crates/hark-local-stt/src/download.rs#L155-L163)). Append
   in that case and you corrupt the file; the downloader restarts from zero.
 - **`.part` suffixes must be additive, not `with_extension`.** `with_extension`
   would turn `encoder.int8.onnx` into `encoder.int8.part` and collide across
