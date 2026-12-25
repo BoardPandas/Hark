@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Cached Ubuntu packages in CI (0.74.53, 2026-12-24)
+
+- Reviewed over `ef8a1b5`: the new `.github/actions/linux-packages` action and the two `ci.yml` jobs that use it. `_toc.yaml` maps the action.
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Dev profile debug info (0.74.52, 2026-12-24)
 
 - Reviewed the working tree over `accdc74`: `[profile.dev]` and `"*" = { debug = false }` in `[profile.dev.package]` in the root `Cargo.toml`.
