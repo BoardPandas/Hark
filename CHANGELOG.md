@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.36] - 2026-12-24
+
+### Changed
+
+- Home and Insights keep showing your dictation history and stats as live meeting transcripts arrive, without reloading them for each meeting segment.
+
 ## [0.74.32] - 2026-12-24
 
 ### Changed
