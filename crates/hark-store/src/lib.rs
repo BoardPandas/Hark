@@ -23,10 +23,12 @@ use thiserror::Error;
 
 mod crypto;
 mod meetings;
+mod search;
 pub use meetings::{
     MeetingDetail, MeetingSegment, MeetingSummary, NameSource, NewMeeting, SpeakerName,
     StoredSegment,
 };
+pub use search::EntrySearch;
 mod insights;
 pub use insights::{
     DailyActivity, InsightCoverage, InsightSummary, Insights, InsightsRequest, PhraseCount,
@@ -73,6 +75,8 @@ pub enum StoreError {
     Crypto(#[from] hark_crypto::CryptoError),
     #[error("database is encrypted at rest and cannot be opened without its storage key")]
     EncryptedWithoutKey,
+    #[error("search cancelled")]
+    Cancelled,
     #[error(
         "database schema version {found} is newer than this build supports (max {supported}); \
          upgrade Hark before opening this database"
@@ -343,6 +347,18 @@ impl Store {
         limit: u32,
         offset: u32,
     ) -> Result<Vec<Entry>, StoreError> {
+        self.entries_until(search, limit, offset, &|| false)
+    }
+
+    /// [`Store::entries`], failing with [`StoreError::Cancelled`] at the next
+    /// row once `cancelled` turns true (a search decrypts row by row).
+    fn entries_until(
+        &self,
+        search: Option<&str>,
+        limit: u32,
+        offset: u32,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<Entry>, StoreError> {
         const COLS: &str = "id, ts_ms, raw_text, final_text, voice, stt_provider, \
                             stt_model, cleanup_model, invocation, stt_ms, cleanup_ms, total_ms, \
                             delivered";
@@ -374,6 +390,9 @@ impl Store {
                 let mut matched = Vec::new();
                 let mut skipped = 0u32;
                 while let Some(row) = rows.next()? {
+                    if cancelled() {
+                        return Err(StoreError::Cancelled);
+                    }
                     let mut entry = map(row)?;
                     self.decrypt_entry(&mut entry)?;
                     if entry.raw_text.to_lowercase().contains(&needle)
@@ -443,6 +462,15 @@ impl Store {
 
     /// Total entries matching `search` (same semantics as [`Store::entries`]).
     pub fn entry_count(&self, search: Option<&str>) -> Result<u64, StoreError> {
+        self.entry_count_until(search, &|| false)
+    }
+
+    /// [`Store::entry_count`], cancellable like [`Store::entries_until`].
+    fn entry_count_until(
+        &self,
+        search: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<u64, StoreError> {
         let query = search.map(str::trim).filter(|s| !s.is_empty());
         if self.cipher.is_encrypted() {
             if let Some(q) = query {
@@ -453,6 +481,9 @@ impl Store {
                 let mut rows = stmt.query([])?;
                 let mut count = 0u64;
                 while let Some(row) = rows.next()? {
+                    if cancelled() {
+                        return Err(StoreError::Cancelled);
+                    }
                     let raw = self
                         .cipher
                         .decrypt(&row.get::<_, String>(0)?, crypto::AAD_ENTRIES_RAW)?;

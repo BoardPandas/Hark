@@ -24,7 +24,7 @@ members = [
 # Kept in lockstep with package.json (the release source of truth): the built
 # binary reports this via env!("CARGO_PKG_VERSION"), and the update checker
 # compares it against GitHub release tags. release.yml fails if they drift.
-version = "0.74.65"
+version = "0.74.66"
 edition = "2021"
 # Minimum supported compiler. CI and packaging use the current stable release.
 rust-version = "1.100"

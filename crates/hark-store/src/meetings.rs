@@ -503,6 +503,16 @@ impl Store {
     /// segment text OR the title case-insensitively. Hostile input (quotes,
     /// `AND`, `*`, parentheses) never produces a syntax error.
     pub fn meetings(&self, search: Option<&str>) -> Result<Vec<MeetingSummary>, StoreError> {
+        self.meetings_until(search, &|| false)
+    }
+
+    /// [`Store::meetings`], failing with [`StoreError::Cancelled`] at the next
+    /// transcript line once `cancelled` turns true.
+    pub(crate) fn meetings_until(
+        &self,
+        search: Option<&str>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<MeetingSummary>, StoreError> {
         let query = search.map(str::trim).filter(|s| !s.is_empty());
         if self.cipher.is_encrypted() {
             let mut stmt = self.conn.prepare(&format!(
@@ -543,6 +553,9 @@ impl Store {
                 let mut rows = seg_stmt.query(params![summary.id])?;
                 let mut found_tokens = vec![false; query_tokens.len()];
                 while let Some(row) = rows.next()? {
+                    if cancelled() {
+                        return Err(StoreError::Cancelled);
+                    }
                     let text = self.cipher.decrypt(&row.get::<_, String>(0)?, &aad)?;
                     let seg_tokens = search_tokens(&text);
                     for (idx, qt) in query_tokens.iter().enumerate() {

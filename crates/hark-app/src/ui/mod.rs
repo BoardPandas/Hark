@@ -8,6 +8,7 @@ pub mod history;
 pub mod home;
 pub mod insights_cache;
 pub mod invocations;
+pub mod live_search;
 pub mod meetings;
 pub mod navigation;
 pub mod pages;

@@ -4,23 +4,27 @@
 //!
 //! The list renders from a cached window of reader-connection queries keyed
 //! on (write generation, search, loaded pages); it re-queries only when that
-//! key changes, so idle frames never touch the database. Day headers and
-//! expandable rows have different heights, which rules out `ScrollArea::show_rows`.
-//! Windowed LIMIT queries and "Show more" bound the work, with the retention
-//! cap bounding the worst case.
+//! key changes, so idle frames never touch the database. Searches run on the
+//! search thread instead (`live_search.rs`). Day headers and expandable rows
+//! have different heights, which rules out `ScrollArea::show_rows`. Windowed
+//! LIMIT queries and "Show more" bound the work, with the retention cap
+//! bounding the worst case.
 
 pub(crate) mod recovery;
 mod row;
+#[cfg(test)]
+mod search_tests;
 mod selection;
 
 use crate::storage::{StorageCmd, StorageHandle};
 use crate::theme;
 use crate::ui::format::plural;
+use crate::ui::live_search::LiveSearch;
 use crate::ui::selectable::Selection;
 use crate::ui::spellbook::{added_line, AddedChoice};
 use crate::ui::{format, widgets};
 use egui::{Align, Color32, Key, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui};
-use hark_store::{Entry, StoreError};
+use hark_store::{Entry, EntrySearch, StoreError};
 use jiff::tz::TimeZone;
 
 const PAGE_SIZE: u32 = 100;
@@ -49,8 +53,12 @@ pub struct HistoryPage {
     total: u64,
     /// Windows loaded; grows via "Show more", resets when the search edits.
     pages: u32,
-    /// (generation, search, pages) the cache reflects.
-    cache_key: Option<(u64, String, u32)>,
+    /// (search, pages) the cache answers. While another search runs, the
+    /// cache stays as it was.
+    shown: Option<(String, u32)>,
+    /// The write generation the cache was last checked against.
+    shown_generation: u64,
+    live: LiveSearch<(String, u32), EntrySearch>,
     /// Reader query failure; sticky until a query succeeds.
     fetch_error: Option<String>,
     /// Expanded row (entry id); at most one, Esc or re-click collapses.
@@ -74,7 +82,9 @@ impl HistoryPage {
             matching: 0,
             total: 0,
             pages: 1,
-            cache_key: None,
+            shown: None,
+            shown_generation: 0,
+            live: LiveSearch::new(),
             fetch_error: None,
             expanded: None,
             copied: None,
@@ -129,6 +139,16 @@ impl HistoryPage {
             );
             return None;
         }
+        if self.matching == 0 && (self.waiting() || self.live.searching()) {
+            // Not "No matches" until a finished search says so.
+            widgets::empty_state(
+                ui,
+                theme::icons::MAGNIFYING_GLASS,
+                "Searching…",
+                "Search covers both the raw transcript and the final text.",
+            );
+            return None;
+        }
         if self.matching == 0 {
             widgets::empty_state(
                 ui,
@@ -178,40 +198,101 @@ impl HistoryPage {
     /// Re-query when the cache key moves (a write landed, the search edited,
     /// or another page was requested). One windowed query, newest first.
     fn refresh(&mut self, storage: &StorageHandle) {
-        let key = (storage.generation(), self.search.clone(), self.pages);
-        if self.cache_key.as_ref() == Some(&key) {
+        let generation = storage.generation();
+        let wanted = (self.search.trim().to_string(), self.pages);
+        if wanted.0.is_empty() {
+            // Read here and now: it is one page, and the last search's rows
+            // must not linger under an empty box.
+            self.live.stop();
+            if self.shown.as_ref() == Some(&wanted) && self.shown_generation == generation {
+                return;
+            }
+            let reader = storage.reader();
+            let fetch = || -> Result<EntrySearch, StoreError> {
+                let total = reader.entry_count(None)?;
+                Ok(EntrySearch {
+                    entries: reader.entries(None, self.pages * PAGE_SIZE, 0)?,
+                    matching: total,
+                    total,
+                })
+            };
+            let fetched = fetch().map_err(|e| {
+                log::error!("history query failed: {e}");
+                e.to_string()
+            });
+            self.take(fetched, wanted, generation);
             return;
         }
-        let reader = storage.reader();
-        let search = Some(self.search.as_str()).filter(|s| !s.trim().is_empty());
-        let fetch = || -> Result<(Vec<Entry>, u64, u64), StoreError> {
-            Ok((
-                reader.entries(search, self.pages * PAGE_SIZE, 0)?,
-                reader.entry_count(search)?,
-                reader.entry_count(None)?,
-            ))
-        };
-        match fetch() {
-            Ok((entries, matching, total)) => {
-                self.entries = entries;
-                self.matching = matching;
-                self.total = total;
-                self.fetch_error = None;
-                // A deleted or pruned row cannot stay expanded.
-                if let Some(id) = self.expanded {
-                    if !self.entries.iter().any(|e| e.id == id) {
-                        self.expanded = None;
-                    }
-                }
-            }
-            Err(e) => {
+
+        let landed = self
+            .live
+            .poll(wanted.clone(), generation, |(query, pages)| {
+                storage.search().entries(query, pages * PAGE_SIZE)
+            });
+        if let Some(landed) = landed {
+            self.take(landed.result, wanted, landed.generation);
+        }
+        // The search that includes the newest writes is still running, but a
+        // row deleted meanwhile must not stay on screen until it is done.
+        if self.shown_generation != generation {
+            if let Err(e) = self.drop_deleted(storage) {
                 log::error!("history query failed: {e}");
                 self.fetch_error = Some(e.to_string());
             }
+            self.shown_generation = generation;
         }
-        // Set even on failure so a broken reader is not re-queried every
-        // frame; the next write (or search edit) retries naturally.
-        self.cache_key = Some(key);
+    }
+
+    /// Show an answer. The key is set even on failure so a broken reader is
+    /// not re-queried every frame; the next write (or search edit) retries
+    /// naturally.
+    fn take(&mut self, result: Result<EntrySearch, String>, shown: (String, u32), generation: u64) {
+        match result {
+            Ok(found) => {
+                self.entries = found.entries;
+                self.matching = found.matching;
+                self.total = found.total;
+                self.fetch_error = None;
+                self.collapse_missing();
+            }
+            Err(e) => self.fetch_error = Some(e),
+        }
+        self.shown = Some(shown);
+        self.shown_generation = generation;
+    }
+
+    fn drop_deleted(&mut self, storage: &StorageHandle) -> Result<(), StoreError> {
+        let reader = storage.reader();
+        self.total = reader.entry_count(None)?;
+        let mut kept = Vec::with_capacity(self.entries.len());
+        for entry in std::mem::take(&mut self.entries) {
+            if reader.entry_exists(entry.id, entry.ts_ms)? {
+                kept.push(entry);
+            } else {
+                self.matching = self.matching.saturating_sub(1);
+            }
+        }
+        self.entries = kept;
+        // Matches past the loaded page may have gone too.
+        self.matching = self.matching.min(self.total);
+        self.collapse_missing();
+        Ok(())
+    }
+
+    /// A deleted or pruned row cannot stay expanded.
+    fn collapse_missing(&mut self) {
+        if let Some(id) = self.expanded {
+            if !self.entries.iter().any(|e| e.id == id) {
+                self.expanded = None;
+            }
+        }
+    }
+
+    /// The rows and counts do not answer what is in the search box yet.
+    fn waiting(&self) -> bool {
+        self.shown
+            .as_ref()
+            .is_none_or(|(query, _)| query != self.search.trim())
     }
 
     fn toolbar(&mut self, ui: &mut Ui) {
@@ -227,9 +308,13 @@ impl HistoryPage {
             }
             if response.changed() {
                 self.pages = 1;
+                // `refresh` already ran this frame.
+                ui.ctx().request_repaint();
             }
 
-            let count = if self.search.trim().is_empty() {
+            let count = if self.waiting() {
+                "Searching…".to_string()
+            } else if self.search.trim().is_empty() {
                 plural(self.total, "dictation")
             } else {
                 plural(self.matching, "match")
@@ -300,10 +385,13 @@ impl HistoryPage {
                         action = Some(a);
                     }
                 }
-                if (self.entries.len() as u64) < self.matching {
+                // Not over rows of another search: more of which one?
+                if !self.waiting() && (self.entries.len() as u64) < self.matching {
                     ui.add_space(8.0);
                     ui.vertical_centered(|ui| {
-                        if ui.button("Show more").clicked() {
+                        let loaded = self.shown.as_ref().is_some_and(|(_, p)| *p == self.pages);
+                        let more = egui::Button::new("Show more");
+                        if ui.add_enabled(loaded, more).clicked() {
                             self.pages += 1;
                         }
                     });

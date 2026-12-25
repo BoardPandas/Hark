@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.66] - 2026-12-25
+
+### Fixed
+
+- Typing in the History and Meetings search boxes no longer freezes the window. Searches now run in the background, and typing another letter stops the search for the previous one. The list stays on screen with "Searching…" beside the box until the new results are ready.
+- Searching while a meeting is being recorded no longer freezes the window each time a new line is saved.
+- History searches with fewer matches than one page finish in about half the time.
+
 ## [0.74.65] - 2026-12-25
 
 ### Fixed
