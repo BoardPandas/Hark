@@ -101,17 +101,16 @@ weights are actually on disk**, the pipeline holds every cloud request to
 the clip is
 ([hark-config/src/local.rs:69](../../crates/hark-config/src/local.rs#L69),
 [:106-108](../../crates/hark-config/src/local.rs#L106-L108),
-[hark-pipeline/src/lib.rs:248-273](../../crates/hark-pipeline/src/lib.rs#L248-L273)).
+[hark-pipeline/src/plan.rs:198-222](../../crates/hark-pipeline/src/plan.rs#L198-L222)).
 
-The leash is applied in two places that must agree. The HTTP client is built
-with `client_with_timeout(leash)`, and the adapter with
-`build_with_total_timeout(…, leash)`. The second is the one that decides: each
-batch adapter sets a timeout on the request itself, which replaces the
-client's, so a short client alone would be stretched back out to the
-clip-length bound
-([hark-stt/src/lib.rs:165-176](../../crates/hark-stt/src/lib.rs#L165-L176),
-[:251-262](../../crates/hark-stt/src/lib.rs#L251-L262)). With no model
-downloaded, nothing changes and the clip-length bound applies.
+The leash is set on each request: the adapter is built with
+`build_with_total_timeout(…, leash)`, and a request's own timeout replaces the
+client's
+([hark-stt/src/lib.rs:165-177](../../crates/hark-stt/src/lib.rs#L165-L177)).
+The adapter can therefore use the same shared HTTP client as everything else,
+which is what lets a Backup-mode dictation reuse the connection the warm-up
+opened. With no model downloaded, nothing changes and the clip-length bound
+applies.
 
 ## Residency
 
@@ -121,14 +120,15 @@ would dominate release-to-inject latency, which is the product.
 **It is loaded when the pipeline starts, not on first use.** In Backup
 (`fallback`) and Primary mode with the model on disk, the worker asks a
 short-lived helper thread, `hark-local-preload`, to read the model in as soon as
-it starts, and goes on to pre-warm the network connection without waiting for
-it. The first dictation in Primary, or the first rescue in Backup, then finds
-the engine already loaded and skips the cold load, which the code puts at about
-1.2 s. Off never loads anything, and a model that is not downloaded has nothing
-to load
+it starts, and leaves the network connection to a second helper,
+`hark-prewarm`. The worker waits for neither, so a key pressed meanwhile starts
+recording at once. The first dictation in Primary, or the first rescue in
+Backup, then finds the engine already loaded and skips the cold load, which the
+code puts at about 1.2 s. Off never loads anything, and a model that is not
+downloaded has nothing to load
 ([local.rs:17-23](../../crates/hark-pipeline/src/local.rs#L17-L23),
 [local.rs:150-166](../../crates/hark-pipeline/src/local.rs#L150-L166),
-[worker.rs:126-132](../../crates/hark-pipeline/src/worker.rs#L126-L132)).
+[worker.rs:132-150](../../crates/hark-pipeline/src/worker.rs#L132-L150)).
 
 The slot that holds the engine has three states: empty, loading, and loaded. A
 dictation that needs the engine while the preload is still running waits for it

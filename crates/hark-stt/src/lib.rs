@@ -163,10 +163,8 @@ pub fn build(
 }
 
 /// [`build`] with every batch request held to exactly `total_ms`, however long
-/// the clip. For the on-device fallback, whose shortened leash is a fixed
-/// budget (see [`client_with_timeout`]); a request-level timeout replaces the
-/// client's, so a client built with a short total only keeps it if the
-/// adapter is built through here with the same value.
+/// the clip. The on-device fallback sets this budget per request so it can
+/// reuse the shared client without waiting for the full dictation timeout.
 pub fn build_with_total_timeout(
     config: &ProviderConfig,
     client: reqwest::blocking::Client,
@@ -248,15 +246,8 @@ pub fn shared_client() -> Result<reqwest::blocking::Client, SttError> {
     client_with_timeout(TOTAL_TIMEOUT_MS)
 }
 
-/// A client identical to [`shared_client`] but with a different total request
-/// budget. Adapters override it per request, so pair it with
-/// [`build_with_total_timeout`].
-///
-/// This exists for the on-device fallback: when a local model is armed and
-/// ready, waiting the full [`TOTAL_TIMEOUT_MS`] before failing over would make
-/// a rescued dictation take 15 s of cloud plus ~2 s of local decoding. A
-/// fallback that slow is worse than none, so the pipeline gives the cloud a
-/// shorter budget precisely when it has something to fall back to.
+/// A client identical to [`shared_client`] with a different default timeout.
+/// A timeout set on an individual request takes precedence.
 pub fn client_with_timeout(total_ms: u64) -> Result<reqwest::blocking::Client, SttError> {
     build_client(CONNECT_TIMEOUT_MS.min(total_ms), total_ms)
 }

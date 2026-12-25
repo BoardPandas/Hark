@@ -195,6 +195,32 @@ pub(crate) fn build_local(settings: &Settings) -> Option<local::LocalPlan> {
     Some(plan)
 }
 
+/// The batch adapter for this run, on the shared client so it reuses the
+/// connection the pre-warm opened. `None` in primary mode, which never contacts
+/// a provider and so must not require a key (that is the whole point of "I
+/// don't want to use a cloud model").
+pub(crate) fn batch_adapter(
+    local_stt: &hark_config::LocalStt,
+    local_ready: bool,
+    cfg: &ProviderConfig,
+    client: reqwest::blocking::Client,
+) -> Result<Option<Box<dyn hark_stt::SttProvider>>, hark_stt::SttError> {
+    if !local_stt.mode.uses_cloud() {
+        log::info!("local STT is primary; no cloud provider will be contacted");
+        return Ok(None);
+    }
+    // A ready local fallback earns the cloud a *shorter* leash: the full 15 s
+    // timeout plus on-device decoding would make a rescued dictation slower
+    // than no fallback at all. The adapter sets it on each request, where it
+    // replaces the client's own timeout.
+    if local_stt.mode == hark_config::LocalMode::Fallback && local_ready {
+        let leash_ms = local_stt.fallback_after_ms;
+        log::info!("on-device fallback armed; cloud requests capped at {leash_ms} ms");
+        return hark_stt::build_with_total_timeout(cfg, client, leash_ms).map(Some);
+    }
+    hark_stt::build(cfg, client).map(Some)
+}
+
 /// The streaming adapter for this run, if the provider has one. Gated on the
 /// same `uses_cloud` as the batch adapter: primary local mode promises no
 /// provider is contacted, and a live session opened on key-down would break
