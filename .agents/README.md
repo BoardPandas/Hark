@@ -14,7 +14,7 @@ node scripts/sync-antigravity.mjs --with-skills
 | `.claude/rules/*.md` | `.agents/rules/*.md` (`glob` / `always_on`) |
 | `.claude/settings.json` hooks + deny rules | `.agents/hooks.json` via `.claude/scripts/_antigravity-hook.sh` |
 
-Current output: 18 skills, 8 agents, 5 rules, 12 hook handlers (existing AGENTS.md preserved).
+Current output: 18 skills, 8 agents, 5 rules, 13 hook handlers (existing AGENTS.md preserved).
 
 ## How the Antigravity bridge works
 

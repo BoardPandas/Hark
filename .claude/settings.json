@@ -75,6 +75,11 @@
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/scripts/seed-target.sh",
             "timeout": 60,
             "statusMessage": "Reusing compiled dependencies from another checkout..."
+          },
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/scripts/session-start-build-env.sh",
+            "statusMessage": "Setting the build environment..."
           }
         ]
       }

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.49] - 2026-12-24
+
+### Changed
+
+- Development tooling: on Linux machines without `clang`, a `SessionStart` hook now sets `BINDGEN_EXTRA_CLANG_ARGS` once per session, so agents' builds no longer fail on `stdbool.h` and no longer rebuild the audio crates each time the workaround is spelled differently.
+
 ## [0.74.48] - 2026-12-24
 
 ### Changed
