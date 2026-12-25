@@ -263,9 +263,9 @@ license = "MIT"
 
 The number above is the current documented snapshot, not a value to copy forward. A release change must bump `package.json` and the Cargo workspace together.
 
-The `[profile.dev.package]` block at the end of `Cargo.toml` speeds up the check jobs' tests only. `cargo build --release` never reads it, so it cannot change a shipped binary.
+The `[profile.dev]` and `[profile.dev.package]` blocks at the end of `Cargo.toml` trim debug info (line tables for workspace crates, none for dependencies) and optimize the six audio-math crates for faster test runs ([Cargo.toml:36-55](../../Cargo.toml#L36-L55)). There is no `[profile.release]` section, so `cargo build --release` never reads them and every shipped binary uses Cargo's release defaults.
 
-Sources: [Cargo.toml:22-31](../../Cargo.toml#L22-L31), [Cargo.toml:36-46](../../Cargo.toml#L36-L46)
+Sources: [Cargo.toml:22-32](../../Cargo.toml#L22-L32), [Cargo.toml:36-55](../../Cargo.toml#L36-L55)
 
 The release workflow enforces this at release time rather than trusting it was done at commit time: it reads `[workspace.package] version` out of `Cargo.toml` with a regex and throws if it disagrees with the tag (which must itself already match `package.json`) (`.github/workflows/release.yml:150-155`).
 

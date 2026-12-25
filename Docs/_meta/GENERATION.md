@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Dev profile debug info (0.74.52, 2026-12-24)
+
+- Reviewed the working tree over `accdc74`: `[profile.dev]` and `"*" = { debug = false }` in `[profile.dev.package]` in the root `Cargo.toml`.
+- Updated `OVERVIEW.md`, `GETTING_STARTED.md` and `operations/RELEASE_AND_PACKAGING.md`, the pages mapped to `Cargo.toml`. The global baseline remains `784272c`.
+
 ## No debug info in CI test builds (0.74.51, 2026-12-24)
 
 - Reviewed over `fa6b570`: `CARGO_PROFILE_DEV_DEBUG` in `ci.yml` and `release.yml`.
