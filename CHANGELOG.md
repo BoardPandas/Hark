@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.57] - 2026-12-24
+
+### Changed
+
+- CI skips the Rust builds when a change touches only documentation, agent settings or the release workflow. The app is the same as 0.74.56.
+
 ## [0.74.56] - 2026-12-24
 
 ### Changed

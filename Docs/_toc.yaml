@@ -1110,6 +1110,7 @@ pages:
       - "Cargo.toml"
       - ".github/workflows/ci.yml"
       - ".github/actions/linux-packages/action.yml"
+      - "scripts/ci-rust-changed.mjs"
       - "deny.toml"
     sections:
       - id: hark_13_release_packaging_overview
@@ -1134,6 +1135,7 @@ pages:
           - ".github/workflows/release.yml"
           - ".github/workflows/ci.yml"
           - ".github/actions/linux-packages/action.yml"
+          - "scripts/ci-rust-changed.mjs"
           - "deny.toml"
         diagrams_needed: false
         diagram_types: []
