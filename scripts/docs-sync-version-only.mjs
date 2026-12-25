@@ -21,6 +21,9 @@ const VERSION_LINES = new Map([
 	["package.json", /^\s*"version": "\d+\.\d+\.\d+",?$/],
 ]);
 
+/** True for the files a version bump touches; no other file needs its diff read. */
+export const hasVersionLine = (path) => VERSION_LINES.has(path);
+
 /**
  * True when `diff` (unified, any context size) for `path` changes nothing but
  * the release-version line. Always false for other files, and for an empty

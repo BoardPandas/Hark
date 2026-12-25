@@ -8,7 +8,12 @@
 // Run: node --test scripts/check-docs-sync.test.mjs
 
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, test } from "node:test";
+import { loadHistory } from "./docs-sync-history.mjs";
 import { isVersionOnlyDiff } from "./docs-sync-version-only.mjs";
 
 const cargoBump = `diff --git a/Cargo.toml b/Cargo.toml
@@ -67,4 +72,104 @@ test("an indented or non-semver version line is not the release version", () => 
 test("an empty diff is not a version bump", () => {
 	assert.equal(isVersionOnlyDiff("Cargo.toml", ""), false);
 	assert.equal(isVersionOnlyDiff("Cargo.toml", "--- a/Cargo.toml\n+++ b/Cargo.toml\n"), false);
+});
+
+// The guard reads history once and answers from memory, so its answers must be
+// git's own. The repo built here has the cases where `git log -- <path>` is not
+// simply "every commit that touched it": a side branch whose change the merge
+// threw away, the same change made on both sides, a merge that edits a file
+// itself, and a branch older than the baseline.
+let repo;
+let baseline;
+let clock = 1_700_000_000;
+
+const env = {
+	...process.env,
+	GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_AUTHOR_NAME: "t",
+	GIT_AUTHOR_EMAIL: "t@example.invalid",
+	GIT_COMMITTER_NAME: "t",
+	GIT_COMMITTER_EMAIL: "t@example.invalid",
+};
+const git = (...args) => {
+	const date = `${clock} +0000`;
+	return execFileSync("git", args, {
+		cwd: repo,
+		encoding: "utf8",
+		env: { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+	}).trim();
+};
+const write = (files) => {
+	for (const [name, text] of Object.entries(files)) writeFileSync(join(repo, name), `${text}\n`);
+	git("add", "-A");
+};
+const commit = (files) => {
+	clock += 60;
+	write(files);
+	git("commit", "-q", "--allow-empty", "-m", "c");
+	return git("rev-parse", "HEAD");
+};
+/** Merge `branch`, with `files` as the result whatever git would have chosen. */
+const merge = (branch, files = {}) => {
+	clock += 60;
+	git("merge", "-q", "--no-ff", "--no-commit", "-s", "ours", branch);
+	write(files);
+	git("commit", "-q", "-m", "m");
+};
+
+before(() => {
+	repo = mkdtempSync(join(tmpdir(), "docs-sync-history-"));
+	git("init", "-q", "-b", "main");
+	commit({ a: 0, b: 0, c: 0, d: 0, old: 0 });
+	git("branch", "stale");
+	baseline = commit({ a: 1 });
+
+	git("checkout", "-q", "-b", "side");
+	commit({ b: "side", c: "same" });
+	commit({ d: "side" });
+	git("checkout", "-q", "main");
+	commit({ c: "same" });
+	commit({ a: 2 });
+	merge("side", { d: "side" }); // b's side change is thrown away, c agrees, d is taken
+	commit({ b: "after" });
+
+	git("checkout", "-q", "stale");
+	commit({ old: "stale", a: "stale" });
+	git("checkout", "-q", "main");
+	merge("stale", { old: "stale", a: "neither side", added: "by the merge" });
+	commit({});
+	commit({ d: "last" });
+});
+after(() => rmSync(repo, { recursive: true, force: true }));
+
+test("a path's commits are exactly what git log reports", () => {
+	const { commitsTouching } = loadHistory(baseline, { cwd: repo });
+	for (const path of ["a", "b", "c", "d", "old", "added", "missing"]) {
+		const expected = git("log", "--format=%H", `${baseline}..HEAD`, "--", path);
+		assert.deepEqual(commitsTouching(path), expected.split("\n").filter(Boolean), path);
+	}
+});
+
+test("the fixture does exercise history simplification", () => {
+	const log = (...flags) => git("log", "--format=%H", ...flags, `${baseline}..HEAD`, "--", "b");
+	assert.notEqual(log(), log("--full-history"));
+});
+
+test("ancestry is exactly what git merge-base reports", () => {
+	const { isAncestor } = loadHistory(baseline, { cwd: repo });
+	const commits = git("rev-list", `${baseline}..HEAD`).split("\n");
+	for (const older of commits) {
+		for (const newer of commits) {
+			const { status } = spawnSync("git", ["merge-base", "--is-ancestor", older, newer], {
+				cwd: repo,
+			});
+			assert.equal(isAncestor(older, newer), status === 0, `${older} ${newer}`);
+		}
+	}
+});
+
+test("a baseline at HEAD has no history", () => {
+	const { commitsTouching } = loadHistory("HEAD", { cwd: repo });
+	assert.deepEqual(commitsTouching("a"), []);
 });

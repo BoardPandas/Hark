@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.43] - 2026-12-24
+
+### Changed
+
+- Development tooling only: the documentation check (`npm run check:docs`) reads the project history once instead of starting git about 4,800 times, so it finishes in a few seconds even on a busy machine. The app is the same as 0.74.42.
+
 ## [0.74.42] - 2026-12-24
 
 ### Fixed
