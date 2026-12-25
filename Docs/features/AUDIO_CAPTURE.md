@@ -26,6 +26,7 @@ The following files were used as evidence for this page:
 - [crates/hark-hotkey/src/hook_mac.rs:106-148](../../crates/hark-hotkey/src/hook_mac.rs#L106-L148)
 - [crates/hark-hotkey/src/shortcuts.rs:35-165](../../crates/hark-hotkey/src/shortcuts.rs#L35-L165)
 - [crates/hark-hotkey/src/known.rs:77-161](../../crates/hark-hotkey/src/known.rs#L77-L161)
+- [crates/hark-hotkey/src/evdev_nodes.rs](../../crates/hark-hotkey/src/evdev_nodes.rs)
 - [crates/hark-hotkey/src/keycode.rs](../../crates/hark-hotkey/src/keycode.rs)
 
 </details>
@@ -115,7 +116,7 @@ Settings checks for known system and app shortcuts separately. The warning looku
 ### Routing and suppression
 
 - Dictation follows the press and release edges. Meeting toggles once on physical engagement. Paste-last arms on engagement and fires after all its keys are released. Completing a paste-last chord such as `LCtrl+LWin+V` cancels an existing `LCtrl+LWin` hold or suppresses a simultaneous dictation start ([shortcuts.rs:58-113](../../crates/hark-hotkey/src/shortcuts.rs#L58-L113)).
-- Linux reconstructs held state from queued transitions before polling the keyboard. A complete tap can therefore survive a dispatch delay. Watchdog recovery cannot create a meeting toggle or a paste ([shortcuts.rs:115-165](../../crates/hark-hotkey/src/shortcuts.rs#L115-L165)).
+- Linux reconstructs held state from queued transitions before polling the keyboard. A complete tap can therefore survive a dispatch delay. Watchdog recovery cannot create a meeting toggle or a paste. Every two seconds, and never while a chord is held, the loop lists `/dev/input` and opens only nodes that are new or changed, because closing an evdev node stalls the thread that reads the keys ([shortcuts.rs:115-165](../../crates/hark-hotkey/src/shortcuts.rs#L115-L165), [node tracking](../../crates/hark-hotkey/src/evdev_nodes.rs)).
 - Windows may suppress a physical key-down only while the relevant chord is engaged. Optional lock suppression requires a multi-key chord with exactly one suppressible lock and no Alt or Win modifier. Paste-last can suppress its trigger when another key masks any Alt or Win modifier. Linux leaves suppression disabled because it would require grabbing the device ([edges.rs:47-123](../../crates/hark-hotkey/src/edges.rs#L47-L123), [edges.rs:190-211](../../crates/hark-hotkey/src/edges.rs#L190-L211), [hook_linux.rs:392-397](../../crates/hark-hotkey/src/hook_linux.rs#L392-L397)).
 <!-- END:AUTOGEN hark_06_audio_capture_hotkey -->
 

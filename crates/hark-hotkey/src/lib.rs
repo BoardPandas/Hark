@@ -25,6 +25,8 @@ mod mac_ffi;
 mod mac_keycode;
 
 #[cfg(target_os = "linux")]
+mod evdev_nodes;
+#[cfg(target_os = "linux")]
 mod hook_linux;
 
 pub use capture::{CaptureBuffer, CaptureEvent, HeldScan, Rejected};

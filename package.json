@@ -1,6 +1,6 @@
 {
   "name": "hark",
-  "version": "0.74.62",
+  "version": "0.74.63",
   "private": true,
   "description": "Push-to-talk voice dictation desktop app for Windows, macOS and Linux (Rust) with BYOK cloud transcription",
   "engines": {
