@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.40] - 2026-12-24
+
+### Changed
+
+- Gemini Live dictation skips the unused HTTP warm-up when it starts. Optional HTTP voice cleanup still warms its connection.
+
 ## [0.74.39] - 2026-12-24
 
 ### Changed

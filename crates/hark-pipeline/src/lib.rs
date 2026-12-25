@@ -32,7 +32,7 @@ use hark_config::Settings;
 use hark_stt::SttError;
 use plan::{
     batch_adapter, build_cleanup, build_expander, build_local, inject_settings, live_adapter,
-    window_params,
+    speech_prewarm_url, window_params,
 };
 use route::fallback_config;
 pub(crate) use route::meeting_chunk_config;
@@ -252,7 +252,7 @@ fn run_inner(
             fallback_cfg.model
         );
     }
-    let prewarm_url = provider_cfg.base_url.clone();
+    let prewarm_url = speech_prewarm_url(&fallback_cfg, cleanup.as_ref());
 
     let local = build_local(settings);
     let mode = settings.local_stt.mode;

@@ -5,7 +5,7 @@
 use super::recovery_tests::worker;
 use super::*;
 use crate::lifecycle::RunControl;
-use hark_config::{LocalMode, LocalStt};
+use hark_config::{LocalMode, LocalStt, Settings, VoiceName, VoiceProvider};
 use hark_stt::{LiveSession, ProviderConfig, ProviderKind, SttError, Transcript};
 use hark_voice::{Cleaned, CleanupError};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -59,6 +59,15 @@ impl MockServer {
 
     fn connections(&self) -> u64 {
         self.connections.load(Ordering::SeqCst)
+    }
+
+    fn assert_keyless_gets(&self, expected: usize) {
+        let heads: Vec<_> = self.requests.try_iter().collect();
+        assert_eq!(heads.len(), expected, "warm-up count at {}", self.url);
+        for head in heads {
+            assert!(head.starts_with("get / "));
+            assert!(!head.contains("authorization"));
+        }
     }
 }
 
@@ -130,6 +139,7 @@ impl LiveStt for ReportingLive {
 /// test waits, so "it answered anyway" cannot be the client giving up.
 fn patient_client() -> reqwest::blocking::Client {
     reqwest::blocking::Client::builder()
+        .no_proxy()
         .timeout(PATIENCE * 20)
         .build()
         .unwrap()
@@ -144,7 +154,7 @@ fn a_press_starts_recording_while_the_warm_up_is_still_unanswered() {
     worker.events = events_tx;
     worker.live = Some(Box::new(ReportingLive(live_tx)));
     worker.client = patient_client();
-    worker.prewarm_url = server.url.clone();
+    worker.prewarm_url = Some(server.url.clone());
     let (input, rx) = mpsc::channel();
     let running = std::thread::spawn(move || run(worker, rx));
 
@@ -260,22 +270,8 @@ fn in_backup_mode_the_leash_holds_on_a_client_with_a_longer_timeout() {
     }
 }
 
-/// Run a worker with an STT and a separate cleanup endpoint on one mock server
-/// until it and everything it started have finished, and count the requests.
-fn requests_from_a_whole_run(edit: impl FnOnce(&mut Worker)) -> usize {
-    let server = MockServer::start(Reply::BodyAfter(Duration::ZERO));
-    let mut control = Arc::new(RunControl::default());
-    let mut worker = worker(Box::new(Unused), control.clone());
-    worker.prewarm_url = server.url.clone();
-    worker.cleanup = Some(CleanupPlan {
-        cleaner: Box::new(Unused),
-        voice: Voice::Clean,
-        model: "test".into(),
-        skip_below_words: 0,
-        max_expansion_ratio: 0.0,
-        prewarm_url: Some(server.url.clone()),
-    });
-    edit(&mut worker);
+fn run_without_dictation(worker: Worker) {
+    let mut control = worker.control.clone();
     // No sender: the worker warms up, finds its input gone, and returns.
     let (input, rx) = mpsc::channel();
     drop(input);
@@ -287,17 +283,109 @@ fn requests_from_a_whole_run(edit: impl FnOnce(&mut Worker)) -> usize {
         assert!(Instant::now() < deadline, "a warm-up never finished");
         std::thread::sleep(Duration::from_millis(5));
     }
-    server.requests.try_iter().count()
 }
 
 #[test]
 fn a_cancelled_run_sends_nothing() {
-    assert_eq!(requests_from_a_whole_run(|w| w.control.cancel()), 0);
+    let server = MockServer::start(Reply::BodyAfter(Duration::ZERO));
+    let mut worker = worker(Box::new(Unused), Arc::new(RunControl::default()));
+    worker.prewarm_url = Some(server.url.clone());
+    worker.cleanup = Some(CleanupPlan {
+        cleaner: Box::new(Unused),
+        voice: Voice::Clean,
+        model: "test".into(),
+        skip_below_words: 0,
+        max_expansion_ratio: 0.0,
+        prewarm_url: Some(server.url.clone()),
+    });
+    worker.control.cancel();
+    run_without_dictation(worker);
+    server.assert_keyless_gets(0);
+}
+
+/// Use the same route and plans as startup, with the worker's in-memory ring.
+fn configured_worker(settings: &Settings) -> Worker {
+    let client = patient_client();
+    let cleanup = crate::plan::build_cleanup(settings, client.clone(), "test-key");
+    let live = crate::provider_config(settings, "test-key".into()).unwrap();
+    let fallback = crate::fallback_config(&settings.provider, &live);
+    let mut worker = worker(Box::new(Unused), Arc::new(RunControl::default()));
+    worker.provider =
+        crate::plan::batch_adapter(&settings.local_stt, false, &fallback, client.clone()).unwrap();
+    worker.prewarm_url = crate::plan::speech_prewarm_url(&fallback, cleanup.as_ref());
+    worker.cleanup = cleanup;
+    worker.client = client;
+    worker
+}
+
+fn loopback_settings(server: &MockServer, kind: hark_config::ProviderKind) -> Settings {
+    let mut settings = Settings::default();
+    settings.provider.kind = kind;
+    settings.provider.base_url = Some(server.url.clone());
+    settings.voice.default = VoiceName::Verbatim;
+    settings
 }
 
 #[test]
-fn a_run_warms_only_the_endpoints_it_will_call() {
-    assert_eq!(requests_from_a_whole_run(|_| ()), 2, "STT and cleanup");
-    // On-device primary has no cloud adapter, so only cleanup is warmed.
-    assert_eq!(requests_from_a_whole_run(|w| w.provider = None), 1);
+fn gemini_warms_the_shared_base_only_for_http_cleanup() {
+    let server = MockServer::start(Reply::BodyAfter(Duration::ZERO));
+    let mut settings = loopback_settings(&server, hark_config::ProviderKind::Gemini);
+    // Clean inherits the explicit speech URL and reuses the STT key. Its
+    // cleanup plan relies on the shared warm-up instead of sending a second GET.
+    settings.voice.default = VoiceName::Clean;
+    run_without_dictation(configured_worker(&settings));
+    server.assert_keyless_gets(1);
+
+    settings.voice.default = VoiceName::Verbatim;
+    run_without_dictation(configured_worker(&settings));
+    server.assert_keyless_gets(0);
+}
+
+#[test]
+fn gemini_only_warms_the_separate_http_cleanup_base() {
+    let speech = MockServer::start(Reply::BodyAfter(Duration::ZERO));
+    let cleanup = MockServer::start(Reply::BodyAfter(Duration::ZERO));
+    let mut settings = loopback_settings(&speech, hark_config::ProviderKind::Gemini);
+    settings.voice.default = VoiceName::Clean;
+    settings.voice.provider = Some(VoiceProvider {
+        kind: hark_config::ProviderKind::Gemini,
+        base_url: Some(cleanup.url.clone()),
+        model: None,
+        temperature: None,
+        reasoning_effort: None,
+        key_account: None,
+    });
+    // The explicit provider gets its key through the environment, without
+    // touching the OS keychain. Restore the environment before running I/O.
+    let key_var = hark_keychain::CLEANUP_ENV_OVERRIDE;
+    let previous_key = std::env::var_os(key_var);
+    std::env::set_var(key_var, "env-test-key");
+    let worker = configured_worker(&settings);
+    settings.local_stt.mode = LocalMode::Primary;
+    let primary = configured_worker(&settings);
+    match previous_key {
+        Some(key) => std::env::set_var(key_var, key),
+        None => std::env::remove_var(key_var),
+    }
+    let plan = worker.cleanup.as_ref().expect("explicit cleanup plan");
+    assert_eq!(plan.model, "gemini-3.5-flash-lite");
+    assert_eq!(plan.cleaner.label(), "gemini");
+    run_without_dictation(worker);
+    cleanup.assert_keyless_gets(1);
+    run_without_dictation(primary);
+    cleanup.assert_keyless_gets(1);
+    speech.assert_keyless_gets(0);
+}
+
+#[test]
+fn rest_speech_warm_up_includes_openai_live_replay_and_respects_primary() {
+    let server = MockServer::start(Reply::BodyAfter(Duration::ZERO));
+    let mut settings = loopback_settings(&server, hark_config::ProviderKind::Openai);
+    settings.provider.live = true;
+    run_without_dictation(configured_worker(&settings));
+    server.assert_keyless_gets(1);
+
+    settings.local_stt.mode = LocalMode::Primary;
+    run_without_dictation(configured_worker(&settings));
+    server.assert_keyless_gets(0);
 }
