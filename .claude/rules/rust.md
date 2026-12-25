@@ -49,3 +49,11 @@ Agents here spent 43% to 67% of their time waiting on tools (measured 2026-11-09
 - **In a fresh worktree or scratch copy, run `bash scripts/seed-target.sh` before the first `cargo` command.** It reflinks the ~500 compiled dependencies from another checkout for about one CPU second, so only Hark's crates compile. A session that starts in a worktree gets it from a `SessionStart` hook; a subagent's worktree does not.
 - After a `Cargo.lock` change passes its checks, `bash scripts/seed-target.sh --save` refreshes the copy that outlives the worktree.
 - **Never point two checkouts at one `CARGO_TARGET_DIR`.** Workspace crates hash the same in both, so Cargo treats the other checkout's build as fresh and tests its code, not yours (reproduced on Cargo 1.100).
+
+## Build cost
+
+A dozen agent sessions can be building on the same machine, so spend as little of it as the change needs.
+
+- **Never put a cargo target directory under `/tmp`, including the session scratchpad.** `/tmp` is tmpfs here: it is RAM, with a quota shared by every session, and one debug target is gigabytes. Several scratch builds filled it on 2026-12-24 and commands failed with "No space left on device" in nine agent sessions, some of which were not building anything. Leave `target/` in the checkout, or put a scratch copy under `~/.cache/`.
+- **While iterating, build the crate you changed** (`cargo test -p hark-store`). Run the workspace gates once, when the change is finished.
+- **The workspace test gate is `cargo test --workspace --lib --bins --tests`.** Without those flags Cargo also links the ten example programs and starts rustdoc once per library crate, and the workspace has no doctests. Clippy's `--all-targets` still compiles the examples. If you add a doctest, run `cargo test --doc -p <crate>` too.

@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Workspace test command (0.74.50, 2026-12-24)
+
+- Reviewed the working tree over `cd979e6`: the test gate in `AGENTS.md` and `.claude/rules/tests.md`, and the new "Build cost" section in `.claude/rules/rust.md`.
+- Updated `OVERVIEW.md`, the page mapped to `AGENTS.md`. The global baseline remains `784272c`.
+
 ## Workspace build documentation (0.74.47, 2026-12-24)
 
 - Refreshed Overview and Getting Started against the manifests in `b74870f`. Documented the shared app version and which dependencies the test profile optimizes. The global baseline remains `784272c`.

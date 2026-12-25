@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.50] - 2026-12-24
+
+### Changed
+
+- Development tooling: the agent rules now keep cargo build directories out of `/tmp`, which is RAM on many Linux machines, test one crate while iterating, and skip the empty doctest pass in the workspace test command.
+
 ## [0.74.49] - 2026-12-24
 
 ### Changed
