@@ -1,7 +1,7 @@
 //! Pure chord edge detection: a stream of raw per-key events becomes clean
 //! `PttEvent::Down` / `PttEvent::Up` edges for the configured chord.
 //!
-//! Semantics (default chord LCtrl+LWin, confirmed 2026-07-16):
+//! Chord semantics
 //! - `Down` fires when the LAST chord member goes down (all held).
 //! - `Up` fires when the FIRST chord member is released.
 //! - Auto-repeat (down while already down) never re-fires an edge. It is still

@@ -130,17 +130,7 @@ const DRAIN_MAX_FRAMES: usize = 64;
 /// `session.update` surfaces, so a refused session ends mid-hold rather
 /// than at release.
 ///
-/// # Why not `timeout(Duration::ZERO, socket.next())`
-///
-/// That was the first version, and on Windows it cost about 15 ms a call.
-/// A zero deadline is still a timer: tokio rounds every deadline up to the
-/// next 1 ms tick (`deadline_to_tick`), so whenever nothing is buffered —
-/// the usual case — the runtime parks until that tick, and Windows' ~15.6
-/// ms default timer resolution stretches the 1 ms to a whole scheduler
-/// quantum. At one drain per 100 ms chunk a 10 s replay lost up to ~1.5 s,
-/// and every release paid 50-80 ms. [`turn_driver`] plus `now_or_never`
-/// never arms a timer at all; `an_empty_drain_never_waits_on_a_timer` and
-/// `a_drain_sees_frames_that_landed_outside_the_runtime` pin both halves.
+/// See [`turn_driver`] for why even a zero-duration timeout stalls a drain.
 pub async fn drain(socket: &mut Socket, turn: &mut Turn) -> Result<(), SttError> {
     turn_driver().await;
     for _ in 0..DRAIN_MAX_FRAMES {

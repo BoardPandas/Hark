@@ -11,7 +11,7 @@ pub struct Audio {
     /// Audio kept from before the chord registers (catches led-in words).
     pub preroll_ms: u32,
     /// Audio kept after release (catches trailing word endings). Adds
-    /// directly to release-to-inject latency; 150 ms confirmed 2026-07-16.
+    /// directly to release-to-inject latency.
     pub tail_ms: u32,
     /// Max hold; on exceed, transcribe what we have (ring sized from this).
     pub max_hold_s: u32,

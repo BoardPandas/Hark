@@ -97,7 +97,7 @@ fn retiring_during_stt_prevents_late_injection() {
 }
 
 #[test]
-fn retiring_during_timeout_prevents_a_second_request() {
+fn retiring_during_timeout_prevents_retry_and_clip_retention() {
     let control = Arc::new(RunControl::default());
     let calls = Arc::new(AtomicU64::new(0));
     let provider = RetiringProvider {
@@ -120,6 +120,7 @@ fn retiring_during_timeout_prevents_a_second_request() {
         1,
         "retired work cannot start a retry"
     );
+    assert!(worker.held.is_none(), "a retired pipeline keeps no audio");
 }
 
 struct TimeoutProvider(Arc<AtomicU64>);

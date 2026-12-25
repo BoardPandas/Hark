@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn entry(term: &str, aliases: &[&str]) -> SpellbookEntry {
+pub(super) fn entry(term: &str, aliases: &[&str]) -> SpellbookEntry {
     SpellbookEntry {
         term: term.to_string(),
         aliases: aliases.iter().map(|a| a.to_string()).collect(),

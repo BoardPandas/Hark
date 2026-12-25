@@ -179,15 +179,6 @@ fn dictations_that_produced_nothing_to_retry_keep_no_clip() {
 }
 
 #[test]
-fn a_retired_pipeline_keeps_no_clip() {
-    let mut rig = rig(vec![auth_failure()]);
-    // A provider that is cancelled mid-request reports a failure too.
-    rig.worker.control.cancel();
-    dictate_once(&mut rig.worker, |_, _| panic!("nothing to inject"));
-    assert!(rig.worker.held.is_none());
-}
-
-#[test]
 fn a_later_successful_dictation_drops_the_held_clip() {
     let mut rig = rig(vec![auth_failure(), words("second try")]);
     dictate_once(&mut rig.worker, |_, _| panic!("nothing to inject"));

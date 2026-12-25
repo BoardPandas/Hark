@@ -37,49 +37,40 @@ fn finish_from_peer(
     budget: Finalize,
     segments: Vec<String>,
 ) -> Result<String, SttError> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-        .block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), async {
-                use tokio_tungstenite::tungstenite::protocol::Role;
+    current_thread_runtime().unwrap().block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            use tokio_tungstenite::tungstenite::protocol::Role;
 
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                let address = listener.local_addr().unwrap();
-                let peer = tokio::spawn(async move {
-                    let (stream, _) = listener.accept().await.unwrap();
-                    let mut socket =
-                        WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
-                    // The real finalizer must signal both end markers.
-                    for expected in [activity_end_message(), audio_stream_end_message()] {
-                        let frame = socket.next().await.unwrap().unwrap();
-                        let actual: Value =
-                            serde_json::from_str(&frame_json(&frame).unwrap()).unwrap();
-                        assert_eq!(actual, expected);
-                    }
-                    for frame in frames {
-                        socket.send(frame).await.unwrap();
-                    }
-                    if wait_for_close {
-                        assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
-                    }
-                });
-                let stream = tokio::net::TcpStream::connect(address).await.unwrap();
-                let mut socket = WebSocketStream::from_raw_socket(
-                    MaybeTlsStream::Plain(stream),
-                    Role::Client,
-                    None,
-                )
-                .await;
-                let result = finish(&mut socket, TranscribeMode::Verbatim, segments, budget).await;
-                drop(socket);
-                peer.await.unwrap();
-                result
-            })
-            .await
-            .expect("local WebSocket finalization must terminate")
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let peer = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+                // The real finalizer must signal both end markers.
+                for expected in [activity_end_message(), audio_stream_end_message()] {
+                    let frame = socket.next().await.unwrap().unwrap();
+                    let actual: Value = serde_json::from_str(&frame_json(&frame).unwrap()).unwrap();
+                    assert_eq!(actual, expected);
+                }
+                for frame in frames {
+                    socket.send(frame).await.unwrap();
+                }
+                if wait_for_close {
+                    assert!(matches!(socket.next().await, Some(Ok(Message::Close(_)))));
+                }
+            });
+            let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let mut socket =
+                WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(stream), Role::Client, None)
+                    .await;
+            let result = finish(&mut socket, TranscribeMode::Verbatim, segments, budget).await;
+            drop(socket);
+            peer.await.unwrap();
+            result
         })
+        .await
+        .expect("local WebSocket finalization must terminate")
+    })
 }
 
 fn text_frame(content: Value) -> Message {

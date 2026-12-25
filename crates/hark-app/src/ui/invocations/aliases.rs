@@ -57,25 +57,18 @@ pub fn show(
             response.request_focus();
         }
         if ui
-            .add_enabled(
-                !new_alias.trim().is_empty() && alias_problem.is_none(),
-                egui::Button::new("Add"),
-            )
+            .add_enabled(alias_problem.is_none(), egui::Button::new("Add"))
             .clicked()
         {
             add = true;
         }
     });
-    if let Some(problem) = alias_problem {
+    if let Some(problem) = &alias_problem {
         if !new_alias.trim().is_empty() {
-            ui.label(
-                RichText::new(problem)
-                    .small()
-                    .color(theme::warning(ui.visuals())),
-            );
+            crate::ui::widgets::small_warning(ui, problem);
         }
     }
-    if add && candidate_problem(phrase, aliases, new_alias, entries, editing).is_none() {
+    if add && alias_problem.is_none() {
         aliases.push(new_alias.trim().to_string());
         new_alias.clear();
         changed = true;

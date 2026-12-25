@@ -66,7 +66,6 @@ extract_additional_context() {
 }
 
 unwrap_mcp_payload() {
-  json_probe_parser
   case "$JSON_PARSER" in
     node)
       printf '%s' "$RAW_INPUT" | node -e '
@@ -109,7 +108,6 @@ except Exception:
 check_settings_deny() {
   local settings_file="$REPO_ROOT/.claude/settings.json"
   [ -f "$settings_file" ] || return 0
-  json_probe_parser
   case "$JSON_PARSER" in
     node)
       printf '%s' "$RAW_INPUT" | node -e '
@@ -241,14 +239,11 @@ build_claude_payload() {
       [ -n "$arg_cwd" ] || arg_cwd=$(json_field "$RAW_INPUT" cwd)
       [ -n "$arg_cwd" ] || arg_cwd=$(json_field_flat "$RAW_INPUT" Cwd)
       [ -n "$arg_cwd" ] || arg_cwd=$(json_field_flat "$RAW_INPUT" cwd) ;;
-    write_file|write_to_file)
-      claude_tool="Write"
-      fpath=$(json_field "$RAW_INPUT" toolCall.args.Path)
-      [ -n "$fpath" ] || fpath=$(json_field "$RAW_INPUT" toolCall.args.TargetFile)
-      [ -n "$fpath" ] || fpath=$(json_field_flat "$RAW_INPUT" Path)
-      [ -n "$fpath" ] || fpath=$(json_field_flat "$RAW_INPUT" TargetFile) ;;
-    edit_file|replace_file_content|multi_replace_file_content)
-      claude_tool="Edit"
+    write_file|write_to_file|edit_file|replace_file_content|multi_replace_file_content)
+      case "$agy_tool" in
+        write_file|write_to_file) claude_tool="Write" ;;
+        *) claude_tool="Edit" ;;
+      esac
       fpath=$(json_field "$RAW_INPUT" toolCall.args.Path)
       [ -n "$fpath" ] || fpath=$(json_field "$RAW_INPUT" toolCall.args.TargetFile)
       [ -n "$fpath" ] || fpath=$(json_field_flat "$RAW_INPUT" Path)

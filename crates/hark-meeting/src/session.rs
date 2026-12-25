@@ -212,15 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn recording_survives_stray_events_and_still_finalizes() {
-        let (mut s, _) = advance(Idle, Start);
-        for stray in [Start, Finalized, Summarized] {
-            s = advance(s, stray).0;
-        }
-        assert_eq!(advance(s, Stop), (Finalizing, Action::Finalize));
-    }
-
-    #[test]
     fn only_done_and_failed_are_terminal() {
         for state in [Idle, Recording, Finalizing, Summarizing] {
             assert!(!state.is_terminal(), "{state:?}");

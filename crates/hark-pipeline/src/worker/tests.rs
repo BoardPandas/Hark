@@ -70,23 +70,13 @@ fn timeout_retries_exactly_once_then_succeeds() {
     assert_eq!(p.calls.get(), 2);
 }
 
-// Transcript (frozen hark-stt) has no Debug impl, so unwrap_err is
-// unavailable; unwrap the error by hand.
-fn expect_err(result: Result<Transcript, SttError>) -> SttError {
-    match result {
-        Err(e) => e,
-        Ok(t) => panic!(
-            "expected an error, got a transcript of {} chars",
-            t.text.len()
-        ),
-    }
-}
-
 #[test]
 fn double_timeout_fails_after_two_calls_total() {
     let p = MockProvider::new(vec![MockProvider::timeout(), MockProvider::timeout()]);
-    let err = expect_err(transcribe_with_retry(&p, b"wav", true, &Default::default()));
-    assert!(matches!(err, SttError::Timeout { .. }));
+    assert!(matches!(
+        transcribe_with_retry(&p, b"wav", true, &Default::default()),
+        Err(SttError::Timeout { .. })
+    ));
     assert_eq!(p.calls.get(), 2, "never a second retry");
 }
 
@@ -95,21 +85,20 @@ fn a_replay_after_a_failed_stream_is_the_retry() {
     // The stream already made the first attempt. Retrying its replay as
     // well was three attempts; against a stranded Gemini turn, 26 s.
     let p = MockProvider::new(vec![MockProvider::timeout()]);
-    let err = expect_err(transcribe_with_retry(
-        &p,
-        b"wav",
-        false,
-        &Default::default(),
+    assert!(matches!(
+        transcribe_with_retry(&p, b"wav", false, &Default::default()),
+        Err(SttError::Timeout { .. })
     ));
-    assert!(matches!(err, SttError::Timeout { .. }));
     assert_eq!(p.calls.get(), 1);
 }
 
 #[test]
 fn auth_fails_without_any_retry() {
     let p = MockProvider::new(vec![MockProvider::auth()]);
-    let err = expect_err(transcribe_with_retry(&p, b"wav", true, &Default::default()));
-    assert!(matches!(err, SttError::Auth { .. }));
+    assert!(matches!(
+        transcribe_with_retry(&p, b"wav", true, &Default::default()),
+        Err(SttError::Auth { .. })
+    ));
     assert_eq!(p.calls.get(), 1, "4xx must never retry");
 }
 
@@ -167,9 +156,8 @@ fn multi_word_and_other_endings_are_left_alone() {
 
 use hark_voice::{Cleaned, CleanupError, CleanupProvider};
 
-/// Scripted cleaner: pops one result per call, counts calls.
+/// Returns one scripted result per call.
 struct MockCleaner {
-    calls: Cell<u32>,
     script: std::cell::RefCell<Vec<Result<Cleaned, CleanupError>>>,
 }
 
@@ -189,7 +177,6 @@ impl MockCleaner {
     fn plan(script: Vec<Result<Cleaned, CleanupError>>, skip_below_words: u32) -> CleanupPlan {
         CleanupPlan {
             cleaner: Box::new(MockCleaner {
-                calls: Cell::new(0),
                 script: std::cell::RefCell::new(script),
             }),
             voice: hark_voice::Voice::Clean,
@@ -203,7 +190,6 @@ impl MockCleaner {
 
 impl CleanupProvider for MockCleaner {
     fn clean(&self, _text: &str) -> Result<Cleaned, CleanupError> {
-        self.calls.set(self.calls.get() + 1);
         self.script.borrow_mut().remove(0)
     }
     fn label(&self) -> &str {
@@ -256,7 +242,6 @@ fn insights_count_actual_corrections_in_both_passes() {
     assert_eq!(first, 2);
     assert_eq!(cleaned.spellbook_replacements, 1);
     assert_eq!(cleaned.text, "Tell Vossburg the Modero build is green.");
-    assert_eq!(first + cleaned.spellbook_replacements, 3);
 }
 
 #[test]

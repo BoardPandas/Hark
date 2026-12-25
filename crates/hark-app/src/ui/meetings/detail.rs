@@ -3,7 +3,7 @@
 
 use super::assign::Assignments;
 use super::notes;
-use super::share::{self, ShareAction, Sharing};
+use super::share::{self, Sharing};
 use super::speakers::SpeakersCard;
 use super::transcript::TranscriptView;
 use crate::storage::meetings::{roster_of, MeetingCmd};
@@ -17,6 +17,7 @@ use hark_voice::MeetingNotes;
 use jiff::tz::TimeZone;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+#[derive(Default)]
 pub(super) struct DetailView {
     /// (generation, id) the cache reflects.
     key: Option<(u64, String)>,
@@ -44,28 +45,6 @@ pub(super) struct DetailView {
 }
 
 impl DetailView {
-    pub fn new() -> Self {
-        DetailView {
-            key: None,
-            detail: None,
-            roster: None,
-            notes: None,
-            note_names: Vec::new(),
-            error: None,
-            title: String::new(),
-            speakers: SpeakersCard::new(),
-            transcript: TranscriptView::new(),
-            assignments: Assignments::new(),
-            confirm: None,
-            confirm_rerun: None,
-            sharing: Sharing::new(),
-            deleting: None,
-            delete_error: None,
-            deleted: None,
-            refresh_due: Vec::new(),
-        }
-    }
-
     pub fn poll(&mut self) {
         self.sharing.poll();
         let stale = self.assignments.poll();
@@ -246,14 +225,9 @@ impl DetailView {
             ui.label(RichText::new(status).small().weak());
         }
         if let Some(action) = action {
-            self.run_share(
-                ui.ctx(),
-                action,
-                detail,
-                id,
-                tz,
-                storage.audio_key().cloned(),
-            );
+            let export = share::export_of(detail, self.notes.as_ref(), &self.title, tz);
+            self.sharing
+                .run(ui.ctx(), action, id, export, storage.audio_key().cloned());
         }
         self.sharing.show(ui.ctx(), storage.audio_key().cloned());
         ui.add_space(theme::SECTION_GAP);
@@ -370,19 +344,6 @@ impl DetailView {
             }));
         }
     }
-
-    fn run_share(
-        &mut self,
-        ctx: &egui::Context,
-        action: ShareAction,
-        detail: &MeetingDetail,
-        id: &str,
-        tz: &TimeZone,
-        audio_key: Option<hark_crypto::AudioKey>,
-    ) {
-        let export = share::export_of(detail, self.notes.as_ref(), &self.title, tz);
-        self.sharing.run(ctx, action, id, export, audio_key);
-    }
 }
 
 /// The final-pass button: with no transcript to replace, the job is to make
@@ -467,9 +428,11 @@ mod tests {
 
     #[test]
     fn deletion_reply_preserves_failure_and_only_marks_confirmed_success() {
-        let mut view = DetailView::new();
         let (reply, receiver) = mpsc::channel();
-        view.deleting = Some(("m1".to_string(), receiver));
+        let mut view = DetailView {
+            deleting: Some(("m1".to_string(), receiver)),
+            ..DetailView::default()
+        };
         view.poll();
         assert!(view.deleting.is_some());
         assert!(view.deleted.is_none());
@@ -528,9 +491,11 @@ mod tests {
 
     #[test]
     fn disconnected_deletion_reply_never_claims_success() {
-        let mut view = DetailView::new();
         let (reply, receiver) = mpsc::channel();
-        view.deleting = Some(("m1".to_string(), receiver));
+        let mut view = DetailView {
+            deleting: Some(("m1".to_string(), receiver)),
+            ..DetailView::default()
+        };
         drop(reply);
         view.poll();
         assert!(view.deleted.is_none());

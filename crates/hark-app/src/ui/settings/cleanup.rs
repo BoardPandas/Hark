@@ -4,15 +4,27 @@
 //! to text key box is hidden, so a voice that reuses that key shows it here.
 
 use crate::theme;
-use crate::ui::settings::form::{inline_error, none_if_empty, FormBufs};
+use crate::ui::settings::form::{none_if_empty, FormBufs};
 use crate::ui::settings::keys::KeySection;
 use crate::ui::settings::test::{cleanup_test, CleanupPass};
+use crate::ui::widgets::inline_error;
 use egui::{CollapsingHeader, RichText, TextEdit, Ui};
 use hark_config::{
     CleanupKeySource, CleanupResolution, LocalMode, ProviderKind, Settings, VoiceName,
     VoiceProvider,
 };
 use std::sync::mpsc::{self, Receiver};
+
+pub(super) fn default_provider(kind: ProviderKind) -> VoiceProvider {
+    VoiceProvider {
+        kind,
+        base_url: None,
+        model: None,
+        temperature: None,
+        reasoning_effort: None,
+        key_account: None,
+    }
+}
 
 /// Returns true when the STT key changed here (Primary only, R14).
 pub fn section(
@@ -33,18 +45,7 @@ pub fn section(
                 .checkbox(&mut override_on, "Use a different provider for cleanup")
                 .changed()
             {
-                draft.voice.provider = if override_on {
-                    Some(VoiceProvider {
-                        kind: ProviderKind::Openai,
-                        base_url: None,
-                        model: None,
-                        temperature: None,
-                        reasoning_effort: None,
-                        key_account: None,
-                    })
-                } else {
-                    None
-                };
+                draft.voice.provider = override_on.then(|| default_provider(ProviderKind::Openai));
                 bufs.cleanup_model.clear();
                 bufs.cleanup_base_url.clear();
                 bufs.cleanup_key_account.clear();
@@ -63,15 +64,7 @@ pub fn section(
                 });
 
                 ui.label(RichText::new("Chat model").weak());
-                let default_model = VoiceProvider {
-                    kind: p.kind,
-                    base_url: None,
-                    model: None,
-                    temperature: None,
-                    reasoning_effort: None,
-                    key_account: None,
-                }
-                .resolved_model();
+                let default_model = default_provider(p.kind).resolved_model();
                 ui.add(
                     TextEdit::singleline(&mut bufs.cleanup_model)
                         .hint_text(format!("{default_model} (default)")),
@@ -230,12 +223,7 @@ fn report(ui: &mut Ui, outcome: &Outcome, default_voice: VoiceName) {
                 ui.label(RichText::new(format!("{} ms", pass.ms)).monospace().weak());
             });
         }
-        Err(detail) => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::icon_text(theme::icons::X).color(theme::danger(ui.visuals())));
-                ui.label(detail);
-            });
-        }
+        Err(detail) => super::form::error_row(ui, detail),
     }
     if default_voice == VoiceName::Verbatim {
         ui.label(
@@ -257,7 +245,7 @@ fn spawn(settings: Settings, voice: VoiceName, ctx: egui::Context) -> Receiver<O
     std::thread::Builder::new()
         .name("hark-test-cleanup".to_string())
         .spawn(move || {
-            let stt_key = hark_keychain::resolve_key(settings.provider.kind.label()).ok();
+            let stt_key = hark_keychain::resolve_key(settings.provider.kind.label());
             let result = cleanup_test(&settings, stt_key.as_deref(), voice).unwrap_or_else(|| {
                 Err("No cleanup provider resolves from these settings.".to_string())
             });
@@ -270,7 +258,6 @@ fn spawn(settings: Settings, voice: VoiceName, ctx: egui::Context) -> Receiver<O
 
 /// What actually runs when no override is set: honest about degradation.
 fn inherited_line(ui: &mut Ui, draft: &Settings) {
-    use hark_config::CleanupResolution;
     match hark_config::resolve_cleanup_provider(&draft.provider, &draft.voice, draft.voice.default)
     {
         CleanupResolution::Verbatim => {

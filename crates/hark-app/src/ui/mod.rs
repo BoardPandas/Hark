@@ -1,7 +1,5 @@
-//! UI modules: the sidebar shell, the status footer, the pages, the CP3
-//! editors (settings form, spellbook), and the CP4 panels (history, stats).
-//! Every color, size, and spacing value comes from `theme`; modules stay
-//! under ~300 lines each (design guardrails §1).
+//! UI modules use `theme` for colors, sizes, and spacing. Aim for about
+//! 300 lines per module (design guardrails §1).
 
 pub mod book;
 pub mod footer;

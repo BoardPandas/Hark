@@ -28,19 +28,16 @@ pub(crate) struct HeldClip {
 /// Always answers with an event, so the UI's busy state cannot stick.
 pub(super) fn retry_requested(worker: &mut Worker, state: PipelineState) {
     let events = worker.events.clone();
-    if worker.held.is_none() {
+    let Some(clip) = worker.held.take() else {
         let _ = events.send(PipelineEvent::ClipHeld { held: false });
         return;
-    }
+    };
     if !matches!(state, PipelineState::Idle) || !worker.control.start_cycle() {
+        worker.held = Some(clip);
         log::info!("retry of the held clip declined: a dictation is in progress");
         let _ = events.send(PipelineEvent::ClipHeld { held: true });
         return;
     }
-    let Some(clip) = worker.held.take() else {
-        worker.control.finish_cycle();
-        return;
-    };
     // The chord is refused until this finishes; without this the pill and
     // footer would say "ready" while a press does nothing.
     let _ = events.send(PipelineEvent::Processing);

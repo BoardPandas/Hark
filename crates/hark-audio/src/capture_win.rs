@@ -5,8 +5,8 @@
 //! apartment is initialized by exactly one owner: sharing a thread with
 //! egui/winit or the keyboard hook risks `RPC_E_CHANGED_MODE` when the other
 //! occupant initializes COM in a different mode first. The cpal input
-//! callback only calls `Producer::push_interleaved` (relaxed atomic stores;
-//! no allocation, no locks, no syscalls) per the cpal #970 gotcha.
+//! callback only writes the ring and level meter (no allocation, locks,
+//! or syscalls, per cpal #970).
 
 use crate::level::LevelMeter;
 use crate::ring::{ring, Consumer, Producer};
@@ -59,11 +59,8 @@ impl CaptureHandle {
         self.level.clone()
     }
 
-    /// True once the stream has reported an error capture cannot come back
-    /// from on its own: the device was disconnected, rerouted, or the stream
-    /// was invalidated. Latching, and deliberately **not** set by a recovered
-    /// glitch — see the error callback in [`build_stream`] for why that
-    /// distinction is the whole point of this flag.
+    /// Latches when Hark considers the stream unusable. See `stops_capture`
+    /// for why a recovered glitch leaves this flag clear.
     ///
     /// This is the signal worth acting on. When capture really does die the
     /// ring's counter simply stops advancing, so every later dictation
@@ -314,13 +311,12 @@ fn select_device(
 /// callback so it can be tested without a sound card — `capture_win` is glue,
 /// and this is the part that is not.
 ///
-/// Only [`cpal::ErrorKind::Xrun`] is survivable. It reports that the driver
+/// Hark treats only [`cpal::ErrorKind::Xrun`] as recoverable. The driver
 /// discarded some captured audio, and cpal emits it from the capture loop
 /// *after* WASAPI flags the discontinuity on the next packet — the loop then
 /// delivers that packet and keeps going, so by the time Hark hears about it
-/// the stream is already healthy again. Every other kind means capture is
-/// over until something rebuilds it: the device was disconnected, the route
-/// changed, the stream was invalidated, the backend failed.
+/// the stream is already healthy again. Hark conservatively flags even
+/// `DeviceChanged`, which cpal can report for an active rerouted stream.
 ///
 /// Defaults to fatal for kinds cpal may add later. A new error treated as a
 /// glitch would be silently counted and ignored; treated as fatal it at worst
@@ -330,9 +326,8 @@ fn stops_capture(kind: cpal::ErrorKind) -> bool {
 }
 
 /// Pick the input device's f32 config at its default rate and build the
-/// stream. SampleFormat::F32 is required explicitly (spec §2.4): we do not
-/// trust default heuristics, and Phase 1 does not add integer-format
-/// conversion paths.
+/// stream. Require `SampleFormat::F32` explicitly because the default config
+/// may be an integer format and there is no integer conversion path.
 fn build_stream(
     ring_seconds: u32,
     input_device: Option<&str>,
@@ -392,8 +387,6 @@ fn build_stream(
     let (producer, consumer): (Producer, Consumer) =
         ring(ring_seconds as usize * sample_rate as usize);
 
-    let error_flag = stream_error.clone();
-    let discontinuity_count = discontinuities.clone();
     let stream = device
         .build_input_stream(
             config,
@@ -405,24 +398,13 @@ fn build_stream(
                 level.observe(data);
             },
             move |err| {
-                // Not the data path; counters and one log line at most.
-                //
-                // The kind matters, because these two are nothing alike.
-                // `Xrun` means the driver discarded some captured audio and
-                // told us on the next packet -- cpal has already carried on
-                // delivering, and the stream is healthy. Reporting that at
-                // ERROR put 1816 alarming lines in one user's log for a
-                // condition that had recovered before it was announced, and
-                // latched `stream_error` permanently on the first one, which
-                // left the flag unable to mean what it says. Everything else
-                // -- disconnected, rerouted, invalidated -- is capture
-                // actually stopping, and nothing downstream notices on its
-                // own: the ring counter just stops advancing.
+                // Off the data path. See `stops_capture` for why only some
+                // errors latch the flag.
                 if stops_capture(err.kind()) {
-                    error_flag.store(true, Ordering::Relaxed);
+                    stream_error.store(true, Ordering::Relaxed);
                     log::error!("input stream error: {err}");
                 } else {
-                    discontinuity_count.fetch_add(1, Ordering::Relaxed);
+                    discontinuities.fetch_add(1, Ordering::Relaxed);
                     // Debug, not error: the pipeline reports the count that
                     // fell inside a dictation, which is the form this is
                     // actually diagnostic in.
@@ -452,9 +434,6 @@ mod tests {
 
     #[test]
     fn losing_the_device_is_capture_stopping() {
-        // These are the ones nothing downstream can notice on its own: the
-        // ring's counter simply stops advancing, and every later dictation
-        // assembles the same stale sliver of audio.
         for kind in [
             cpal::ErrorKind::DeviceNotAvailable,
             cpal::ErrorKind::DeviceChanged,

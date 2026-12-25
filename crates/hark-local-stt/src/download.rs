@@ -16,7 +16,7 @@
 
 use crate::error::LocalSttError;
 use crate::model::{part_path, ModelFile, ModelSpec};
-use sha2::{Digest, Sha512};
+use hark_crypto::{mldsa::sha512_file_hex, CryptoError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -83,7 +83,7 @@ pub fn download(
             continue;
         }
 
-        fetch_one(spec, file, dir, client, cancel, base, total, on_progress)?;
+        fetch_one(spec, file, dir, client, cancel, base, on_progress)?;
         base += file.bytes;
     }
 
@@ -97,7 +97,6 @@ pub fn download(
 }
 
 /// Download one file to `<name>.part`, verify it, then rename into place.
-#[allow(clippy::too_many_arguments)]
 fn fetch_one(
     spec: &'static ModelSpec,
     file: &'static ModelFile,
@@ -105,7 +104,6 @@ fn fetch_one(
     client: &reqwest::blocking::Client,
     cancel: &AtomicBool,
     base: u64,
-    total: u64,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), LocalSttError> {
     // Check before the request, not just inside the read loop: a cancel that
@@ -115,6 +113,7 @@ fn fetch_one(
         return Err(LocalSttError::Cancelled);
     }
 
+    let total = spec.total_bytes();
     let final_path = dir.join(file.name);
     let part = part_path(&final_path);
     let io_err = |path: &Path| {
@@ -179,8 +178,6 @@ fn fetch_one(
     let mut last_report = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
-            // Flush what we have so the resume point survives the cancel.
-            let _ = sink.flush();
             log::info!(
                 "model download cancelled at {written} bytes of {}",
                 file.name
@@ -211,7 +208,6 @@ fn fetch_one(
             });
         }
     }
-    sink.flush().map_err(io_err(&part))?;
     drop(sink);
 
     if written != file.bytes {
@@ -260,23 +256,13 @@ fn transfer_error(
 /// file: resuming onto corrupt bytes would fail the same way forever.
 fn verify(path: &Path, file: &ModelFile) -> Result<(), LocalSttError> {
     let expected = file.sha512;
-    let mut f = std::fs::File::open(path).map_err(|source| LocalSttError::Io {
+    let actual = sha512_file_hex(path).map_err(|err| LocalSttError::Io {
         path: path.display().to_string(),
-        source,
+        source: match err {
+            CryptoError::Io(source) => source,
+            other => std::io::Error::other(other),
+        },
     })?;
-    let mut hasher = Sha512::new();
-    let mut buf = vec![0u8; CHUNK];
-    loop {
-        let n = f.read(&mut buf).map_err(|source| LocalSttError::Io {
-            path: path.display().to_string(),
-            source,
-        })?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let actual = hex(&hasher.finalize());
     if actual != expected {
         let _ = std::fs::remove_file(path);
         return Err(LocalSttError::Checksum {
@@ -286,14 +272,6 @@ fn verify(path: &Path, file: &ModelFile) -> Result<(), LocalSttError> {
         });
     }
     Ok(())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
 }
 
 /// Delete a downloaded model, reclaiming its disk. Missing files are not an
@@ -321,7 +299,7 @@ mod tests {
         let p = |d, t| Progress {
             done_bytes: d,
             total_bytes: t,
-            current_file: "x",
+            current_file: "model",
         };
         assert_eq!(p(0, 100).fraction(), 0.0);
         assert_eq!(p(50, 100).fraction(), 0.5);
@@ -332,23 +310,14 @@ mod tests {
 
     #[test]
     fn fraction_stays_precise_at_model_scale() {
-        // 670 MB overflows f32 mantissa precision if computed in f32; the
-        // progress bar must still advance smoothly near the end.
+        // Rounding both byte counts to f32 before division would put the
+        // result two representable steps below 1.0 instead of one.
         let p = Progress {
-            done_bytes: 670_000_000,
+            done_bytes: 670_478_732,
             total_bytes: 670_478_772,
-            current_file: "encoder.int8.onnx",
+            current_file: "model",
         };
-        assert!(
-            p.fraction() > 0.999 && p.fraction() < 1.0,
-            "{}",
-            p.fraction()
-        );
-    }
-
-    #[test]
-    fn hex_is_lowercase_and_zero_padded() {
-        assert_eq!(hex(&[0x00, 0x0f, 0xff]), "000fff");
+        assert_eq!(p.fraction(), 1.0_f32.next_down());
     }
 
     #[test]

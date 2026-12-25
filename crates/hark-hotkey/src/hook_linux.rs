@@ -35,8 +35,9 @@ use crate::capture::CaptureEvent;
 use crate::edges::{ChordTracker, PttChord, PttEvent};
 use crate::keycode::{PttKeyCode, ALL_KEYS};
 use crate::shortcuts::{ShortcutEvent, ShortcutTracker};
-use crate::{CaptureTap, HotkeyError, ListenerHandle};
+use crate::{AliveGuard, CaptureTap, HotkeyError, ListenerHandle};
 use evdev::{Device, EventType, KeyCode};
+use std::io::{PipeReader, PipeWriter, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,9 +52,8 @@ use PttKeyCode as K;
 /// mid-hold) would otherwise wedge the tracker engaged forever.
 const WATCHDOG_MS: i32 = 250;
 
-/// How often the loop looks for keyboards that appeared or vanished. Also the
-/// poll timeout when no chord is held, so an idle Hark wakes twice a second to
-/// run one `readdir` and nothing else.
+/// Look for added or removed keyboards every two seconds. This also sets the
+/// idle poll timeout when no chord is held.
 const RESCAN_MS: i32 = 2_000;
 
 /// Devices named with this prefix are ours (`hark-inject`'s uinput keyboard)
@@ -62,138 +62,34 @@ const RESCAN_MS: i32 = 2_000;
 /// full device name, so the two crates agree without sharing a constant.
 const OWN_DEVICE_PREFIX: &str = "Hark";
 
-/// Map an evdev key code to a chord-capable key. Pure; round-trip tested
-/// against [`key_to_evdev`] over every key in `ALL_KEYS`.
+/// All mapped evdev codes fit in one byte. Invert the watchdog's mapping at
+/// compile time so each key event needs only a bounds check and an indexed read.
+static EVDEV_TO_KEY: [Option<PttKeyCode>; 256] = {
+    let mut table = [None; 256];
+    let mut i = 0;
+    while i < ALL_KEYS.len() {
+        let key = ALL_KEYS[i];
+        if let Some(code) = key_to_evdev(key) {
+            table[code.code() as usize] = Some(key);
+        }
+        i += 1;
+    }
+    // Both Enter positions share one binding. KEY_ENTER is canonical.
+    table[KeyCode::KEY_KPENTER.code() as usize] = Some(K::Enter);
+    table
+};
+
 fn evdev_to_key(code: KeyCode) -> Option<PttKeyCode> {
-    let key = match code {
-        KeyCode::KEY_LEFTCTRL => K::LCtrl,
-        KeyCode::KEY_RIGHTCTRL => K::RCtrl,
-        KeyCode::KEY_LEFTSHIFT => K::LShift,
-        KeyCode::KEY_RIGHTSHIFT => K::RShift,
-        KeyCode::KEY_LEFTALT => K::LAlt,
-        KeyCode::KEY_RIGHTALT => K::RAlt,
-        KeyCode::KEY_LEFTMETA => K::LWin,
-        KeyCode::KEY_RIGHTMETA => K::RWin,
-        KeyCode::KEY_CAPSLOCK => K::CapsLock,
-        KeyCode::KEY_NUMLOCK => K::NumLock,
-        KeyCode::KEY_SCROLLLOCK => K::ScrollLock,
-        // The "menu" key. Windows calls it Apps; evdev calls it Compose.
-        KeyCode::KEY_COMPOSE => K::Apps,
-        KeyCode::KEY_F1 => K::F1,
-        KeyCode::KEY_F2 => K::F2,
-        KeyCode::KEY_F3 => K::F3,
-        KeyCode::KEY_F4 => K::F4,
-        KeyCode::KEY_F5 => K::F5,
-        KeyCode::KEY_F6 => K::F6,
-        KeyCode::KEY_F7 => K::F7,
-        KeyCode::KEY_F8 => K::F8,
-        KeyCode::KEY_F9 => K::F9,
-        KeyCode::KEY_F10 => K::F10,
-        KeyCode::KEY_F11 => K::F11,
-        KeyCode::KEY_F12 => K::F12,
-        KeyCode::KEY_F13 => K::F13,
-        KeyCode::KEY_F14 => K::F14,
-        KeyCode::KEY_F15 => K::F15,
-        KeyCode::KEY_F16 => K::F16,
-        KeyCode::KEY_F17 => K::F17,
-        KeyCode::KEY_F18 => K::F18,
-        KeyCode::KEY_F19 => K::F19,
-        KeyCode::KEY_F20 => K::F20,
-        KeyCode::KEY_F21 => K::F21,
-        KeyCode::KEY_F22 => K::F22,
-        KeyCode::KEY_F23 => K::F23,
-        KeyCode::KEY_F24 => K::F24,
-        KeyCode::KEY_A => K::A,
-        KeyCode::KEY_B => K::B,
-        KeyCode::KEY_C => K::C,
-        KeyCode::KEY_D => K::D,
-        KeyCode::KEY_E => K::E,
-        KeyCode::KEY_F => K::F,
-        KeyCode::KEY_G => K::G,
-        KeyCode::KEY_H => K::H,
-        KeyCode::KEY_I => K::I,
-        KeyCode::KEY_J => K::J,
-        KeyCode::KEY_K => K::K,
-        KeyCode::KEY_L => K::L,
-        KeyCode::KEY_M => K::M,
-        KeyCode::KEY_N => K::N,
-        KeyCode::KEY_O => K::O,
-        KeyCode::KEY_P => K::P,
-        KeyCode::KEY_Q => K::Q,
-        KeyCode::KEY_R => K::R,
-        KeyCode::KEY_S => K::S,
-        KeyCode::KEY_T => K::T,
-        KeyCode::KEY_U => K::U,
-        KeyCode::KEY_V => K::V,
-        KeyCode::KEY_W => K::W,
-        KeyCode::KEY_X => K::X,
-        KeyCode::KEY_Y => K::Y,
-        KeyCode::KEY_Z => K::Z,
-        KeyCode::KEY_0 => K::Digit0,
-        KeyCode::KEY_1 => K::Digit1,
-        KeyCode::KEY_2 => K::Digit2,
-        KeyCode::KEY_3 => K::Digit3,
-        KeyCode::KEY_4 => K::Digit4,
-        KeyCode::KEY_5 => K::Digit5,
-        KeyCode::KEY_6 => K::Digit6,
-        KeyCode::KEY_7 => K::Digit7,
-        KeyCode::KEY_8 => K::Digit8,
-        KeyCode::KEY_9 => K::Digit9,
-        KeyCode::KEY_LEFT => K::Left,
-        KeyCode::KEY_RIGHT => K::Right,
-        KeyCode::KEY_UP => K::Up,
-        KeyCode::KEY_DOWN => K::Down,
-        KeyCode::KEY_INSERT => K::Insert,
-        KeyCode::KEY_DELETE => K::Delete,
-        KeyCode::KEY_HOME => K::Home,
-        KeyCode::KEY_END => K::End,
-        KeyCode::KEY_PAGEUP => K::PageUp,
-        KeyCode::KEY_PAGEDOWN => K::PageDown,
-        KeyCode::KEY_TAB => K::Tab,
-        KeyCode::KEY_SPACE => K::Space,
-        KeyCode::KEY_ENTER => K::Enter,
-        // The enum has one Enter by design ("one variant per virtual key,
-        // never finer" -- keycode.rs), so the numpad's Enter folds into it.
-        // `key_to_evdev` picks KEY_ENTER as the canonical direction, which is
-        // why the round-trip test excludes this code.
-        KeyCode::KEY_KPENTER => K::Enter,
-        KeyCode::KEY_BACKSPACE => K::Backspace,
-        KeyCode::KEY_KP0 => K::Numpad0,
-        KeyCode::KEY_KP1 => K::Numpad1,
-        KeyCode::KEY_KP2 => K::Numpad2,
-        KeyCode::KEY_KP3 => K::Numpad3,
-        KeyCode::KEY_KP4 => K::Numpad4,
-        KeyCode::KEY_KP5 => K::Numpad5,
-        KeyCode::KEY_KP6 => K::Numpad6,
-        KeyCode::KEY_KP7 => K::Numpad7,
-        KeyCode::KEY_KP8 => K::Numpad8,
-        KeyCode::KEY_KP9 => K::Numpad9,
-        KeyCode::KEY_KPPLUS => K::NumpadAdd,
-        KeyCode::KEY_KPMINUS => K::NumpadSubtract,
-        KeyCode::KEY_KPASTERISK => K::NumpadMultiply,
-        KeyCode::KEY_KPSLASH => K::NumpadDivide,
-        KeyCode::KEY_KPDOT => K::NumpadDecimal,
-        KeyCode::KEY_EQUAL => K::Equals,
-        KeyCode::KEY_COMMA => K::Comma,
-        KeyCode::KEY_MINUS => K::Minus,
-        KeyCode::KEY_DOT => K::Period,
-        KeyCode::KEY_SEMICOLON => K::Semicolon,
-        KeyCode::KEY_SLASH => K::Slash,
-        KeyCode::KEY_GRAVE => K::Backtick,
-        KeyCode::KEY_LEFTBRACE => K::LeftBracket,
-        KeyCode::KEY_BACKSLASH => K::Backslash,
-        KeyCode::KEY_RIGHTBRACE => K::RightBracket,
-        KeyCode::KEY_APOSTROPHE => K::Quote,
-        KeyCode::KEY_102ND => K::Oem102,
-        _ => return None,
-    };
-    Some(key)
+    EVDEV_TO_KEY
+        .get(usize::from(code.code()))
+        .copied()
+        .flatten()
 }
 
 /// The inverse of [`evdev_to_key`], for asking the kernel whether a key is
 /// physically down. `None` for keys with no evdev counterpart, which is a
 /// real state and not an oversight: see [`K::Oem8`] below.
-fn key_to_evdev(key: PttKeyCode) -> Option<KeyCode> {
+const fn key_to_evdev(key: PttKeyCode) -> Option<KeyCode> {
     let code = match key {
         K::LCtrl => KeyCode::KEY_LEFTCTRL,
         K::RCtrl => KeyCode::KEY_RIGHTCTRL,
@@ -206,6 +102,7 @@ fn key_to_evdev(key: PttKeyCode) -> Option<KeyCode> {
         K::CapsLock => KeyCode::KEY_CAPSLOCK,
         K::NumLock => KeyCode::KEY_NUMLOCK,
         K::ScrollLock => KeyCode::KEY_SCROLLLOCK,
+        // The menu key is Apps on Windows and Compose in evdev.
         K::Apps => KeyCode::KEY_COMPOSE,
         K::F1 => KeyCode::KEY_F1,
         K::F2 => KeyCode::KEY_F2,
@@ -338,9 +235,6 @@ fn unmappable(chord: &PttChord) -> Vec<PttKeyCode> {
 /// excluding mice, lid switches and power buttons (whose only `EV_KEY` codes
 /// are `BTN_*` / `KEY_POWER`, none of them chord-capable).
 fn is_chord_capable(device: &Device) -> bool {
-    if !device.supported_events().contains(EventType::KEY) {
-        return false;
-    }
     let Some(keys) = device.supported_keys() else {
         return false;
     };
@@ -413,7 +307,7 @@ fn permission_error() -> HotkeyError {
 /// loop's pollfd set.
 #[derive(Debug)]
 pub(crate) struct Stopper {
-    write_fd: std::os::fd::OwnedFd,
+    write_fd: PipeWriter,
     stopping: Arc<AtomicBool>,
 }
 
@@ -422,10 +316,7 @@ impl Stopper {
     /// from any thread; a failed write only costs the loop one poll timeout.
     pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
-        // SAFETY: a one-byte write to a pipe fd this struct owns.
-        unsafe {
-            libc::write(self.write_fd.as_raw_fd(), [0u8].as_ptr().cast(), 1);
-        }
+        let _ = (&self.write_fd).write_all(&[0]);
     }
 }
 
@@ -448,16 +339,6 @@ enum Mode {
     },
     /// Recording a shortcut: forward every chord-capable edge raw.
     Capture { tx: Sender<CaptureEvent> },
-}
-
-/// Clears the handle's liveness flag however the thread leaves, including an
-/// unwind, so `ListenerHandle::is_alive` is never optimistic.
-struct AliveGuard(Arc<AtomicBool>);
-
-impl Drop for AliveGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
 }
 
 pub(crate) fn spawn_listener(
@@ -568,7 +449,8 @@ fn spawn_loop(thread_name: &str, mode: Mode) -> Result<ListenerHandle, HotkeyErr
         devices.len()
     );
 
-    let (read_fd, write_fd) = pipe()?;
+    let (read_fd, write_fd) = std::io::pipe()
+        .map_err(|e| HotkeyError::Install(format!("cannot create the shutdown pipe: {e}")))?;
     let stopping = Arc::new(AtomicBool::new(false));
     let alive = Arc::new(AtomicBool::new(true));
 
@@ -587,32 +469,10 @@ fn spawn_loop(thread_name: &str, mode: Mode) -> Result<ListenerHandle, HotkeyErr
     Ok(ListenerHandle {
         thread_id: 0,
         alive,
-        stop: Some(Stopper { write_fd, stopping }),
+        stop: Stopper { write_fd, stopping },
         tap: None,
         capture_rx: None,
         thread: Some(thread),
-    })
-}
-
-/// `pipe(2)` with both ends owned, for the shutdown wakeup.
-fn pipe() -> Result<(std::os::fd::OwnedFd, std::os::fd::OwnedFd), HotkeyError> {
-    use std::os::fd::FromRawFd;
-    let mut fds = [0 as libc::c_int; 2];
-    // SAFETY: `fds` is a fully initialized two-element array, which is exactly
-    // what pipe(2) writes into.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        let e = std::io::Error::last_os_error();
-        return Err(HotkeyError::Install(format!(
-            "cannot create the shutdown pipe: {e}"
-        )));
-    }
-    // SAFETY: both descriptors were just produced by pipe(2) and are owned by
-    // nobody else, so wrapping them transfers ownership exactly once.
-    Ok(unsafe {
-        (
-            std::os::fd::OwnedFd::from_raw_fd(fds[0]),
-            std::os::fd::OwnedFd::from_raw_fd(fds[1]),
-        )
     })
 }
 
@@ -621,7 +481,7 @@ fn run(
     name: &str,
     mut mode: Mode,
     mut devices: Vec<(PathBuf, Device)>,
-    read_fd: std::os::fd::OwnedFd,
+    read_fd: PipeReader,
     stopping: &AtomicBool,
 ) {
     let mut last_scan = Instant::now();
@@ -856,6 +716,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stopping_signals_the_loop_and_wakes_its_poll() {
+        use std::io::Read;
+
+        let (mut reader, write_fd) = std::io::pipe().unwrap();
+        let stopping = Arc::new(AtomicBool::new(false));
+        let stopper = Stopper {
+            write_fd,
+            stopping: stopping.clone(),
+        };
+        stopper.stop();
+        assert!(stopping.load(Ordering::SeqCst));
+        // Close the writer first so a missing wake byte fails at EOF.
+        drop(stopper);
+        reader.read_exact(&mut [0]).unwrap();
+    }
+
+    #[test]
     fn shared_dispatch_preserves_complete_shortcuts_before_polling_released_keys() {
         let (tx, rx) = mpsc::channel();
         let mut mode = Mode::Shortcuts {
@@ -917,6 +794,14 @@ mod tests {
         assert_eq!(evdev_to_key(KeyCode::KEY_RIGHTMETA), Some(PttKeyCode::RWin));
         assert_eq!(evdev_to_key(KeyCode::KEY_COMPOSE), Some(PttKeyCode::Apps));
         assert_eq!(evdev_to_key(KeyCode::KEY_102ND), Some(PttKeyCode::Oem102));
+        assert_eq!(
+            evdev_to_key(KeyCode::KEY_KPASTERISK),
+            Some(PttKeyCode::NumpadMultiply)
+        );
+        assert_eq!(
+            evdev_to_key(KeyCode::KEY_KPSLASH),
+            Some(PttKeyCode::NumpadDivide)
+        );
     }
 
     #[test]
@@ -961,6 +846,11 @@ mod tests {
         assert_eq!(evdev_to_key(KeyCode::KEY_PAUSE), None);
         assert_eq!(evdev_to_key(KeyCode::KEY_MUTE), None); // and the media keys
         assert_eq!(evdev_to_key(KeyCode::BTN_LEFT), None); // a mouse button
+                                                           // A high code must not alias the keyboard key in its low byte.
+        assert_eq!(
+            evdev_to_key(KeyCode::new(0x100 + KeyCode::KEY_A.code())),
+            None
+        );
     }
 
     #[test]

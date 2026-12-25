@@ -41,7 +41,9 @@ Cloud transcription is bring-your-own-key, with Deepgram, OpenAI (batch gpt-tran
 
 **Meetings** run on Windows, Linux and macOS 14.2+: microphone and playback capture, live Me/Them transcripts, optional Deepgram or Gemini refinement and LLM notes, transcript search, colored speakers (Me included) that can be renamed, merged by name and moved line by line, speaker names guessed from names said in the call, notes that follow renames, explicit final-pass reruns from retained recordings, text/Word/subtitle/audio exports, and selected excerpts; Windows and macOS additionally have native OS share sheets. On Linux, system audio and detection come from PipeWire, and save dialogs use the desktop's zenity/kdialog ([Meetings](features/MEETINGS.md), [Meetings: Speakers](features/MEETINGS.md#speakers), [Audio Capture](features/AUDIO_CAPTURE.md)). On-device Primary keeps live meeting chunks local; the final pass and notes generation have independent settings. Audio is kept under a configurable cap, while eviction preserves transcripts and notes ([README: Features](../README.md#features), [Meetings: Privacy](features/MEETINGS.md#privacy)).
 
-An optional meeting toggle shares the existing keyboard hook with push-to-talk (the Windows low-level hook, Linux evdev loop and macOS CGEventTap) and remains available without dictation credentials ([meeting shortcut](features/MEETINGS.md#start--stop-shortcut)).
+The meeting shortcut shares the push-to-talk listener and can work without dictation credentials. Meeting recording and recovery require an open storage worker and its audio encryption key. If encrypted storage cannot open, check **History** and restart Hark after restoring access. Configured dictation can still insert text during that session, without saving history or statistics ([app.rs:78-108](../crates/hark-app/src/app.rs#L78-L108), [meeting.rs:78-158](../crates/hark-app/src/meeting.rs#L78-L158), [pipeline.rs:154-183](../crates/hark-app/src/pipeline.rs#L154-L183)).
+
+An unreadable or invalid `config.toml` stops both features at startup. Hark leaves the file in place if it cannot read or back it up. See [Load and Save](core/CONFIGURATION.md#load-and-save) for the recovery filenames ([load_save.rs:164-212](../crates/hark-config/src/load_save.rs#L164-L212)).
 
 Meeting detection polls Core Audio every two seconds on Windows and macOS and follows PipeWire graph events on Linux, with timed checks for debounce, auto-stop, and browser title changes ([Meetings: Auto-Detection](features/MEETINGS.md#auto-detection)).
 
@@ -57,7 +59,9 @@ Sources: [README: Features](../README.md#features), [README: On-device transcrip
 The native workspace opens on Home with the configured shortcut and recent history; Insights adds local usage charts, streaks, measured pace estimates, and completion latency. System, Light, Dark, Solarized Light, Solarized Dark, and Parchment share one design system. Optional app-name tracking and retained-history word analysis each default off; numeric details retain up to 366 days independently of transcripts ([Desktop UI](features/DESKTOP_UI.md), [Data Storage](core/DATA_STORAGE.md#lifetime-stats-and-detailed-insights)).
 The dictation reliability contract includes replaying a saved clip when a live
 connection ends before turn completion and retaining the original transcript
-when cleanup reports an incomplete answer. Meeting audio exports preserve
+when cleanup reports an incomplete answer.
+
+If a restart interrupts WAV cleanup and only one track remains beside the stereo archive, Hark verifies the archive before removing that track ([archive recovery](core/DATA_STORAGE.md#meeting-audio-recovery), [mp3.rs:320-362](../crates/hark-audio/src/mp3.rs#L320-L362)). Meeting audio exports preserve
 unrelated files while writing their replacement output
 ([Transcription](features/TRANSCRIPTION.md), [Voice Cleanup](features/VOICE_CLEANUP.md),
 [Audio Capture](features/AUDIO_CAPTURE.md)).
@@ -94,15 +98,15 @@ Hark is a desktop app with no web infrastructure: no server, database service, a
 | Audio | `cpal`; device-rate capture, ring buffer, and per-clip 16 kHz mono resampling; a live stream is resampled straight to the provider's rate (24 kHz for OpenAI) | ([README.md](../README.md#tech-stack), [CLAUDE.md](../CLAUDE.md#stack)) |
 | Push-to-talk | `WH_KEYBOARD_LL` on Windows, CGEventTap on macOS and evdev on Linux | ([README.md](../README.md#tech-stack), [hark-hotkey/lib.rs](../crates/hark-hotkey/src/lib.rs)) |
 | STT (cloud, primary) | Deepgram, Whisper-family OpenAI-compatible endpoints, OpenAI `gpt-transcribe` or `gpt-live-transcribe` (`[provider] live = true`), and Gemini Live (`gemini-transcribe-live-1`) | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:14](../CLAUDE.md#L14)) |
-| STT (on-device, optional) | `hark-local-stt`: sherpa-onnx Parakeet behind the `engine` feature, enabled by `hark-app`'s default `local-engine` feature. Opt-in at runtime via `[local_stt] mode` (Off / Backup / Primary) | ([hark-app/Cargo.toml](../crates/hark-app/Cargo.toml), [hark-local-stt/Cargo.toml:37](../crates/hark-local-stt/Cargo.toml#L37), [hark-config/src/local.rs:14](../crates/hark-config/src/local.rs#L14)) |
+| STT (on-device, optional) | `hark-local-stt`: sherpa-onnx Parakeet behind the `engine` feature, enabled by `hark-app`'s default `local-engine` feature. Opt-in at runtime via `[local_stt] mode` (Off / Backup / Primary) | ([hark-app/Cargo.toml:196-197](../crates/hark-app/Cargo.toml#L196-L197), [hark-local-stt/Cargo.toml:24-34](../crates/hark-local-stt/Cargo.toml#L24-L34), [hark-config/src/local.rs:11-23](../crates/hark-config/src/local.rs#L11-L23)) |
 | STT transport | Blocking `reqwest` batch adapters plus a private current-thread Tokio/WebSocket runtime inside each live adapter (Gemini Live, OpenAI live); all share `hark-crypto`'s TLS 1.3-only `aws-lc-rs` provider preferring hybrid post-quantum key exchange (`X25519MLKEM768`, `SECP256R1MLKEM768`), 256-bit AEAD suites, and compiled-in Mozilla roots | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:16](../CLAUDE.md#L16), [hark-crypto/src/tls.rs](../crates/hark-crypto/src/tls.rs)) |
 | Cryptography | `hark-crypto` (`aws-lc-rs`): hybrid PQ TLS 1.3, 256-bit AES-256-GCM + HKDF-SHA512 at-rest encryption for `hark.db` and `HARKENC1` meeting audio, and FIPS 204 ML-DSA-87 release signing (`hark-pq-sign`) / verification | ([hark-crypto/src/lib.rs](../crates/hark-crypto/src/lib.rs), [CLAUDE.md:17](../CLAUDE.md#L17)) |
 | Text processing | Spellbook correction, exact/fuzzy invocation matching, and optional cleanup voices | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:18-20](../CLAUDE.md#L18-L20)) |
-| Injection | Clipboard stash/set/paste/restore with platform key synthesis | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:21](../CLAUDE.md#L21)) |
+| Injection | Clipboard paste with restoration and a typing fallback. On Linux, Hark leaves images on the clipboard and tries typing, even when the clipboard also offers text. Wayland requires a single stable seat for clipboard use. | [Offer checks](../crates/hark-inject/src/clipboard_arboard/offer.rs#L28-L42), [Wayland](../crates/hark-inject/src/clipboard_arboard/offer.rs#L53-L78), [snapshot](../crates/hark-inject/src/clipboard_arboard.rs#L58-L68), [fallback](../crates/hark-inject/src/lib.rs#L71-L88) |
 | Tray + UI | `tray-icon` + `eframe`/`egui` (native, no webview) | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:22](../CLAUDE.md#L22)) |
 | Persistence | `rusqlite` (AES-256-GCM encrypted user text + numeric stats), encrypted meeting audio (`HARKENC1`), TOML, and the operating-system keychain (API keys + 256-bit `storage-master-key`) | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:23](../CLAUDE.md#L23)) |
 
-The workspace declares Rust 1.100 as its minimum supported toolchain. The floor tracks current stable, which CI and every packaging leg build on; it is no longer set by the bundled SQLite build ([Cargo.toml:28-32](../Cargo.toml#L28-L32)). The dev profile keeps line tables for the workspace crates only, drops debug info for dependencies, and optimizes the six audio-math crates used by tests ([Cargo.toml:36-55](../Cargo.toml#L36-L55)).
+The workspace requires Rust 1.100 or later. CI and packaging use stable Rust ([Cargo.toml:28-31](../Cargo.toml#L28-L31)). The dev profile keeps line tables for the workspace crates only, drops debug info for dependencies, and optimizes the six audio-math crates used by tests ([Cargo.toml:33-52](../Cargo.toml#L33-L52)).
 
 The desktop binary takes its version from Cargo. Release checks require that version to match `package.json`, which also defines the Node-based repository checks. ([Cargo.toml:23-27](../Cargo.toml#L23-L27), [package.json:1-15](../package.json#L1-L15))
 
@@ -125,7 +129,7 @@ Hark is one Cargo workspace with 17 member crates and one application binary ([C
 | Output | `hark-inject` | Clipboard and synthesized-key text injection |
 | Orchestration | `hark-pipeline` | State machine, transport selection, retry/fallback, reporting, and (in `pipeline::meeting`) the meeting coordinator/live/finisher threads |
 | Meetings | `hark-meeting` | Meeting logic: lifecycle state machine, live chunking, Me/Them transcript ordering, meeting auto-detection, speaker keys and the `Roster` that labels and colors them, on-device name guessing, the audio storage cap, and Share-menu export. Wired into `hark-app` on Windows, Linux and macOS 14.2+; see [Meetings](features/MEETINGS.md) |
-| State | `hark-config`, `hark-keychain`, `hark-store` | Settings, OS keychain custody (API keys + 256-bit `storage-master-key`), and AES-256-GCM encrypted history, statistics, and meeting transcripts/notes |
+| State | `hark-config`, `hark-keychain`, `hark-store` | Settings, OS keychain custody (API keys + 256-bit `storage-master-key`), AES-256-GCM encrypted history and meeting text, and numeric statistics ([store](../crates/hark-store/src/lib.rs#L267-L317), [encrypted fields](../crates/hark-store/src/crypto.rs#L17-L43)) |
 | Cryptography | `hark-crypto` | Shared `aws-lc-rs` primitives: hybrid PQ TLS 1.3 policy, AES-256-GCM field AEAD & `HARKENC1` chunked streams, HKDF-SHA512 subkeys, and FIPS 204 ML-DSA-87 release signing (`hark-pq-sign`) and verification |
 | Desktop integration | `hark-autostart`, `hark-update` | Login startup and platform update behavior with OS native + ML-DSA-87 verification |
 
@@ -138,11 +142,12 @@ graph TD
     Stt --> Spellbook["spellbook + invocations"]
     Spellbook --> Voice["hark-voice"]
     Voice --> Inject["hark-inject"]
-    Inject --> Store["hark-store"]
+    Inject -->|"result"| Pump["App event pump"]
     Keychain["hark-keychain"] --> Stt
     Keychain --> Voice
     App["hark-app"] --> Pipeline
-    App --> Store
+    App --> Pump
+    Pump -->|"when available"| Store["hark-store"]
     Autostart["hark-autostart"] --> App
     Update["hark-update"] --> App
 ```
@@ -172,15 +177,16 @@ graph TD
     Invoke -->|"Yes"| Verbatim["Inject verbatim expansion"]
     Invoke -->|"No"| Cleanup["Optional cleanup"]
     Cleanup --> Inject["Inject at cursor"]
-    Verbatim --> History
-    Inject --> History["Write History and Stats"]
+    Verbatim --> Delivered["Text delivered"]
+    Inject --> Delivered
+    Delivered -->|"storage available"| History["Update stats and history"]
 ```
 
 - Key-down marks the capture window and, for Gemini Live or OpenAI Live transcribe, opens the single-use session that streams while the chord is held ([README: Architecture](../README.md#architecture)).
 - Key-up appends the configured tail, then either finalizes the live turn or sends the preserved finished clip through a batch adapter. A failed live attempt may replay the clip, but no dictation receives more than one retry or replay ([README: Architecture](../README.md#architecture), [CLAUDE.md:30](../CLAUDE.md#L30)).
 - The spellbook corrects the transcript before invocation matching. A fired invocation injects its expansion verbatim and bypasses cleanup ([README: Architecture](../README.md#architecture)).
 - Non-invocation text may receive optional provider cleanup before clipboard injection; provider-cleaned Gemini output is not cleaned twice ([README: Architecture](../README.md#architecture), [README: Privacy](../README.md#privacy)).
-- History and lifetime statistics are written only after injection, keeping storage I/O outside perceived latency ([README: Architecture](../README.md#architecture), [CLAUDE.md:30](../CLAUDE.md#L30)).
+- After insertion, the app sends a record to the storage worker if available. Disabling history capture still allows numeric statistics. A failed paste can leave a recoverable History row without increasing counters ([pipeline.rs:522-581](../crates/hark-app/src/pipeline.rs#L522-L581), [storage/mod.rs:293-315](../crates/hark-app/src/storage/mod.rs#L293-L315)).
 
 Sources: [README: Architecture](../README.md#architecture), [CLAUDE.md:26-30](../CLAUDE.md#L26-L30)
 <!-- END:AUTOGEN hark_01_overview_hotpath -->

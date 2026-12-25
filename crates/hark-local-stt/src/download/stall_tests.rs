@@ -20,11 +20,11 @@ fn content() -> Vec<u8> {
 
 /// A one-file model served from `port`. Leaked because specs are `'static`.
 fn spec(port: u16) -> &'static ModelSpec {
-    let body = content();
     let file = ModelFile {
         name: NAME,
-        bytes: body.len() as u64,
-        sha512: hex(&Sha512::digest(&body)).leak(),
+        bytes: (HALF * 2) as u64,
+        // SHA-512 of content(), independent of the downloader's implementation.
+        sha512: "3b5e033c335c4a168b9b370c752db690ede9cc918abb9a2d18736536c83908ddd4be0bef9018c9fc2b4700befa1d91bf12cee544e0c06cdcea822bf2ebdf36a2",
     };
     Box::leak(Box::new(ModelSpec {
         id: "test",

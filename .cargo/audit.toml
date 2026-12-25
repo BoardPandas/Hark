@@ -1,36 +1,9 @@
 # cargo-audit configuration (https://github.com/rustsec/rustsec/blob/main/cargo-audit/audit.toml.example)
 #
-# RE-TRIAGED 2026-12-10 (0.73.1): retired RUSTSEC-2024-0429 (glib 0.18.5
-# unsound `VariantStrIter`). Moving tray-icon 0.26 -> 0.28 and gtk 0.18 -> 0.19
-# together brings libappindicator 0.10 / muda 0.22 / glib 0.22.11, which
-# includes the upstream glib >= 0.20 fix. Removed rather than left inert.
-#
-# RE-TRIAGED 2026-11-09 (0.69.1): the seven zip / zstd / zstd-safe entries
-# (RUSTSEC-2026-0367, -0368, -0369, -0429, -0391, -0398, -0403) are retired,
-# not because the reasoning changed but because both of their triggers fired.
-# Hark moved to sherpa-onnx 2.0.1, whose -sys build script uses zip 9.5.0
-# (and so zstd-safe 8.2.0); and the Word export dropped docx-rs for a
-# hand-written package on zip >= 9.0.5. Nothing in Cargo.lock is below 9.0.5,
-# the floor for the GitHub-only zip advisories (GHSA-m665-v7pm-7grj and four
-# others) that RustSec had not yet indexed.
-#
-# RE-TRIAGED 2026-09-10 during the dependency sweep that took quick-xml to
-# 0.41.0. Two of the three entries that used to live here were the quick-xml
-# denial-of-service pair (RUSTSEC-2026-0194 / -0195), ignored on the argument
-# that quick-xml was reached only through wayland-scanner's proc macro and so
-# never ran against attacker-chosen input. That argument is now moot rather
-# than merely narrow: wayland-scanner 0.31.11 resolves against quick-xml
-# 0.41.0, which is the version both advisories name as fixed. The entries were
-# removed rather than left in place, because an ignore that no longer matches
-# anything is not inert -- it silently suppresses that advisory ID if it ever
-# reappears against a different crate or version.
-#
-# The previous re-triage (2026-08-24, for 0.36.0) is what set the
-# re-evaluation trigger those two were finally retired on. Triggers work; keep
-# writing them.
-#
-# WHEN THIS FILE IS EDITED: every entry needs a reason and a re-evaluation
-# trigger, and the reason has to be one that a Linux build does not falsify.
+# Each ignore needs a rationale that holds on Linux and a trigger for review.
+# Remove it as soon as Cargo.lock has no affected versions. A stale ignore can
+# hide the same advisory if it returns through another dependency.
+# See CHANGELOG.md for retired entries.
 
 [advisories]
 ignore = [

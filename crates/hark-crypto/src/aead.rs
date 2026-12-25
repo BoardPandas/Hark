@@ -2,9 +2,8 @@
 //!
 //! Each encrypted value derives a single-use 256-bit AES-256-GCM key via
 //! HKDF-SHA512 using a fresh 16-byte random salt, eliminating the 96-bit random
-//! nonce birthday bound entirely. Caller-supplied AAD binds each ciphertext to
-//! its table, column, and owning record so ciphertexts cannot be swapped across
-//! rows or fields.
+//! nonce birthday bound entirely. The caller supplies the associated data
+//! that identifies the context for each value.
 //!
 //! Wire format: `hark:enc:v1:<standard-base64([key_id: 1B | salt: 16B | ciphertext + 16B GCM tag])>`
 
@@ -63,17 +62,18 @@ impl FieldKey {
         Ok(wire)
     }
 
-    fn open_bytes(&self, wire: &[u8], aad: &[u8]) -> Result<Vec<u8>, CryptoError> {
-        if wire.len() < HEADER_LEN + TAG_LEN {
-            return Err(CryptoError::InvalidFormat("truncated ciphertext"));
-        }
-        let salt = &wire[1..HEADER_LEN];
+    fn open_bytes(
+        &self,
+        salt: &[u8],
+        ciphertext: &[u8],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, CryptoError> {
         let single_use = derive_hkdf_sha512(&self.bytes, salt, FIELD_DERIVE_INFO)?;
         let unbound =
             UnboundKey::new(&AES_256_GCM, &*single_use).map_err(|_| CryptoError::Decrypt)?;
         let key = LessSafeKey::new(unbound);
 
-        let mut buf = wire[HEADER_LEN..].to_vec();
+        let mut buf = ciphertext.to_vec();
         let plain = key
             .open_in_place(
                 Nonce::assume_unique_for_key(SINGLE_USE_NONCE),
@@ -147,28 +147,30 @@ impl KeyRing {
         if wire.len() < HEADER_LEN + TAG_LEN {
             return Err(CryptoError::InvalidFormat("truncated ciphertext"));
         }
-        let hint_id = wire[0];
+        let (header, ciphertext) = wire.split_at(HEADER_LEN);
+        let hint_id = header[0];
+        let salt = &header[1..];
 
         if self.inner.primary.key_id() == hint_id {
-            if let Ok(plain) = self.inner.primary.open_bytes(&wire, aad) {
+            if let Ok(plain) = self.inner.primary.open_bytes(salt, ciphertext, aad) {
                 return decode_utf8(plain).map(|s| (s, false));
             }
         }
         for legacy in &self.inner.legacy {
             if legacy.key_id() == hint_id {
-                if let Ok(plain) = legacy.open_bytes(&wire, aad) {
+                if let Ok(plain) = legacy.open_bytes(salt, ciphertext, aad) {
                     return decode_utf8(plain).map(|s| (s, true));
                 }
             }
         }
         if self.inner.primary.key_id() != hint_id {
-            if let Ok(plain) = self.inner.primary.open_bytes(&wire, aad) {
+            if let Ok(plain) = self.inner.primary.open_bytes(salt, ciphertext, aad) {
                 return decode_utf8(plain).map(|s| (s, false));
             }
         }
         for legacy in &self.inner.legacy {
             if legacy.key_id() != hint_id {
-                if let Ok(plain) = legacy.open_bytes(&wire, aad) {
+                if let Ok(plain) = legacy.open_bytes(salt, ciphertext, aad) {
                     return decode_utf8(plain).map(|s| (s, true));
                 }
             }
@@ -211,6 +213,18 @@ mod tests {
             r.decrypt_str(&empty, b"aad:empty").unwrap(),
             (String::new(), false)
         );
+    }
+
+    #[test]
+    fn truncated_envelopes_fail_before_key_selection() {
+        let r = ring();
+        for len in [0, HEADER_LEN - 1, HEADER_LEN + TAG_LEN - 1] {
+            let ct = format!("{ENVELOPE_PREFIX}{}", STANDARD.encode(vec![0; len]));
+            assert!(matches!(
+                r.decrypt_str(&ct, b"aad"),
+                Err(CryptoError::InvalidFormat("truncated ciphertext"))
+            ));
+        }
     }
 
     #[test]

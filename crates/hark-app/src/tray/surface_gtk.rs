@@ -25,7 +25,7 @@
 //! icon from the panel. Quitting Hark therefore takes the tray with it instead
 //! of leaving a dead icon behind.
 
-use super::{build_menu, TrayUpdate};
+use super::{apply_update, build_menu, MeetingItems, TrayUpdate};
 use crate::pipeline::PipelineStatus;
 use crate::tray::icon;
 use hark_config::VoiceName;
@@ -83,16 +83,16 @@ impl Surface {
                     let _ = ready_tx.send(Err(format!("cannot initialize GTK: {e}")));
                     return;
                 }
-                let built = build_menu(voice).and_then(|(menu, voices, _meeting)| {
+                let built = build_menu(voice).and_then(|(menu, voices, meeting)| {
                     TrayIconBuilder::new()
                         .with_menu(Box::new(menu))
                         .with_icon(icon::build(state))
                         .with_tooltip(&tooltip)
                         .build()
-                        .map(|tray| (tray, voices))
+                        .map(|tray| (tray, voices, meeting))
                         .map_err(|e| e.to_string())
                 });
-                let (mut tray, voices) = match built {
+                let (tray, voices, meeting) = match built {
                     Ok(built) => built,
                     Err(e) => {
                         let _ = ready_tx.send(Err(e));
@@ -100,7 +100,7 @@ impl Surface {
                     }
                 };
                 let _ = ready_tx.send(Ok(()));
-                pump(&mut tray, &voices, &rx);
+                pump(&tray, &voices, meeting.as_ref(), &rx);
                 // `tray` drops here, on the thread that created it, which is
                 // what actually removes the icon from the panel.
                 log::info!("tray: GTK thread stopped");
@@ -136,8 +136,9 @@ impl Surface {
 
 /// Iterate GTK and apply queued updates until the sender goes away.
 fn pump(
-    tray: &mut tray_icon::TrayIcon,
+    tray: &tray_icon::TrayIcon,
     voices: &[(VoiceName, tray_icon::menu::CheckMenuItem)],
+    meeting: Option<&MeetingItems>,
     rx: &mpsc::Receiver<TrayUpdate>,
 ) {
     loop {
@@ -148,51 +149,12 @@ fn pump(
         }
         loop {
             match rx.try_recv() {
-                Ok(update) => apply_on_gtk_thread(tray, voices, update),
+                Ok(update) => apply_update(tray, voices, meeting, update),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
         }
         std::thread::sleep(PUMP);
-    }
-}
-
-fn apply_on_gtk_thread(
-    tray: &mut tray_icon::TrayIcon,
-    voices: &[(VoiceName, tray_icon::menu::CheckMenuItem)],
-    update: TrayUpdate,
-) {
-    match update {
-        TrayUpdate::Icon(state) => {
-            if let Err(e) = tray.set_icon(Some(icon::build(state))) {
-                log::warn!("tray icon update failed: {e}");
-            }
-        }
-        TrayUpdate::Tooltip(tooltip) => {
-            // libappindicator has no tooltip concept, so tray-icon's Linux
-            // `set_tooltip` is a no-op that returns Ok. Called anyway: the
-            // day it grows one, this is already wired, and the branch keeps
-            // the two surfaces reading the same.
-            if let Err(e) = tray.set_tooltip(Some(&tooltip)) {
-                log::warn!("tray tooltip update failed: {e}");
-            }
-        }
-        TrayUpdate::Voice(voice) => {
-            for (v, item) in voices {
-                item.set_checked(*v == voice);
-            }
-        }
-        // Meetings are not built on Linux yet (D4), so there is no entry to
-        // update; the fields are read only by the native surface. Binding
-        // them here keeps them read on Linux, where `-D warnings` would
-        // otherwise reject them as dead.
-        TrayUpdate::Meeting {
-            start_enabled,
-            stop_label,
-            stop_enabled,
-        } => {
-            let _ = (start_enabled, stop_label, stop_enabled);
-        }
     }
 }
 

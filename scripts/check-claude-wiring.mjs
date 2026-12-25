@@ -2,19 +2,8 @@
 /**
  * Claude wiring guard: fails when the .claude/ setup is silently non-functional.
  *
- * Every check here corresponds to a defect that shipped in this repo and stayed
- * invisible for months, because all four failure modes are SILENT: the rule loads
- * anyway, or the hook simply never runs, and nothing errors.
- *
- *   1. Cursor .mdc frontmatter keys      -> scoping inverted (alwaysApply:false loads ALWAYS)
- *   2. paths: globs matching nothing     -> rule never fires
- *   3. Tool(pattern) hook matchers       -> hook never fires (that is permissions syntax)
- *   4. always-on context weight          -> every rule competes with every other rule
- *   5. 2>/dev/null || true on a hook     -> failure is unfalsifiable
- *   3d. cwd-relative hook script path   -> exits 127 from any subfolder; the call runs unchecked
- *
- * Portable: node built-ins only, no dependencies, no repo-specific paths. Drop into
- * any Claude Code repo and wire as `node scripts/check-claude-wiring.mjs` in CI.
+ * Hark's copy of the bootstrap guard uses only Node built-ins.
+ * Run from the repository root with `node scripts/check-claude-wiring.mjs`.
  *
  * Exit 0 = pass (warnings allowed). Exit 1 = at least one error.
  *
@@ -91,10 +80,8 @@ for (const file of ruleFiles) {
 		continue;
 	}
 
-	// Line-based, not a regex. An earlier version used /^paths:\s*$([\s\S]*?)(?=^\S|\Z)/m
-	// and silently matched nothing, because \Z is not a JavaScript anchor -- it is a
-	// literal "Z". The guard then reported every rule as unscoped. Exactly the class of
-	// silent-wrong-answer bug this script exists to catch, so: no clever regex here.
+	// Parse paths line by line. JavaScript has no \Z anchor, so a multiline
+	// pattern relying on it can silently miss the last field.
 	const frontLines = front ? front.split("\n") : [];
 	const pathsIdx = frontLines.findIndex((l) => /^paths\s*:/.test(l));
 	if (pathsIdx === -1) {
@@ -322,7 +309,6 @@ notes.push(`rules: ${ruleFiles.length} total, ${alwaysOnRules.length} load in ev
   };
 
   for (const _s of _walkSkills(`${process.cwd()}/.claude/skills`)) {
-    if (_s.includes("/worktrees/")) continue;
     let _t = "";
     try { _t = _rfSync(_s, "utf8"); } catch { continue; }
     const _front = _fm(_t);
@@ -345,18 +331,7 @@ notes.push(`rules: ${ruleFiles.length} total, ${alwaysOnRules.length} load in ev
 }
 
 // ------------------------------ 10: the review policy must exist and be whole
-// A review policy that lives in someone's head is applied inconsistently and
-// silently: reviewers disagree about what blocks a merge, and nobody notices
-// until a defect ships past a review that "passed". REVIEW.md is what the
-// reviewer agent, /repo-review and human reviewers all read, so its absence
-// degrades review quality without producing any error.
-//
-// The section headings are checked, not just existence: an empty stub file
-// satisfies a bare existence check and provides exactly nothing.
-//
-// Self-contained on purpose -- this block is inserted into guards of several
-// different vintages, so it assumes no local helper, ROOT constant, or import
-// beyond readFileSync.
+// Check the headings because an empty REVIEW.md passes an existence check.
 {
   const reviewPath = `${process.cwd()}/REVIEW.md`;
   let reviewText = null;
@@ -389,16 +364,7 @@ notes.push(`rules: ${ruleFiles.length} total, ${alwaysOnRules.length} load in ev
 }
 
 // ------------------- 11: no two tracked paths may differ only by letter case
-// The bootstrap template names its agent registry `agents.md`, and the
-// cross-tool convention for an agent guide is `AGENTS.md`. On Windows and
-// macOS those are one file, so a repo tracking both is dirty from the moment
-// it is checked out: git writes one over the other and reports it modified
-// forever. Hark lived with that for weeks as an "unrelated uncommitted
-// change" in handoffs, and it blocked the desktop app's base-branch sync.
-// The index is case-sensitive everywhere, so `git ls-files` sees both names
-// even on the filesystems that cannot hold them.
-//
-// Self-contained, like block 10.
+// The Git index preserves both spellings even on a case-insensitive filesystem.
 {
   let tracked = null;
   try {

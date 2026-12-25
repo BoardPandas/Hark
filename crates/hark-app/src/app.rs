@@ -76,7 +76,6 @@ impl HarkApp {
         install_gpu_diagnostics(cc);
 
         let (settings, load_error) = load_settings();
-        reconcile_autostart(settings.startup.launch_at_login);
         let (storage, storage_error) = open_storage(&cc.egui_ctx);
         let initial_last_text = if settings.history.capture {
             storage
@@ -95,12 +94,12 @@ impl HarkApp {
             storage.as_ref().map(|s| s.sender()),
             storage.as_ref().and_then(|s| s.audio_key().cloned()),
         );
-        // A broken config file stops meetings as it stops dictation.
-        if load_error.is_none() {
-            meetings.start(&settings, &cc.egui_ctx);
-        }
         match load_error {
-            None => pipeline.start(&settings, &cc.egui_ctx),
+            None => {
+                reconcile_autostart(settings.startup.launch_at_login);
+                meetings.apply_settings(&settings, &cc.egui_ctx);
+                pipeline.start(&settings, &cc.egui_ctx);
+            }
             // A broken config file must be visible, not silently defaulted
             // over: the app opens with the pipeline stopped and the cause
             // in the footer.
@@ -126,8 +125,6 @@ impl HarkApp {
             meetings: MeetingsPage::new(),
         };
 
-        // Window-first onboarding: land on Home when
-        // dictation is live, on Settings when it needs attention.
         let page = if pipeline.is_running() {
             pages::Page::Home
         } else {
@@ -179,9 +176,7 @@ impl HarkApp {
         }
     }
 
-    /// Create the tray on the first callback: by then the event loop runs
-    /// and we are on the main thread (macOS hard requirement, invisible on
-    /// a Windows-only dev loop; right by construction). One attempt only.
+    /// Create the tray once on the first `logic` pass (see the `tray` field).
     fn ensure_tray(&mut self, ctx: &egui::Context) {
         if self.tray.is_some() || self.tray_failed {
             return;
@@ -260,14 +255,10 @@ impl HarkApp {
         self.meetings.apply_settings(&self.settings, ctx);
         if cap_changed {
             if let Some(storage) = &self.storage {
-                let mut protected = self.meetings.finishing().to_vec();
-                if let MeetingStatus::Recording { id, .. } = self.meetings.status() {
-                    protected.push(id.clone());
-                }
                 storage.send(storage::StorageCmd::Meeting(
                     storage::meetings::MeetingCmd::EnforceCap {
                         cap_bytes: self.settings.meeting.audio_cap_bytes(),
-                        protected,
+                        protected: self.meetings.protected_ids(),
                     },
                 ));
             }
@@ -317,9 +308,7 @@ impl HarkApp {
         }
     }
 
-    /// A second launch asked us to surface. Land on History: someone who
-    /// re-opens a running dictation app wants to see what it captured, and it
-    /// matches where a healthy startup already lands.
+    /// Open History on a second launch so the user can see what Hark captured.
     fn handle_activations(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.activations else { return };
         // Drain fully: several impatient clicks collapse into one show, and
@@ -342,17 +331,10 @@ impl HarkApp {
         }
     }
 
-    /// Keep the recording overlay viewport registered for as long as the
-    /// pipeline is live — not just while the chord is held. The overlay is one
-    /// window that is shown and hidden (see `crate::overlay`), and egui retires
-    /// a deferred viewport at the end of the first parent pass that stops
-    /// registering it, so registration has to outlast the dictation. Called
-    /// from `logic`, which runs even while the main window is hidden, so the
-    /// overlay works during normal tray-daemon operation.
-    ///
-    /// The overlay only exists while a meter does (i.e. the pipeline is live);
-    /// a stopped pipeline drops the registration and the window with it, and a
-    /// restart builds a fresh one.
+    /// Register the overlay on every `logic` pass while the pipeline is live,
+    /// including when the window is hidden and between dictations (see
+    /// [`crate::overlay::register`]). Stopping the pipeline drops the meter,
+    /// ending registration and retiring the overlay window.
     fn show_recording_overlay(&mut self, ctx: &egui::Context) {
         let (Some(meter), Some(recording), Some(feedback)) = (
             self.pipeline.level_meter(),
@@ -375,20 +357,12 @@ impl HarkApp {
 
 /// Make GPU trouble name itself in the log.
 ///
-/// Both of the paths this covers are silent by construction. wgpu reports a
-/// *lost device* by returning early from its error path without logging
-/// anything at all, so the only trace one leaves is egui-wgpu's `Dropped frame
-/// with error: Validation` — a warning indistinguishable from the harmless
-/// kind. And neither eframe nor egui-wgpu installs an error handler or recovers
-/// from device loss, so for every *other* wgpu error the default handler runs:
-/// a bare `panic!` whose message goes to a stderr a windowed release build does
-/// not have. A crash with no cause in the log was the result.
+/// Without a device-lost callback, a dropped frame can be the only sign
+/// of device loss. Other uncaptured wgpu errors panic by default. Log the
+/// cause and let the app continue after a dropped frame.
 ///
-/// So name the device loss, and downgrade the fatal-by-default handler to a
-/// logged error: a resident dictation daemon that drops a frame is better than
-/// one that vanishes mid-sentence. The cap matters because a lost device makes
-/// every later frame fail too, and a line per frame at 60 fps would push the
-/// first cause out through the log's own rotation.
+/// A lost device can fail every subsequent frame. Cap repeated errors to
+/// keep the first cause visible and limit log growth until startup rotation.
 fn install_gpu_diagnostics(cc: &eframe::CreationContext<'_>) {
     let Some(render_state) = cc.wgpu_render_state.as_ref() else {
         log::warn!("no wgpu render state; GPU errors will go unreported");
@@ -446,17 +420,12 @@ fn start_activation_listener(
 /// Wake the UI from a worker thread. Every background thread that sends into
 /// the UI must call this, never `Context::request_repaint()`.
 ///
-/// `request_repaint()` is `request_repaint_of(viewport_id())`, and
-/// `viewport_id()` is *whichever viewport is mid-pass right now* — meaningless
-/// from another thread, and during a dictation actively wrong: the recording
-/// pill is a second viewport repainting at ~60 fps, so the pipeline event that
-/// ENDS a dictation asks for a repaint of the pill. eframe then discards it as
-/// outdated (the pill's pass counter has already moved on), and the request is
-/// gone. Nothing wakes the main window, and only a root pass drains pipeline
-/// events, updates the tray, and unregisters the overlay — which is how a
-/// finished dictation left the pill on screen and the tray red until a tray
-/// click forced a pass. Only the root viewport runs `App::logic`, so the root
-/// is what "wake the UI" means everywhere in this crate.
+/// `request_repaint()` targets `viewport_id()`, whichever viewport is
+/// mid-pass. During dictation that can be the animating pill. By the time
+/// eframe sees the request, the pill's pass counter may have advanced and
+/// eframe can discard the request as outdated. Only a root pass runs
+/// `App::logic` to drain pipeline events and update the tray, so a finished
+/// dictation could leave the tray red.
 pub(crate) fn wake_ui(ctx: &egui::Context) {
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
@@ -467,9 +436,8 @@ fn show_window(ctx: &egui::Context) {
     window_behavior::set_shown(ctx, true);
 }
 
-/// Bring the OS launch-at-login entry in line with the setting. Best-effort:
-/// a registry failure is logged (label only) and never blocks startup or a
-/// Save. Uses the native platform integration in `hark-autostart`.
+/// Bring the OS launch-at-login entry in line with the setting. A failure
+/// is logged and never blocks startup or a save.
 pub(crate) fn reconcile_autostart(enabled: bool) {
     if let Err(e) = hark_autostart::reconcile(enabled) {
         log::warn!("could not update launch-at-login (enabled={enabled}): {e}");
@@ -599,12 +567,3 @@ impl eframe::App for HarkApp {
         }
     }
 }
-
-// Clean shutdown is structural: when `run_native` returns (an explicit exit,
-// or a window close configured to exit / while trayless), `HarkApp` drops
-// field by field.
-// `PipelineController` drops the `PipelineHandle` (hook, worker, capture
-// stop in order; the event pump follows), then `StorageHandle` joins the
-// storage worker so the last history write commits before the process
-// exits. The tray pumps park on global channels and die with the process;
-// dropping `Tray` removes the OS icon.

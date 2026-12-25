@@ -41,9 +41,7 @@ impl InvocationsPage {
             self.book.anchor = index;
         }
         if let Some(index) = delete {
-            invocations.entries.remove(index);
-            self.book.anchor = pages::clamp_anchor(index, invocations.entries.len());
-            return true;
+            return self.apply_outcome(&mut invocations.entries, Outcome::Deleted(index));
         }
         false
     }
@@ -92,36 +90,13 @@ impl Entries for InvocationEntries<'_> {
         // an invocation types can be read, not just previewed.
         ui.add(egui::Label::new(RichText::new(&entry.expansion)).wrap());
         if let Some(reason) = skip_reason(self.entries, index) {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    theme::icon_text(theme::icons::WARNING)
-                        .small()
-                        .color(theme::warning(ui.visuals())),
-                );
-                ui.label(
-                    RichText::new(reason)
-                        .small()
-                        .color(theme::warning(ui.visuals())),
-                );
-            });
+            reason_line(ui, theme::warning(ui.visuals()), &reason);
         }
         ui.horizontal(|ui| {
-            let edit = ui.button(theme::icon_label_job(
-                ui.style(),
-                theme::icons::PENCIL_SIMPLE,
-                "Edit",
-            ));
-            theme::focus_ring(ui, &edit);
-            if edit.clicked() {
+            if widgets::icon_button(ui, theme::icons::PENCIL_SIMPLE, "Edit").clicked() {
                 self.edit = Some(index);
             }
-            let delete = ui.button(theme::icon_label_job(
-                ui.style(),
-                theme::icons::TRASH,
-                "Delete",
-            ));
-            theme::focus_ring(ui, &delete);
-            if delete.clicked() {
+            if widgets::icon_button(ui, theme::icons::TRASH, "Delete").clicked() {
                 self.delete = Some(index);
             }
         });
@@ -176,7 +151,7 @@ mod tests {
         ));
         assert_eq!((entries.len(), page.book.anchor), (4, 3));
 
-        // A row deleted elsewhere mid-edit: append rather than lose the text.
+        // A stale index must not lose a draft.
         assert!(page.apply_outcome(
             &mut entries,
             Outcome::Saved(invocation("late", "y"), Some(40))

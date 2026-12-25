@@ -1,4 +1,4 @@
-//! Native dialogs and filesystem actions, called from the share worker.
+//! Native dialogs and filesystem actions for meeting workers.
 
 use std::path::{Path, PathBuf};
 
@@ -10,10 +10,9 @@ pub(super) fn meeting_dir(id: &str) -> Option<PathBuf> {
 /// machine). Runs on a worker thread, owned by Hark's window (plan §4.10) so
 /// it stays in front of it rather than surfacing behind it.
 ///
-/// Linux uses the desktop's own dialog helper, `zenity` then `kdialog`: the
-/// alternative, rfd's portal backend, would drag a second async runtime into
-/// the process for one dialog (plan §8). Neither helper installed cancels
-/// politely, the same answer a cancelled dialog gives.
+/// Linux tries `zenity`, then `kdialog` if zenity is absent. This supports
+/// desktops with only kdialog and no working portal. Missing both helpers
+/// counts as cancellation.
 pub(super) fn ask_path(file_name: &str, filter: &str, ext: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -99,7 +98,10 @@ pub(super) fn save_audio(
     mp3: bool,
     audio_key: Option<&hark_crypto::AudioKey>,
 ) -> String {
-    let Some(source) = dir.as_deref().and_then(hark_audio::meeting_audio) else {
+    let Some(source) = dir
+        .as_deref()
+        .and_then(|dir| hark_audio::mp3::meeting_audio_with_key(dir, audio_key))
+    else {
         return "This meeting's audio is no longer on this device.".to_string();
     };
     let (filter, ext) = if mp3 {
@@ -173,7 +175,28 @@ pub(super) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// Open Explorer with the meeting's audio selected.
+/// Settings opens the root directory without selecting any meeting's audio.
+pub(in crate::ui) fn open_meetings_folder() {
+    let spawned = std::thread::Builder::new()
+        .name("hark-open-meetings".to_owned())
+        .spawn(|| {
+            let Some(dir) = hark_config::default_data_dir().map(|d| d.join("meetings")) else {
+                return;
+            };
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                log::warn!("cannot create the meetings folder: {e}");
+                return;
+            }
+            if let Err(error) = open_folder(&dir, None) {
+                log::warn!("{error}");
+            }
+        });
+    if let Err(error) = spawned {
+        log::warn!("cannot start the meetings folder worker: {error}");
+    }
+}
+
+/// Reveal the meeting's audio when a recording is still available.
 pub(super) fn show_in_folder(dir: Option<PathBuf>) -> String {
     let Some(dir) = dir else {
         return "No data folder on this device.".to_string();
@@ -186,6 +209,13 @@ pub(super) fn show_in_folder(dir: Option<PathBuf>) -> String {
     .iter()
     .map(|f| dir.join(f))
     .find(|p| p.exists());
+    match open_folder(&dir, target.as_deref()) {
+        Ok(message) => message.to_owned(),
+        Err(message) => message,
+    }
+}
+
+fn open_folder(dir: &Path, target: Option<&Path>) -> Result<&'static str, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -193,14 +223,14 @@ pub(super) fn show_in_folder(dir: Option<PathBuf>) -> String {
         // absolute: every child process gets CREATE_NO_WINDOW (LL-G).
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = std::process::Command::new("explorer.exe");
-        match &target {
+        match target {
             Some(file) => cmd.arg(format!("/select,{}", file.display())),
-            None => cmd.arg(&dir),
+            None => cmd.arg(dir),
         };
-        match cmd.creation_flags(CREATE_NO_WINDOW).spawn() {
-            Ok(_) => "Opened the meeting's folder.".to_string(),
-            Err(e) => format!("Could not open the folder: {e}"),
-        }
+        cmd.creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| "Opened the meeting's folder.")
+            .map_err(|e| format!("Could not open the folder: {e}"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -208,19 +238,19 @@ pub(super) fn show_in_folder(dir: Option<PathBuf>) -> String {
         if let Some(file) = target {
             command.arg("-R").arg(file);
         } else {
-            command.arg(&dir);
+            command.arg(dir);
         }
         match command.status() {
-            Ok(status) if status.success() => "Opened the meeting’s folder.".into(),
-            Ok(status) => format!("Could not open Finder ({status})."),
-            Err(error) => format!("Could not open Finder: {error}"),
+            Ok(status) if status.success() => Ok("Opened the meeting’s folder."),
+            Ok(status) => Err(format!("Could not open Finder ({status}).")),
+            Err(error) => Err(format!("Could not open Finder: {error}")),
         }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         // Ask the file manager to show the file, the xdg way; opening the
         // folder is the fallback when no manager owns the interface.
-        if let Some(file) = &target {
+        if let Some(file) = target {
             let url = format!("file://{}", file.display());
             let shown = std::process::Command::new("dbus-send")
                 .args([
@@ -235,17 +265,17 @@ pub(super) fn show_in_folder(dir: Option<PathBuf>) -> String {
                 .stdout(std::process::Stdio::null())
                 .status();
             if shown.is_ok_and(|s| s.success()) {
-                return "Opened the meeting's folder.".to_string();
+                return Ok("Opened the meeting's folder.");
             }
         }
         match std::process::Command::new("xdg-open")
-            .arg(&dir)
+            .arg(dir)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
         {
-            Ok(status) if status.success() => "Opened the meeting's folder.".to_string(),
-            _ => format!("The audio is in {}.", dir.display()),
+            Ok(status) if status.success() => Ok("Opened the meeting's folder."),
+            _ => Err(format!("The audio is in {}.", dir.display())),
         }
     }
 }

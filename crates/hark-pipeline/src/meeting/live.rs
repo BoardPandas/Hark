@@ -167,8 +167,7 @@ impl Transcriber {
         for (channel, chunk) in rx {
             let cloud = !matches!(self.engine, Engine::Local(_));
             if cloud && backoff.paused(Instant::now()) {
-                let samples = chunk.samples.len();
-                self.hold(&mut backoff, (channel, chunk), samples);
+                self.hold(&mut backoff, (channel, chunk));
                 continue;
             }
             match self.transcribe(&chunk) {
@@ -211,9 +210,8 @@ impl Transcriber {
                 }
                 Err(error) => {
                     self.failed(backoff, true, (channel, chunk), &error);
-                    for (channel, chunk) in held {
-                        let samples = chunk.samples.len();
-                        self.hold(backoff, (channel, chunk), samples);
+                    for job in held {
+                        self.hold(backoff, job);
                     }
                     break;
                 }
@@ -244,8 +242,7 @@ impl Transcriber {
         if !cloud || !FailureKind::of(error).retryable() {
             return;
         }
-        let samples = job.1.samples.len();
-        self.hold(backoff, job, samples);
+        self.hold(backoff, job);
         if backoff.failed(Instant::now()) {
             log::info!(
                 "meeting {}: live uploads paused for {} s",
@@ -259,7 +256,8 @@ impl Transcriber {
         }
     }
 
-    fn hold(&self, backoff: &mut Backoff<LiveJob>, job: LiveJob, samples: usize) {
+    fn hold(&self, backoff: &mut Backoff<LiveJob>, job: LiveJob) {
+        let samples = job.1.samples.len();
         let dropped = backoff.hold(job, samples);
         if dropped > 0 {
             log::info!(
@@ -319,24 +317,21 @@ impl Transcriber {
         if text.trim().is_empty() {
             return true;
         }
-        let to_ms = |s: u64| s * 1000 / hark_meeting::SAMPLE_RATE as u64;
+        let line = Segment {
+            channel,
+            start: chunk.start,
+            end: chunk.end(),
+            text,
+        };
         let segment = LiveSegment {
-            channel: match channel {
-                Channel::Me => 0,
-                Channel::Them => 1,
-            },
+            channel: u8::from(line.channel == Channel::Them),
             speaker: None,
-            start_ms: to_ms(chunk.start),
-            end_ms: to_ms(chunk.end()),
-            text: text.clone(),
+            start_ms: line.start_ms(),
+            end_ms: line.end_ms(),
+            text: line.text.clone(),
         };
         if let Ok(mut t) = self.transcript.lock() {
-            t.insert(Segment {
-                channel,
-                start: chunk.start,
-                end: chunk.end(),
-                text,
-            });
+            t.insert(line);
         }
         self.events
             .send(MeetingEvent::Segment {

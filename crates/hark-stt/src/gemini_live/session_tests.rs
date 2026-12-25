@@ -3,20 +3,14 @@
 
 use super::*;
 use crate::LiveSession;
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::protocol::Role;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
 
 fn transcription(text: &str) -> Message {
     Message::Text(
@@ -29,27 +23,38 @@ fn transcription(text: &str) -> Message {
 /// A streaming session against a local peer with its own thread and
 /// runtime, so the session's own `block_on` drives the client exactly as
 /// the pipeline worker does: in bursts, with the runtime idle in between.
-/// The peer sends `on_connect`, then reads and discards whatever the
-/// client pushes. Returns once `on_connect` has had time to land in the
-/// client's receive buffer. Drop the session before joining the peer.
-fn streamed_session(on_connect: Vec<Message>) -> (GeminiLiveSession, std::thread::JoinHandle<()>) {
+/// The peer sends `on_connect` and records the sample count in each audio
+/// frame. Drop the session before joining the peer.
+fn streamed_session(
+    on_connect: Vec<Message>,
+) -> (GeminiLiveSession, std::thread::JoinHandle<Vec<usize>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (opened, sent) = std::sync::mpsc::channel();
     let peer = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         stream.set_nonblocking(true).unwrap();
-        runtime().block_on(async move {
+        current_thread_runtime().unwrap().block_on(async move {
             let stream = tokio::net::TcpStream::from_std(stream).unwrap();
             let mut socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
             for frame in on_connect {
                 socket.send(frame).await.unwrap();
             }
             opened.send(()).unwrap();
-            while let Some(Ok(_)) = socket.next().await {}
+            let mut sizes = Vec::new();
+            while let Some(Ok(Message::Text(body))) = socket.next().await {
+                let frame: Value = serde_json::from_str(&body).unwrap();
+                if let Some(data) = frame["realtimeInput"]["audio"]["data"].as_str() {
+                    let pcm = base64::engine::general_purpose::STANDARD
+                        .decode(data)
+                        .unwrap();
+                    sizes.push(pcm.len() / 2);
+                }
+            }
+            sizes
         })
     });
-    let runtime = Arc::new(runtime());
+    let runtime = Arc::new(current_thread_runtime().unwrap());
     let socket = runtime.block_on(async {
         let stream = tokio::net::TcpStream::connect(address).await.unwrap();
         WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(stream), Role::Client, None).await
@@ -67,6 +72,14 @@ fn streamed_session(on_connect: Vec<Message>) -> (GeminiLiveSession, std::thread
         turn_complete: false,
     };
     (session, peer)
+}
+
+#[test]
+fn a_push_sends_100_ms_frames_and_the_remaining_samples() {
+    let (mut session, peer) = streamed_session(vec![]);
+    session.push(&vec![0.01; 3_300]).unwrap();
+    drop(session);
+    assert_eq!(peer.join().unwrap(), [1_600, 1_600, 100]);
 }
 
 #[test]

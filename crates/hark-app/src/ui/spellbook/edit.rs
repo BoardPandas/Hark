@@ -18,28 +18,15 @@ pub fn add_entry(entries: &mut Vec<SpellbookEntry>, raw_term: &str, raw_alias: &
     if term.is_empty() {
         return false;
     }
-    let alias = raw_alias.trim();
-    // An alias equal to its own term would be a no-op match that only makes
-    // the row confusing.
-    let alias = (!alias.is_empty() && !alias.eq_ignore_ascii_case(term)).then_some(alias);
-
     if let Some(existing) = entries.iter_mut().find(|e| e.term == term) {
-        return match alias {
-            Some(a) if !existing.aliases.iter().any(|x| x.eq_ignore_ascii_case(a)) => {
-                existing.aliases.push(a.to_string());
-                true
-            }
-            _ => false,
-        };
+        return add_alias(existing, raw_alias);
     }
-    entries.push(SpellbookEntry {
+    let mut entry = SpellbookEntry {
         term: term.to_string(),
-        aliases: alias
-            .map(|a| vec![a.to_string()])
-            .into_iter()
-            .flatten()
-            .collect(),
-    });
+        aliases: Vec::new(),
+    };
+    add_alias(&mut entry, raw_alias);
+    entries.push(entry);
     true
 }
 
@@ -60,12 +47,11 @@ pub fn commit_edit(entries: &mut [SpellbookEntry], index: usize, raw: &str) -> b
 
 /// Add an alias to an existing entry. Rejects blanks, duplicates within the
 /// entry, and an alias equal to the term itself.
-pub fn add_alias(entries: &mut [SpellbookEntry], index: usize, raw: &str) -> bool {
+pub fn add_alias(entry: &mut SpellbookEntry, raw: &str) -> bool {
     let alias = raw.trim();
-    if index >= entries.len() || alias.is_empty() {
+    if alias.is_empty() {
         return false;
     }
-    let entry = &mut entries[index];
     if alias.eq_ignore_ascii_case(&entry.term)
         || entry.aliases.iter().any(|a| a.eq_ignore_ascii_case(alias))
     {
@@ -75,20 +61,7 @@ pub fn add_alias(entries: &mut [SpellbookEntry], index: usize, raw: &str) -> boo
     true
 }
 
-/// Remove one alias from an entry. Out-of-range is a no-op, never a panic:
-/// the list can move between the click and the frame that handles it.
-pub fn remove_alias(entries: &mut [SpellbookEntry], index: usize, alias_index: usize) -> bool {
-    match entries.get_mut(index) {
-        Some(entry) if alias_index < entry.aliases.len() => {
-            entry.aliases.remove(alias_index);
-            true
-        }
-        _ => false,
-    }
-}
-
 /// What an add did, so undoing it takes back exactly that and nothing more.
-#[derive(Clone, PartialEq, Eq)]
 pub struct Added {
     pub term: String,
     /// Set when the term already existed and the add only attached this alias
@@ -153,14 +126,8 @@ pub fn is_common_word(alias: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::entry;
     use super::*;
-
-    fn entry(term: &str, aliases: &[&str]) -> SpellbookEntry {
-        SpellbookEntry {
-            term: term.to_string(),
-            aliases: aliases.iter().map(|a| a.to_string()).collect(),
-        }
-    }
 
     #[test]
     fn add_trims_dedupes_and_rejects_empty() {
@@ -174,8 +141,6 @@ mod tests {
 
     #[test]
     fn adding_an_existing_term_merges_the_alias_instead_of_refusing() {
-        // Two different mishearings of one name is the normal path through this
-        // feature; the second must not bounce off a duplicate check.
         let mut entries = vec![entry("Eldrazi", &["Al Drazi"])];
         assert!(add_entry(&mut entries, "Eldrazi", "El Drossy"));
         assert_eq!(entries.len(), 1, "no duplicate row");
@@ -211,25 +176,13 @@ mod tests {
     }
 
     #[test]
-    fn aliases_are_added_and_removed_without_panicking_out_of_range() {
-        let mut entries = vec![entry("Eldrazi", &[])];
-        assert!(add_alias(&mut entries, 0, " Al Drazi "));
-        assert_eq!(entries[0].aliases, ["Al Drazi"]);
-        assert!(
-            !add_alias(&mut entries, 0, "al drazi"),
-            "case-insensitive dupe"
-        );
-        assert!(
-            !add_alias(&mut entries, 0, "Eldrazi"),
-            "equals its own term"
-        );
-        assert!(!add_alias(&mut entries, 0, "   "));
-        assert!(!add_alias(&mut entries, 9, "x"));
-
-        assert!(remove_alias(&mut entries, 0, 0));
-        assert!(entries[0].aliases.is_empty());
-        assert!(!remove_alias(&mut entries, 0, 0));
-        assert!(!remove_alias(&mut entries, 9, 0));
+    fn aliases_are_trimmed_and_reject_duplicates_self_matches_and_blanks() {
+        let mut row = entry("Eldrazi", &[]);
+        assert!(add_alias(&mut row, " Al Drazi "));
+        assert!(!add_alias(&mut row, "al drazi"), "case-insensitive dupe");
+        assert!(!add_alias(&mut row, "Eldrazi"), "equals its own term");
+        assert!(!add_alias(&mut row, "   "));
+        assert_eq!(row.aliases, ["Al Drazi"]);
     }
 
     fn added(term: &str, merged_alias: Option<&str>) -> Added {
@@ -261,13 +214,10 @@ mod tests {
 
     #[test]
     fn common_word_guard_flags_the_dangerous_aliases_only() {
-        // An alias made entirely of common words fires on ordinary speech.
         assert!(is_common_word("there"));
         assert!(is_common_word("The Way"));
         assert!(is_common_word("out of time"));
 
-        // A proper noun, or any phrase containing one, is the normal case and
-        // must not warn -- a warning everyone dismisses protects nobody.
         assert!(!is_common_word("Al Drazi"));
         assert!(!is_common_word("the Eldrazi"));
         assert!(!is_common_word("Modero"));

@@ -7,6 +7,7 @@ use super::finish::{DEEPGRAM_ACCOUNT, DEEPGRAM_ENV_OVERRIDE};
 use super::status::{Failure, TranscriptStatus};
 use super::{pending, silence, LiveSegment, MeetingEvent};
 use hark_config::Settings;
+use hark_meeting::storage_fs::is_plain_id;
 use hark_stt::meeting::{deepgram_final_pass_encoded, FailureKind, MeetingEncoding};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -37,7 +38,7 @@ pub(super) fn spawn(job: Job) {
                 &job.settings,
                 job.audio_key.as_ref(),
             );
-            let needs_notes = valid_id(&job.id)
+            let needs_notes = is_plain_id(&job.id)
                 && pending::read(&job.root.join(&job.id)).is_some_and(|p| p.needs_notes);
             let status = settle(&job.root, &job.id, result.as_ref().err().copied());
             let error = match result {
@@ -98,7 +99,7 @@ pub(super) fn spawn(job: Job) {
 /// success or a failure no retry can fix ends any schedule; a network
 /// failure while retries are scheduled keeps them going.
 fn settle(root: &Path, id: &str, failure: Option<Failure>) -> Option<Option<TranscriptStatus>> {
-    if !valid_id(id) {
+    if !is_plain_id(id) {
         return None;
     }
     let dir = root.join(id);
@@ -127,12 +128,7 @@ fn complete(
         id: id.into(),
         error,
     });
-    if let Ok(mut ids) = protected.lock() {
-        ids.retain(|x| x != id);
-        let _ = events.send(MeetingEvent::EnforceAudioCap {
-            protected: ids.clone(),
-        });
-    }
+    super::finish::enforce_audio_cap(protected, events, Some(id));
 }
 
 /// One Deepgram final pass over a retained recording: the archive when there
@@ -192,11 +188,6 @@ pub(super) fn deepgram_pass(
         .collect())
 }
 
-/// A bare folder name: no separators, drive prefixes or dot entries.
-fn valid_id(id: &str) -> bool {
-    !(id.is_empty() || id == "." || id == ".." || id.contains(['/', '\\', ':', '\0']))
-}
-
 struct AudioBody {
     reader: Box<dyn Read + Send>,
     len: u64,
@@ -215,7 +206,7 @@ fn open_audio(
             "invalid recording path",
         )
     };
-    if !valid_id(id) {
+    if !is_plain_id(id) {
         return Err(invalid());
     }
     let root = root.canonicalize()?;

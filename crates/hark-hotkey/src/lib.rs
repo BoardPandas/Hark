@@ -146,6 +146,16 @@ impl CaptureTap {
     }
 }
 
+/// Clear the handle's liveness flag on every listener thread exit, including
+/// unwinding, so `ListenerHandle::is_alive` never reports a dead hook as live.
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// A running push-to-talk listener. Dropping it stops the hook thread.
 pub struct ListenerHandle {
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -159,9 +169,9 @@ pub struct ListenerHandle {
     /// than waiting out a rescan timeout. Windows has no equivalent field: its
     /// hook thread is stopped by posting WM_QUIT to `thread_id`.
     #[cfg(target_os = "linux")]
-    stop: Option<hook_linux::Stopper>,
+    stop: hook_linux::Stopper,
     #[cfg(target_os = "macos")]
-    stop: Option<Arc<AtomicBool>>,
+    stop: Arc<AtomicBool>,
     /// Shared with the hook thread; `None` for a capture-only hook, which has
     /// nothing to tap.
     tap: Option<Arc<CaptureTap>>,
@@ -231,13 +241,9 @@ impl Drop for ListenerHandle {
             hook_win::stop_listener(self.thread_id);
         }
         #[cfg(target_os = "linux")]
-        if let Some(stop) = &self.stop {
-            stop.stop();
-        }
+        self.stop.stop();
         #[cfg(target_os = "macos")]
-        if let Some(stop) = &self.stop {
-            stop.store(true, Ordering::Release);
-        }
+        self.stop.store(true, Ordering::Release);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -322,20 +328,8 @@ pub fn spawn_shared_listener(
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        let _ = (meeting, paste_last);
-        let (ptt_tx, ptt_rx) = std::sync::mpsc::channel();
-        let listener = spawn_listener(chord, swallow_locks, ptt_tx)?;
-        std::thread::Builder::new()
-            .name("hark-hotkey-route".into())
-            .spawn(move || {
-                for event in ptt_rx {
-                    if tx.send(ShortcutEvent::Dictation(event)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .map_err(|e| HotkeyError::Install(format!("cannot route shortcuts: {e}")))?;
-        Ok(listener)
+        let _ = (chord, swallow_locks, meeting, paste_last, tx);
+        Err(HotkeyError::UnsupportedPlatform)
     }
 }
 

@@ -74,6 +74,27 @@ fn effective_voice(name: hark_config::VoiceName) -> hark_voice::Voice {
     }
 }
 
+/// Build the same adapter configuration for dictation and Settings' connection test.
+/// The test can request a different voice when the default is Verbatim.
+pub fn cleanup_config(
+    settings: &Settings,
+    resolved: &hark_config::ResolvedCleanupProvider,
+    voice: hark_config::VoiceName,
+    api_key: String,
+) -> hark_voice::openai_compatible::CleanupConfig {
+    hark_voice::openai_compatible::CleanupConfig {
+        label: resolved.kind.label().to_string(),
+        base_url: resolved.base_url.clone(),
+        model: resolved.model.clone(),
+        api_key,
+        temperature: resolved.temperature,
+        reasoning_effort: resolved.reasoning_effort.clone(),
+        voice: effective_voice(voice),
+        custom_prompt: settings.voice.custom_prompt.clone(),
+        spellbook_terms: settings.spellbook.terms(),
+    }
+}
+
 /// Build the optional cleanup step. Fail-open at every layer (unresolvable
 /// provider, missing key, adapter build failure): warn once and return None,
 /// which the worker treats as Verbatim. The pipeline must start regardless;
@@ -112,18 +133,8 @@ pub(crate) fn build_cleanup(
         }
     };
 
-    let voice = effective_voice(settings.voice.default);
-    let config = hark_voice::openai_compatible::CleanupConfig {
-        label: resolved.kind.label().to_string(),
-        base_url: resolved.base_url.clone(),
-        model: resolved.model.clone(),
-        api_key,
-        temperature: resolved.temperature,
-        reasoning_effort: resolved.reasoning_effort.clone(),
-        voice,
-        custom_prompt: settings.voice.custom_prompt.clone(),
-        spellbook_terms: settings.spellbook.terms(),
-    };
+    let config = cleanup_config(settings, &resolved, settings.voice.default, api_key);
+    let voice = config.voice;
     let adapter = match hark_voice::openai_compatible::OpenAiCompatibleChat::new(&config, client) {
         Ok(a) => a,
         Err(e) => {

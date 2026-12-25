@@ -136,7 +136,7 @@ pub(super) mod tests {
     use std::collections::HashMap;
 
     #[derive(Default)]
-    pub(in crate::theme) struct MemoryStorage(HashMap<String, String>);
+    struct MemoryStorage(HashMap<String, String>);
 
     impl eframe::Storage for MemoryStorage {
         fn get_string(&self, key: &str) -> Option<String> {
@@ -151,18 +151,22 @@ pub(super) mod tests {
         fn flush(&mut self) {}
     }
 
+    pub(crate) fn restart(first: &Context) -> Context {
+        let mut storage = MemoryStorage::default();
+        first.memory(|memory| eframe::set_value(&mut storage, "egui", memory));
+        let restored = Context::default();
+        let memory = eframe::get_value(&storage, "egui").expect("serialized egui memory");
+        restored.memory_mut(|current| *current = memory);
+        restored
+    }
+
     #[test]
     fn every_appearance_survives_eframe_memory_serialization_and_startup() {
         for selected in Appearance::ALL {
             let first = Context::default();
             apply(&first);
             set_appearance(&first, selected);
-            let mut storage = MemoryStorage::default();
-            first.memory(|memory| eframe::set_value(&mut storage, "egui", memory));
-
-            let restored = Context::default();
-            let memory = eframe::get_value(&storage, "egui").expect("serialized egui memory");
-            restored.memory_mut(|current| *current = memory);
+            let restored = restart(&first);
             apply(&restored);
 
             assert_eq!(appearance(&restored), selected);

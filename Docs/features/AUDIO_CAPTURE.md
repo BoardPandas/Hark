@@ -11,9 +11,11 @@ The following files were used as evidence for this page:
 - [crates/hark-audio/src/capture_win.rs](../../crates/hark-audio/src/capture_win.rs)
 - [crates/hark-audio/src/loopback/mod.rs](../../crates/hark-audio/src/loopback/mod.rs)
 - [crates/hark-audio/src/spool.rs](../../crates/hark-audio/src/spool.rs)
+- [crates/hark-crypto/src/stream.rs:1-19](../../crates/hark-crypto/src/stream.rs#L1-L19)
 - [crates/hark-audio/src/stereo.rs](../../crates/hark-audio/src/stereo.rs)
 - [crates/hark-audio/src/mp3.rs](../../crates/hark-audio/src/mp3.rs)
 - [crates/hark-audio/src/mp3/decode.rs](../../crates/hark-audio/src/mp3/decode.rs)
+- [crates/hark-audio/src/mp3/tests.rs:217-464](../../crates/hark-audio/src/mp3/tests.rs#L217-L464)
 - [crates/hark-audio/tests/encrypted_audio.rs](../../crates/hark-audio/tests/encrypted_audio.rs)
 - [crates/hark-hotkey/src/lib.rs](../../crates/hark-hotkey/src/lib.rs)
 - [crates/hark-hotkey/src/edges.rs](../../crates/hark-hotkey/src/edges.rs)
@@ -21,6 +23,9 @@ The following files were used as evidence for this page:
 - [crates/hark-hotkey/src/capture.rs](../../crates/hark-hotkey/src/capture.rs)
 - [crates/hark-hotkey/src/hook_win.rs](../../crates/hark-hotkey/src/hook_win.rs)
 - [crates/hark-hotkey/src/hook_linux.rs](../../crates/hark-hotkey/src/hook_linux.rs)
+- [crates/hark-hotkey/src/hook_mac.rs:106-148](../../crates/hark-hotkey/src/hook_mac.rs#L106-L148)
+- [crates/hark-hotkey/src/shortcuts.rs:35-165](../../crates/hark-hotkey/src/shortcuts.rs#L35-L165)
+- [crates/hark-hotkey/src/known.rs:77-161](../../crates/hark-hotkey/src/known.rs#L77-L161)
 - [crates/hark-hotkey/src/keycode.rs](../../crates/hark-hotkey/src/keycode.rs)
 
 </details>
@@ -34,11 +39,11 @@ The following files were used as evidence for this page:
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_overview -->
 ## Overview
 
-`hark-audio` continuously captures device-rate `f32` input into a lock-free ring. `hark-hotkey` converts a configurable chord into down/up edges. On release, the pipeline assembles pre-roll, the held interval, and a short tail; gates obvious misfires and silence; normalizes and resamples the clip to 16 kHz mono; then sends it to STT ([audio/lib.rs:1-17](../../crates/hark-audio/src/lib.rs#L1-L17), [audio/lib.rs:100-180](../../crates/hark-audio/src/lib.rs#L100-L180)).
+`hark-audio` captures device-rate mono samples into a lock-free ring. `hark-hotkey` reports press and release edges. After release, the worker checks the hold duration and loudness, resamples accepted audio to 16 kHz and normalizes the result ([ring.rs:28-64](../../crates/hark-audio/src/ring.rs#L28-L64), [edges.rs:241-295](../../crates/hark-hotkey/src/edges.rs#L241-L295), [lib.rs:109-187](../../crates/hark-audio/src/lib.rs#L109-L187)).
 
-The meeting MP3 archive and share export sit behind `hark-audio`'s `mp3` feature, which is on by default, so Hark always builds them. It is the only code in the crate that links LAME (LGPL) and symphonia (MPL-2.0); a program that only needs dictation capture builds `hark-audio` with `default-features = false` and links neither ([audio/lib.rs](../../crates/hark-audio/src/lib.rs), [audio/Cargo.toml](../../crates/hark-audio/Cargo.toml)).
+Gemini Live and OpenAI Live can read the same ring during the hold. The live reader leaves the samples available for release-time checks and batch fallback ([ring.rs:107-139](../../crates/hark-audio/src/ring.rs#L107-L139), [stream.rs:1-20](../../crates/hark-pipeline/src/stream.rs#L1-L20)).
 
-Gemini Live adds a second reader during the hold. It reads the same ring without consuming it, so finished-clip assembly remains authoritative for gates and batch fallback ([ring.rs:96-121](../../crates/hark-audio/src/ring.rs#L96-L121)).
+Meeting archiving and audio export use the default `mp3` feature. Dictation-only consumers can disable default features to omit LAME and Symphonia ([Cargo.toml:9-15](../../crates/hark-audio/Cargo.toml#L9-L15)).
 
 ```mermaid
 graph TD
@@ -50,7 +55,7 @@ graph TD
     Edges --> Stream
     Edges --> Assemble
     Assemble --> Gate["Duration and loudness gates"]
-    Gate --> Clip["Normalized 16 kHz mono clip"]
+    Gate --> Clip["Normalized mono clip"]
 ```
 <!-- END:AUTOGEN hark_06_audio_capture_overview -->
 
@@ -61,11 +66,13 @@ graph TD
 
 The ring allocates all storage up front as atomic `f32` bit patterns plus an absolute sample counter. The callback performs no allocation, locking, or syscall: it writes samples and publishes the new counter once ([ring.rs:1-12](../../crates/hark-audio/src/ring.rs#L1-L12), [ring.rs:34-64](../../crates/hark-audio/src/ring.rs#L34-L64)).
 
-Multi-channel devices contribute channel 0 rather than an average. Laptop microphone arrays often expose a quiet reference channel; averaging it with speech costs about 6 dB and can turn valid audio into a false silence gate ([ring.rs:66-93](../../crates/hark-audio/src/ring.rs#L66-L93), [capture_win.rs:369-388](../../crates/hark-audio/src/capture_win.rs#L369-L388)).
+Multi-channel devices contribute channel 0 rather than an average. Laptop microphone arrays often expose a quiet reference channel; averaging it with speech costs about 6 dB and can turn valid audio into a false silence gate ([ring.rs:77-104](../../crates/hark-audio/src/ring.rs#L77-L104), [capture_win.rs:369-388](../../crates/hark-audio/src/capture_win.rs#L369-L388)).
 
-`Consumer::read_range` uses absolute indexes and rejects ranges that are not yet produced, already overwritten, or overwritten during the copy. Independent readers are safe because neither owns cursor state and each verifies the producer counter ([ring.rs:96-169](../../crates/hark-audio/src/ring.rs#L96-L169)).
+`Consumer::read_range` uses absolute indexes and rejects ranges that are not yet produced, already overwritten, or overwritten during the copy. Independent readers are safe because neither owns cursor state and each verifies the producer counter ([ring.rs:107-180](../../crates/hark-audio/src/ring.rs#L107-L180)).
 
-Window size is `max_hold + pre-roll + tail + one second of slack`. A press near startup clamps pre-roll to the oldest available sample; an overlong hold keeps the most recent allowed audio ([window.rs:33-75](../../crates/hark-audio/src/window.rs#L33-L75)).
+The ring has room for the maximum hold, pre-roll, tail and at least one second of slack. A press near startup clamps pre-roll at zero. An overlong hold keeps the most recent allowed audio. If capture wraps during assembly, the worker retries the read once from the oldest available sample ([window.rs:32-74](../../crates/hark-audio/src/window.rs#L32-L74), [lib.rs:145-157](../../crates/hark-audio/src/lib.rs#L145-L157)).
+
+Windows and macOS loopback use `Producer::push_silence` to fill gaps in batches of up to 512 zero samples without allocating in the callback ([ring.rs:66-75](../../crates/hark-audio/src/ring.rs#L66-L75), [win.rs:393-419](../../crates/hark-audio/src/loopback/win.rs#L393-L419), [core_audio_mac.rs:63-94](../../crates/hark-audio/src/core_audio_mac.rs#L63-L94)).
 <!-- END:AUTOGEN hark_06_audio_capture_ring -->
 
 ---
@@ -73,11 +80,15 @@ Window size is `max_hold + pre-roll + tail + one second of slack`. A press near 
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_device -->
 ## Device Capture and Resampling
 
-Capture selects the requested input or the system input, requires an `f32` configuration at the device's default rate, and logs only diagnostic labels: device name, rate, and channel count. The callback pushes channel-0 mono samples and updates an advisory level meter ([capture_win.rs:332-405](../../crates/hark-audio/src/capture_win.rs#L332-L405)).
+Capture selects the requested or default input and requires an `f32` configuration at the device's default rate. The callback writes channel 0 to the ring and updates an advisory level meter. The error callback counts an `Xrun` as a recovered discontinuity. All other stream errors set the fatal capture flag ([capture_win.rs:314-362](../../crates/hark-audio/src/capture_win.rs#L314-L362), [capture_win.rs:385-413](../../crates/hark-audio/src/capture_win.rs#L385-L413)).
 
-An `Xrun` is counted as a recovered discontinuity because cpal is already delivering packets again. Other stream errors set the fatal capture flag; treating unknown future error kinds as fatal avoids silently running against a stopped ring ([capture_win.rs:316-330](../../crates/hark-audio/src/capture_win.rs#L316-L330), [capture_win.rs:407-430](../../crates/hark-audio/src/capture_win.rs#L407-L430)).
+`assemble_window` rejects a short hold before waiting for the tail. If samples stop arriving, it returns `StreamStalled` after the configured tail plus one second. The loudness gate runs on device-rate samples. Normalization runs on the resampled batch clip ([lib.rs:124-143](../../crates/hark-audio/src/lib.rs#L124-L143), [lib.rs:159-187](../../crates/hark-audio/src/lib.rs#L159-L187)).
 
-`assemble_window` waits only for the configured tail plus one second. It then reads the device-rate window, gates it, resamples it to 16 kHz, and normalizes the actual provider buffer. A stalled producer becomes an explicit `StreamStalled` error rather than an unbounded wait ([audio/lib.rs:69-84](../../crates/hark-audio/src/lib.rs#L69-L84), [audio/lib.rs:94-166](../../crates/hark-audio/src/lib.rs#L94-L166)). The streaming path tracks real input and emitted output in `StreamResampler`. `StreamResampler::new` targets the pipeline's 16 kHz; `StreamResampler::with_target(src, dst)` targets whatever rate a live STT provider declares, which is how the live pump reaches OpenAI's 24 kHz straight from the device rate instead of detouring through 16 kHz. Input already at the target rate passes through untouched. `resample_to(samples, src, dst)` and `resampled_len_to` are the whole-clip and length-math counterparts; `resample_to_16k` and `resampled_len` stay as 16 kHz wrappers, so the window assembler and the meeting recorder are unchanged. Both paths build their FFT resampler through one function, so whole-clip and streaming output cannot drift apart. Finalization drains the FFT delay even when no partial input block remains, trims padding to the exact expected output count, and preserves the final audio samples. Regression tests compare chunked output against whole-clip conversion across rates and block boundaries, at both the 16 kHz and the 24 kHz target, including 16 kHz to 24 kHz upsampling ([resample.rs:46-153](../../crates/hark-audio/src/resample.rs#L46-L153), [resample.rs:229-240](../../crates/hark-audio/src/resample.rs#L229-L240), [stream.rs](../../crates/hark-pipeline/src/stream.rs)).
+| Path | Rate and timing |
+|---|---|
+| Finished clip | `resample_to_16k` calls the whole-clip converter. It uses the same FFT constructor as streaming and passes matching rates through unchanged ([resample.rs:48-95](../../crates/hark-audio/src/resample.rs#L48-L95), [resample.rs:129-155](../../crates/hark-audio/src/resample.rs#L129-L155)). |
+| Live dictation | `StreamResampler::with_target` converts directly from the device rate to the provider's rate, 16 kHz for Gemini Live or 24 kHz for OpenAI Live ([stream.rs:8-12](../../crates/hark-pipeline/src/stream.rs#L8-L12), [stream.rs:96-110](../../crates/hark-pipeline/src/stream.rs#L96-L110)). |
+| Stream ending | `drain` flushes the filter delay even after a complete input block, trims padding to the remaining output count and returns no samples on subsequent calls. Fixtures compare chunked and whole-clip output at both target rates ([resample.rs:202-238](../../crates/hark-audio/src/resample.rs#L202-L238), [resample.rs:317-352](../../crates/hark-audio/src/resample.rs#L317-L352)). |
 <!-- END:AUTOGEN hark_06_audio_capture_device -->
 
 ---
@@ -85,22 +96,27 @@ An `Xrun` is counted as a recovered discontinuity because cpal is already delive
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_hotkey -->
 ## Push-to-Talk Key Hooks
 
-The Windows and Linux hooks each own a boxed shared shortcut tracker (`Box<ShortcutTracker>`), allocated once before hook startup so the three-chord tracker state does not enlarge every listener mode variant or introduce callback allocations.
+The desktop app uses one native listener for dictation, the optional meeting toggle and paste-last. Windows and Linux allocate a boxed `ShortcutTracker` before listening. Recording a shortcut in Settings routes physical key edges to the recorder and bypasses normal actions ([lib.rs:293-330](../../crates/hark-hotkey/src/lib.rs#L293-L330), [hook_win.rs:427-456](../../crates/hark-hotkey/src/hook_win.rs#L427-L456), [hook_linux.rs:410-426](../../crates/hark-hotkey/src/hook_linux.rs#L410-L426), [hook_win.rs:313-347](../../crates/hark-hotkey/src/hook_win.rs#L313-L347)).
 
-Windows uses a low-level keyboard hook; Linux reads evdev input. Both feed the same `PttChord` and `ChordTracker`, and both can temporarily switch into shortcut-recording mode so Settings uses real key edges rather than asking users to type names ([hotkey/lib.rs](../../crates/hark-hotkey/src/lib.rs), [`ChordTracker`, edges.rs:83](../../crates/hark-hotkey/src/edges.rs#L83), [`PttChord`, edges/chord.rs:23](../../crates/hark-hotkey/src/edges/chord.rs#L23)). The chord type, its parser and the rules for which chords may be bound live in `edges/chord.rs`; the tracker that turns key events into edges stays in `edges.rs`. macOS uses a CGEventTap worker with the same chord tracker, shortcut recorder, and meeting toggle route. Input Monitoring access is required.
+### Portable keys and native maps
 
-Injected events are always ignored, so Hark's own synthesized paste cannot re-trigger push-to-talk. The tracker verifies other chord members against physical state before engagement, preventing a missed release from silently turning a multi-key chord into a one-key chord ([`on_event`, edges.rs:154](../../crates/hark-hotkey/src/edges.rs#L154), [`on_event_verified`, edges.rs:178](../../crates/hark-hotkey/src/edges.rs#L178)).
+The parser trims each token and looks up the canonical spelling in `ALL_KEYS` case-insensitively before trying aliases such as `LCommand` → `LWin`, `ROption` → `RAlt` and `Return` → `Enter`. Escape cancels recording. A parsed chord has one to four distinct keys. The recorder remembers up to four but waits for **every** pressed key to be released, including a fifth key ([keycode.rs:725-757](../../crates/hark-hotkey/src/keycode.rs#L725-L757), [chord.rs:27-50](../../crates/hark-hotkey/src/edges/chord.rs#L27-L50), [capture.rs:198-238](../../crates/hark-hotkey/src/capture.rs#L198-L238)).
 
-Optional Caps Lock or Scroll Lock suppression is narrowly constrained and Windows-only. It swallows key-down only, requires a multi-key chord with exactly one suppressible lock and no Alt/Win menu modifier, and never swallows injected input. Linux leaves the setting inert because grabbing one evdev key would require grabbing the whole device ([`swallowable_lock`, edges.rs:53](../../crates/hark-hotkey/src/edges.rs#L53), [`swallow`, edges.rs:134](../../crates/hark-hotkey/src/edges.rs#L134), [hotkey/lib.rs](../../crates/hark-hotkey/src/lib.rs)).
-The desktop app uses `spawn_shared_listener` to share one native hook between dictation, the optional meeting toggle, and the optional paste-last-dictation shortcut — the Windows low-level hook, the Linux evdev loop, and the macOS CGEventTap alike. The pure `ShortcutTracker` coordinates all three trackers: dictation keeps its full edge stream (plus `PttEvent::Cancel` when a superset paste-last chord such as `LCtrl+LWin+V` engages mid-hold); meeting emits `MeetingToggle` once on physical `Down`; paste-last arms on `Down` and emits `ShortcutEvent::PasteLast` once every key of that chord is released so held modifiers never bleed into Hark's synthesized `Ctrl+V`. On Windows, when paste-last engages on a multi-key chord with a safe masking key (such as `LCtrl` in `LCtrl+LWin+V`), Hark suppresses the trigger key's down event only so Windows 11 Quick Settings (`Win+Ctrl+V`) does not steal focus before pasting. Injected events and repeats remain filtered; release recovery never creates a meeting toggle or surprise paste. The watchdog stays armed while any chord or pending paste-last release is active. Shortcut recording bypasses all trackers ([router and fixtures](../../crates/hark-hotkey/src/shortcuts.rs), [Windows hook](../../crates/hark-hotkey/src/hook_win.rs), [Linux hook](../../crates/hark-hotkey/src/hook_linux.rs), [macOS hook](../../crates/hark-hotkey/src/hook_mac.rs), [app ownership](../../crates/hark-app/src/pipeline.rs)).
+Windows and Linux build 256-entry reverse lookup tables at compile time from the same mappings used to check physical key state. The native event path looks up the incoming code by index ([hook_win.rs:66-86](../../crates/hark-hotkey/src/hook_win.rs#L66-L86), [hook_linux.rs:65-92](../../crates/hark-hotkey/src/hook_linux.rs#L65-L92)).
 
-Linux routes the same shared listener through its evdev loop, and macOS through CGEventTap ([platform dispatch](../../crates/hark-hotkey/src/lib.rs)).
-Linux shared shortcuts replay buffered key edges against the remaining queued
-transitions before consulting current physical state. This preserves a complete
-press/release cycle that has already ended by dispatch time, while still checking
-carried keys for missed releases. The release watchdog and device/VT recovery
-remain active ([Linux dispatch](../../crates/hark-hotkey/src/hook_linux.rs),
-[routing and regressions](../../crates/hark-hotkey/src/shortcuts.rs)).
+| Platform | Mapping and filtering |
+|---|---|
+| Windows | The low-level hook maps Win32 virtual keys and checks `LLKHF_INJECTED`. Round-trip tests cover every listed key ([hook_win.rs:298-333](../../crates/hark-hotkey/src/hook_win.rs#L298-L333), [hook_win.rs:575-582](../../crates/hark-hotkey/src/hook_win.rs#L575-L582)). |
+| Linux | Both evdev Enter codes map to `Enter`. Only `Oem8` has no counterpart. Hark warns about unmappable bindings and skips devices named `Hark*` to avoid observing its own virtual keyboard ([hook_linux.rs:807-839](../../crates/hark-hotkey/src/hook_linux.rs#L807-L839), [hook_linux.rs:392-409](../../crates/hark-hotkey/src/hook_linux.rs#L392-L409), [hook_linux.rs:252-260](../../crates/hark-hotkey/src/hook_linux.rs#L252-L260)). |
+| macOS | The Quartz event tap handles key and modifier transitions, filters software events by source PID and rejects unsupported held keys such as Caps Lock ([hook_mac.rs:106-148](../../crates/hark-hotkey/src/hook_mac.rs#L106-L148)). |
+
+Settings checks for known system and app shortcuts separately. The warning lookup merges left and right modifiers, tries exact matches before digit wildcards and then checks lock-key side effects ([known.rs:77-132](../../crates/hark-hotkey/src/known.rs#L77-L132)).
+
+### Routing and suppression
+
+- Dictation follows the press and release edges. Meeting toggles once on physical engagement. Paste-last arms on engagement and fires after all its keys are released. Completing a paste-last chord such as `LCtrl+LWin+V` cancels an existing `LCtrl+LWin` hold or suppresses a simultaneous dictation start ([shortcuts.rs:58-113](../../crates/hark-hotkey/src/shortcuts.rs#L58-L113)).
+- Linux reconstructs held state from queued transitions before polling the keyboard. A complete tap can therefore survive a dispatch delay. Watchdog recovery cannot create a meeting toggle or a paste ([shortcuts.rs:115-165](../../crates/hark-hotkey/src/shortcuts.rs#L115-L165)).
+- Windows may suppress a physical key-down only while the relevant chord is engaged. Optional lock suppression requires a multi-key chord with exactly one suppressible lock and no Alt or Win modifier. Paste-last can suppress its trigger when another key masks any Alt or Win modifier. Linux leaves suppression disabled because it would require grabbing the device ([edges.rs:47-123](../../crates/hark-hotkey/src/edges.rs#L47-L123), [edges.rs:190-211](../../crates/hark-hotkey/src/edges.rs#L190-L211), [hook_linux.rs:392-397](../../crates/hark-hotkey/src/hook_linux.rs#L392-L397)).
 <!-- END:AUTOGEN hark_06_audio_capture_hotkey -->
 
 ---
@@ -108,14 +124,10 @@ remain active ([Linux dispatch](../../crates/hark-hotkey/src/hook_linux.rs),
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_edges -->
 ## Chord Edge Detection
 
-`ChordTracker` emits `Down` once when every configured member is held and `Up` when the first member is released. Duplicate downs, repeats, and stray releases do not create extra dictations ([edges.rs:1-12](../../crates/hark-hotkey/src/edges.rs#L1-L12), [`ChordTracker`, edges.rs:83](../../crates/hark-hotkey/src/edges.rs#L83)).
+`ChordTracker::on_event_verified` checks the other members against physical state before engagement. It emits `Down` once when all members are held and `Up` on the first release. Injected events, repeats and stray releases cannot start another hold ([edges.rs:241-295](../../crates/hark-hotkey/src/edges.rs#L241-L295)).
 
-Two recovery signals cover hook interference:
-
-- `UpMissed` is synthesized when periodic physical-state reconciliation finds the chord released even though no release callback arrived. The pipeline abandons an overlong unknown-release recording instead of injecting room audio.
-- `Intercepted(key)` is emitted once when auto-repeat proves a key is held but the OS says it is up, evidence that another hook swallowed the press. The chord keeps working, while the UI surfaces an advisory warning ([`PttEvent`, edges.rs:22](../../crates/hark-hotkey/src/edges.rs#L22), [`check_intercepted`, edges.rs:309](../../crates/hark-hotkey/src/edges.rs#L309)).
-
-Fresh hook evidence outranks a contradictory key-state read for 1.5 seconds, long enough to cover the slowest configured keyboard repeat delay without turning interception into false releases ([`HELD_EVIDENCE`, edges.rs:79](../../crates/hark-hotkey/src/edges.rs#L79)).
+- `UpMissed` marks a release found by polling when no release callback arrived. The pipeline abandons an overlong hold with unknown release time. Recent key-down evidence takes precedence over a contradictory poll for 1.5 seconds ([edges.rs:25-31](../../crates/hark-hotkey/src/edges.rs#L25-L31), [edges.rs:129-135](../../crates/hark-hotkey/src/edges.rs#L129-L135), [edges.rs:323-363](../../crates/hark-hotkey/src/edges.rs#L323-L363)).
+- `Intercepted(key)` warns once per member per tracker when auto-repeat shows that an unconfirmed key is held while the OS reports it up. A key Hark suppressed is exempt ([edges.rs:37-44](../../crates/hark-hotkey/src/edges.rs#L37-L44), [edges.rs:412-430](../../crates/hark-hotkey/src/edges.rs#L412-L430)).
 <!-- END:AUTOGEN hark_06_audio_capture_edges -->
 
 ---
@@ -123,51 +135,49 @@ Fresh hook evidence outranks a contradictory key-state read for 1.5 seconds, lon
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_meeting -->
 ## Meeting Capture
 
-Meeting mode records two channels for the length of a call, beside push-to-talk's own microphone stream and ring, and is reachable from the tray and the Meetings page (see [Meetings](MEETINGS.md)). This section covers only the capture and encoding layer in `hark-audio`; the session logic that drives it lives in `hark-meeting` and `hark-pipeline::meeting`.
+The meeting recorder opens its own microphone (**Me**) and playback (**Them**) streams. Each available channel feeds a separate 16 kHz mono spool. The recorder can continue with either channel alone. See [Meetings](MEETINGS.md#overview) for the desktop storage requirement and call controls ([recorder.rs:161-224](../../crates/hark-pipeline/src/meeting/recorder.rs#L161-L224)).
 
-- **Them (system audio):** on Windows, per-process loopback captures one process tree's audio: the meeting app's tree for a detected meeting, or everything except Hark for a manual start. Windows converts that stream to 16 kHz mono i16 and delivers packets continuously, so it needs no resampling and no gap padding. It was measured deaf, though, to new Teams on whichever output it played to: -96.7 dBFS on a headset's communications endpoint and -96.3 dBFS when that endpoint was also the console default, while endpoint loopback of the same device heard the call at -5 and -15 dBFS (Microsoft documents process loopback as endpoint-independent, so this is empirical). For a call app seen playing, the coordinator therefore asks for `LoopbackTarget::Endpoint { id }` of the output it plays to: ordinary WASAPI endpoint loopback of that output device, still 16 kHz mono i16 with `AUTOCONVERTPCM`, which also carries any other app playing there ([loopback/mod.rs:35-47](../../crates/hark-audio/src/loopback/mod.rs#L35-L47), [loopback/win.rs:220-288](../../crates/hark-audio/src/loopback/win.rs#L220-L288)). Endpoint loopback sends no packets while nothing plays, so `loopback/gaps.rs` places each packet at its QPC timestamp and fills the silence before it, keeping a 300 ms idle margin behind the clock so a packet still in the buffer never lands on silence already placed; the packet that resumes after a gap is flagged discontinuous by WASAPI but is not counted as a loss, because nothing was lost ([gaps.rs:1-22](../../crates/hark-audio/src/loopback/gaps.rs#L1-L22), [loopback/win.rs:423-448](../../crates/hark-audio/src/loopback/win.rs#L423-L448)). The loopback runs on its own thread that owns its COM apartment, and macOS uses a Core Audio process-tap backend delivering the tap device's rate; Linux and macOS reject `Endpoint` as unsupported ([loopback/win.rs](../../crates/hark-audio/src/loopback/win.rs), [core_audio_mac.rs](../../crates/hark-audio/src/core_audio_mac.rs)).
-- **Activation gotcha:** the activation parameters travel in a `VT_BLOB` `PROPVARIANT` that points at stack memory. windows-rs's `PROPVARIANT` `Drop` frees that blob and kills the process silently, so it is held in `ManuallyDrop` ([loopback/win.rs:305](../../crates/hark-audio/src/loopback/win.rs#L305)). The windows-rs 0.101 release notes say `PROPVARIANT` no longer clears itself on drop, but the published 0.101.0 crate still implements `Drop`; `ManuallyDrop` is correct either way.
-- **`windows` and `windows-core` move together:** the completion handler is an `#[implement]` COM object, and that macro expands against the `windows-core` that `hark-audio` names directly, so it is pinned to the line its `windows` uses (0.101 since 0.70.7). A mismatched pair breaks only the Windows build (Hark#2, Hark#5); Dependabot's `windows-rs` group proposes the two in one PR ([hark-audio/Cargo.toml:70-75](../../crates/hark-audio/Cargo.toml#L70-L75), [dependabot.yml](../../.github/dependabot.yml)). windows-rs 0.101 also requires `#[implement]` types to be `Send + Sync`. The handler owns the `Event` its callback signals from an MTA worker thread; an event handle is valid on every thread and only `Drop` closes it, so `Event` is marked `Send + Sync` ([loopback/win.rs:127-133](../../crates/hark-audio/src/loopback/win.rs#L127-L133)).
-- **Them on Linux:** one dedicated thread owns the whole `pipewire-rs` stack. A manual start captures the monitor of the default sink (Hark renders no audio, so that is everything but Hark; the sink's name comes from the `default.audio.sink` metadata, and a mid-meeting default change rebuilds the substream, counting one discontinuity). A detected app's meeting captures that process tree's PipeWire output stream nodes directly — a plain capture with `target.object` set to the stream node's serial taps exactly that stream — attaching nodes that appear mid-meeting and falling back to the whole default sink when the tree has no stream. PipeWire's audioconvert adapter delivers 16 kHz mono f32. The capture worker places each stream's packets on a shared monotonic timeline using buffer or graph timestamps and sums overlapping samples. Missing or stalled sources have a bounded 250 ms wait; adding a second stream does not double duration. The default-sink fallback is queued before startup failure is considered, and stopping capture flushes retained mixed audio before the recorder's last ring read ([Linux backend](../../crates/hark-audio/src/loopback/linux.rs), [mixer](../../crates/hark-audio/src/loopback/linux_mix.rs), [recorder](../../crates/hark-pipeline/src/meeting/recorder.rs)). The facade dispatches all three backends from one seam ([loopback/mod.rs](../../crates/hark-audio/src/loopback/mod.rs)).
-- **Spool:** each channel appends to `<data_dir>/meetings/<id>/{me,them}.wav` (16 kHz mono i16). When an `AudioKey` is active (all production runs), the WAV stream is encrypted on disk with `hark-crypto`'s `HARKENC1` chunked AES-256-GCM format (`64 KiB` fixed-stride chunks, HKDF-SHA512 subkey per file, independent per-chunk AEAD authentication); header size fields are patched on close inside the encrypted stream (or plain WAV when keyless in tests). At startup, `recover_all` truncates any incomplete trailing encrypted chunk via `recover_encrypted_file` and patches the WAV header of any spool a crash left open, leaving anything not in the spool's exact format untouched ([spool.rs](../../crates/hark-audio/src/spool.rs), [hark-crypto/src/stream.rs](../../crates/hark-crypto/src/stream.rs), [encrypted_audio.rs](../../crates/hark-audio/tests/encrypted_audio.rs)).
-- **Stereo reader:** `stereo::stereo_wav_reader` streams the two mono spools as one 16 kHz stereo WAV (L = me, R = them) without ever materializing the merged file, decrypting `HARKENC1` spools on the fly (and transparently reading legacy plaintext WAVs during migration) chunk by chunk, padding a missing or shorter channel with silence so the two channels stay time-aligned for the Deepgram multichannel final pass ([Transcription](TRANSCRIPTION.md#deepgram-and-gemini-live)). An hour of 16-bit stereo at 16 kHz is ~230 MB, too much to hold in memory for one upload ([stereo.rs](../../crates/hark-audio/src/stereo.rs)).
-- **MP3 archive and export:** `mp3.rs` compresses a finished meeting's two WAV spools into one stereo 64 kbps `audio.mp3` (D9, encrypted with `HARKENC1` when an `AudioKey` is supplied), and separately renders a plaintext mono 40 kbps MP3 or 16 kHz WAV mixdown for the Share menu's user-facing audio export (D8). Both go through `mp3lame-encoder` (LAME, LGPL — see [Release and Packaging](../operations/RELEASE_AND_PACKAGING.md#signing-and-secrets)) and decode back with `symphonia` 0.6 (pure Rust) over `ChunkedDecryptReader` (which implements `Read + Seek`) to verify a compression before deleting the WAVs. Gapless trimming of the LAME encoder delay and padding is a decoder option in symphonia 0.6 (it was a demuxer option in 0.5), and the exact-frame-count tests pin it. The archive uses LAME `Mode::Stereo`, never `JointStereo`: joint stereo leaks about -96 dBFS between channels, which would corrupt a Me/Them re-run through Deepgram ([mp3.rs](../../crates/hark-audio/src/mp3.rs), [encrypted_audio.rs](../../crates/hark-audio/tests/encrypted_audio.rs)). The decode side, a saved MP3 read back as bounded left/right chunks (auto-detecting encrypted `HARKENC1` vs. legacy plaintext), is its own module ([mp3/decode.rs](../../crates/hark-audio/src/mp3/decode.rs)). `recover_meeting_dir` runs at startup before any of this is trusted: it removes an interrupted `audio.mp3.tmp`, discards a corrupt archive from an interrupted run while keeping the WAVs so compression can retry, and `migrate_meeting_dir` atomically encrypts any legacy plaintext `me.wav`, `them.wav`, or `audio.mp3` in place ([mp3.rs](../../crates/hark-audio/src/mp3.rs), [spool.rs](../../crates/hark-audio/src/spool.rs)). Standalone MP3 files use the final flush that encodes buffered ending audio, then require a LAME timing tag. Mono exports use 40 kbps because a 32 kbps frame cannot fit that tag at 16 kHz; this preserves exact decoded duration, including very short excerpts. Existing archives are not rewritten and previously omitted endings cannot be restored.
-- Loopback, spool, stereo, and MP3 encode/decode are verified by hand on a real session with `cargo run -p hark-audio --example loopback_smoke` (`--include PID` for one process tree, `--endpoint NAME` on Windows for one output device), and `cargo run -p hark-meeting --example meeting_devices` prints, during a call, which app records from which microphone and plays to which output, the "Me" and "Them" paths Hark would choose for it, and the dBFS level each path hears (never samples); `cargo test` never opens an audio device but does exercise the pure spool/stereo/MP3 code against synthetic tones in a temp directory. On Linux the smoke runs unchanged (a private `PIPEWIRE_RUNTIME_DIR` stack with a null sink is enough; see `packaging/LINUX.md`).
-Audio excerpts decode the saved archive or read the original spools, select exact 16 kHz PCM frames across chunk boundaries, and then write a mono WAV or re-encode mono MP3. Selection rejects empty/reversed/overflowing ranges and preserves an existing destination on failure. The returned frame count lets the matching text stop at the actual audio end, including MP3 trimming. The Gemini final-pass worker uses the same reader for independent track windows. `stereo_chunks` also exposes saved audio in chunks of at most 4096 frames per channel; archives with an incompatible sample rate or channel count are rejected ([selection and fixtures](../../crates/hark-audio/src/mp3/excerpt.rs), [decoder](../../crates/hark-audio/src/mp3/decode.rs), [`stereo_chunks`, mp3.rs:53](../../crates/hark-audio/src/mp3.rs#L53)).
+### Playback capture
 
-When **Reduce speaker echo** is enabled for a meeting, `MeetingAec` runs Rust
-`aec3 = 0.5.0` on its worker before microphone spool/chunking. It accepts paired
-16 kHz mono render/microphone frames of exactly 160 samples, checks finite input
-and output, and leaves the caller's output unchanged on an error. Render is
-analyzed first. High-pass filtering is on; noise suppression, gain control, and
-the extra post-filter are off. The graph is worker-owned and may allocate; it
-must never run in the cpal callback ([wrapper and tests](../../crates/hark-audio/src/meeting_aec.rs)).
+- **Windows** requests 16 kHz mono i16 from WASAPI for a process tree, everything outside a tree, or one output endpoint. If the call app is already playing, the coordinator can select its output even for an adopted manual call. Other apps playing there are audible too. Endpoint loopback uses QPC timestamps to fill gaps, leaving a 300 ms idle margin for buffered packets. Process loopback delivers continuous packets ([devices.rs:12-53](../../crates/hark-pipeline/src/meeting/coordinator/devices.rs#L12-L53), [win.rs:194-242](../../crates/hark-audio/src/loopback/win.rs#L194-L242), [gaps.rs:1-22](../../crates/hark-audio/src/loopback/gaps.rs#L1-L22)).
+- **Linux** monitors the default PipeWire sink or attaches to output nodes in the meeting app's process tree. If initial discovery finds no app stream, Hark can fall back to the sink monitor. When default-sink metadata is missing it uses the lowest available sink ID. Two discovery passes have one-second deadlines and exit on core errors ([linux.rs:14-31](../../crates/hark-audio/src/loopback/linux.rs#L14-L31), [linux.rs:538-566](../../crates/hark-audio/src/loopback/linux.rs#L538-L566), [linux.rs:399-406](../../crates/hark-audio/src/loopback/linux.rs#L399-L406), [linux.rs:445-500](../../crates/hark-audio/src/loopback/linux.rs#L445-L500)).
+- **macOS 14.2+** supplies Core Audio process-tap samples at the native rate. The callback fills forward gaps up to two seconds with silence. A backward clock jump or larger gap sets the stream error flag ([core_audio_mac.rs:63-96](../../crates/hark-audio/src/core_audio_mac.rs#L63-L96), [core_audio_mac.rs:105-118](../../crates/hark-audio/src/core_audio_mac.rs#L105-L118), [recorder.rs:196-210](../../crates/hark-pipeline/src/meeting/recorder.rs#L196-L210)).
 
-The pinned pipeline has 128 samples (8 ms) of processing latency, separate from
-acoustic echo delay. The recorder removes the leading delayed output on startup
-and reset, keeping a 128-sample original-microphone guard until corresponding
-processed output arrives. This guard is separate from the 250 ms reference-pairing
-wait. Stop or fallback writes the original guard before any pending microphone
-audio, including the incomplete final frame. Track-close decisions are captured
-once per drain so an error arriving during processing cannot bypass resampler
-and AEC tail flushing ([wrapper and latency fixtures](../../crates/hark-audio/src/meeting_aec.rs),
-[echo pairing](../../crates/hark-pipeline/src/meeting/echo.rs),
-[recorder](../../crates/hark-pipeline/src/meeting/recorder.rs)).
+The Windows activation callback owns its event through `OwnedHandle`, keeping the handle valid even if activation completes after the wait times out. The `VT_BLOB` points to stack memory, so the enclosing `PROPVARIANT` uses `ManuallyDrop`. The COM implementation requires matching `windows` and `windows-core` versions ([win.rs:108-139](../../crates/hark-audio/src/loopback/win.rs#L108-L139), [win.rs:263-307](../../crates/hark-audio/src/loopback/win.rs#L263-L307), [Cargo.toml:60-78](../../crates/hark-audio/Cargo.toml#L60-L78)).
 
-See [Meetings](MEETINGS.md#reduce-speaker-echo) for the complete reset and bypass
-policy. Them and dictation keep their existing audio paths. The setting defaults
-off and applies next meeting.
-Full and excerpt audio exports share an exclusively created temporary-file
-guard. They sync and rename only the file owned by that export and remove it
-on failure; unrelated `output.wav.tmp` or `output.mp3.tmp` files are preserved.
-The internal archive recovery name `audio.mp3.tmp` remains separate
-([export paths](../../crates/hark-audio/src/mp3.rs#L118),
-[file ownership](../../crates/hark-audio/src/mp3/pending.rs)).
+The PipeWire mixer sums overlapping streams on one timeline and bounds its wait for missing audio to 4,000 frames (250 ms). At stop the recorder flushes loopback before the last ring read. Each drain decides once which tracks are closing, then flushes their resampler tails before echo processing and spool closure ([linux_mix.rs:11-14](../../crates/hark-audio/src/loopback/linux_mix.rs#L11-L14), [linux_mix.rs:75-143](../../crates/hark-audio/src/loopback/linux_mix.rs#L75-L143), [recorder.rs:256-295](../../crates/hark-pipeline/src/meeting/recorder.rs#L256-L295)).
 
-Both initial PipeWire discovery roundtrips have a one-second timeout and quit
-on a core connection error. These guards are installed before each loop runs,
-so a dead or silent server cannot strand startup before its later stream
-watchdog is active ([Linux loopback](../../crates/hark-audio/src/loopback/linux.rs)).
+### Encrypted spools and legacy WAV headers
+
+`me.wav` and `them.wav` each contain a 44-byte WAV header followed by 16-bit mono PCM inside the desktop app's encrypted stream. The outer `HARKENC1` header is **48 bytes**. Its AES-256-GCM chunks hold 16 KiB of plaintext for spools and 64 KiB for archives, with a per-file key derived using HKDF-SHA512 ([spool.rs:18-48](../../crates/hark-audio/src/spool.rs#L18-L48), [stream.rs:1-19](../../crates/hark-crypto/src/stream.rs#L1-L19)).
+
+| File | Close and recovery |
+|---|---|
+| Newly encrypted spool | The inner WAV header keeps its initial zero **data length**. Closing seals the encrypted stream and records its plaintext length. Readers subtract the 44-byte WAV header and divide by two for the sample count. An encrypted file requires its key ([spool.rs:103-115](../../crates/hark-audio/src/spool.rs#L103-L115), [spool.rs:179-195](../../crates/hark-audio/src/spool.rs#L179-L195), [spool.rs:239-269](../../crates/hark-audio/src/spool.rs#L239-L269)). |
+| Interrupted encrypted spool | Recovery keeps the contiguous authenticated full chunks, truncates the tail and seals the container. It leaves a cleanly closed file unchanged ([spool.rs:277-297](../../crates/hark-audio/src/spool.rs#L277-L297), [stream.rs:454-528](../../crates/hark-crypto/src/stream.rs#L454-L528)). |
+| Plaintext WAV | The legacy writer patches the WAV size fields on close. Recovery first checks the header layout, then drops a trailing half-sample if needed and patches the sizes. Unrecognized layouts are left alone ([spool.rs:179-187](../../crates/hark-audio/src/spool.rs#L179-L187), [spool.rs:298-318](../../crates/hark-audio/src/spool.rs#L298-L318)). |
+
+### Stereo archive and interrupted cleanup
+
+The stereo reader places Me on the left and Them on the right, padding a missing or shorter track with silence. It can stream a WAV of known length without building a merged file. The archive uses LAME stereo at 64 kbps to keep the channels separate. Hark writes and syncs `audio.mp3.tmp`, verifies the decoded length within one second of the longer spool, renames it to `audio.mp3`, then removes the WAVs. A resumed compression job leaves an existing archive alone ([stereo.rs:29-84](../../crates/hark-audio/src/stereo.rs#L29-L84), [mp3.rs:236-277](../../crates/hark-audio/src/mp3.rs#L236-L277), [mp3.rs:450-460](../../crates/hark-audio/src/mp3.rs#L450-L460), [mp3.rs:549-587](../../crates/hark-audio/src/mp3.rs#L549-L587)).
+
+Startup removes an interrupted temporary archive and continues checking any published archive. Each remaining spool must be a regular file, readable end to end, with the expected mono format and whole samples. A nonzero WAV duration must match the payload. Archive cleanup requires a nonempty stereo decode. A mono export cannot stand in for the archive. Verification also rejects a short decode when gapless metadata declares a longer recording. Untagged legacy files use the actual decoded count ([decode.rs:155-170](../../crates/hark-audio/src/mp3/decode.rs#L155-L170), [mp3.rs:304-330](../../crates/hark-audio/src/mp3.rs#L304-L330), [mp3.rs:462-497](../../crates/hark-audio/src/mp3.rs#L462-L497), [decode.rs:195-215](../../crates/hark-audio/src/mp3/decode.rs#L195-L215)).
+
+| Files beside `audio.mp3` | Recovery decision |
+|---|---|
+| One WAV | Its length is a lower bound. Remove it only if the verified archive is nonempty and at least that long. A longer archive may hold the only copy of the missing channel. If verification fails, retain both files ([mp3.rs:326-332](../../crates/hark-audio/src/mp3.rs#L326-L332), [tests.rs:235-279](../../crates/hark-audio/src/mp3/tests.rs#L235-L279), [tests.rs:298-347](../../crates/hark-audio/src/mp3/tests.rs#L298-L347)). |
+| Both WAVs | A nonempty decode within one second of the longer spool permits WAV cleanup. An archive more than one second longer, an I/O failure or an unreadable source stops cleanup. A short, empty or invalid archive can be discarded only if the spools provide audio and the entire archive can be read, including authentication of encrypted chunks ([mp3.rs:334-362](../../crates/hark-audio/src/mp3.rs#L334-L362), [tests.rs:382-406](../../crates/hark-audio/src/mp3/tests.rs#L382-L406)). |
+| No WAV | No source cleanup or duration comparison is needed ([mp3.rs:320-330](../../crates/hark-audio/src/mp3.rs#L320-L330)). |
+
+Exports and Gemini use the WAV pair when both files exist. With a lone WAV beside an archive, `meeting_audio_with_key` selects the verified archive or returns no source if verification fails. A lone WAV by itself is usable. Deepgram opens the MP3 directly when present and checks it against any remaining spools. An archive alone streams without this extra comparison ([mp3.rs:73-85](../../crates/hark-audio/src/mp3.rs#L73-L85), [mp3.rs:129-150](../../crates/hark-audio/src/mp3.rs#L129-L150), [mp3.rs:423-448](../../crates/hark-audio/src/mp3.rs#L423-L448), [tests.rs:282-347](../../crates/hark-audio/src/mp3/tests.rs#L282-L347)).
+
+Before encrypting legacy audio in a mixed directory, migration opens each encrypted sibling with the supplied key. A failed check stops the rewrite. See [Meeting recovery](MEETINGS.md#recovery-after-interruption) for the effect on retries and eviction ([mp3.rs:364-401](../../crates/hark-audio/src/mp3.rs#L364-L401), [tests.rs:350-379](../../crates/hark-audio/src/mp3/tests.rs#L350-L379)).
+
+### Exports and echo reduction
+
+Share exports mix to a plaintext mono WAV or 40 kbps MP3. That bitrate accommodates the LAME timing tag at 16 kHz. Excerpts select decoded samples, then report the frame count actually written. Full and excerpt exports create their own temporary files, sync before renaming and clean up only their own partials ([mp3.rs:43-52](../../crates/hark-audio/src/mp3.rs#L43-L52), [mp3.rs:152-212](../../crates/hark-audio/src/mp3.rs#L152-L212), [excerpt.rs:1-42](../../crates/hark-audio/src/mp3/excerpt.rs#L1-L42), [pending.rs:8-42](../../crates/hark-audio/src/mp3/pending.rs#L8-L42)).
+
+[Reduce speaker echo](MEETINGS.md#reduce-speaker-echo) runs on the meeting worker before microphone spooling and chunking. AEC3 receives 160-sample render and microphone frames in that order. Missing or nonfinite output leaves the caller's buffer unchanged. The recorder compensates for the 128-sample filter delay and keeps original microphone samples for the tail or a processing failure ([meeting_aec.rs:68-133](../../crates/hark-audio/src/meeting_aec.rs#L68-L133), [echo.rs:133-191](../../crates/hark-pipeline/src/meeting/echo.rs#L133-L191), [recorder.rs:269-295](../../crates/hark-pipeline/src/meeting/recorder.rs#L269-L295)).
 <!-- END:AUTOGEN hark_06_audio_capture_meeting -->
 
 ---
@@ -177,8 +187,8 @@ watchdog is active ([Linux loopback](../../crates/hark-audio/src/loopback/linux.
 
 - Defaults are 300 ms pre-roll, 150 ms tail, 120-second maximum hold, 250 ms minimum speech, and a 0.01 absolute RMS threshold ([window.rs:16-25](../../crates/hark-audio/src/window.rs#L16-L25)).
 - The loudness gate looks at the loudest 100 ms window, not whole-clip mean RMS. A second relative path accepts speech at least 4x above the clip's noise floor, with a dead-microphone floor, so quiet but distinct speech is not silently dropped ([window.rs:89-204](../../crates/hark-audio/src/window.rs#L89-L204)).
-- Too-short and too-quiet clips make no provider request. The UI treats a tap as idle and a quiet clip as a microphone hint, not a red failure.
-- Logs may include device labels, rates, channel counts, sample counts, loudness measurements, and discontinuity counts. `AudioClip` has a custom `Debug` implementation that never prints samples ([audio/lib.rs:49-81](../../crates/hark-audio/src/lib.rs#L49-L81)).
+- A short or quiet clip skips the batch request. A live session may already have streamed audio during the hold ([lib.rs:109-127](../../crates/hark-audio/src/lib.rs#L109-L127), [lib.rs:159-174](../../crates/hark-audio/src/lib.rs#L159-L174), [stream.rs:1-12](../../crates/hark-pipeline/src/stream.rs#L1-L12)).
+- Logs may include device labels, rates, channel counts, sample counts, loudness measurements, and discontinuity counts. `AudioClip` has a custom `Debug` implementation that never prints samples ([lib.rs:80-90](../../crates/hark-audio/src/lib.rs#L80-L90)).
 - Real-device behavior, Windows hook suppression, Linux evdev permissions, and stream recovery still require hardware/platform testing; pure ring, window, resampling, and edge semantics are unit-testable anywhere.
 <!-- END:AUTOGEN hark_06_audio_capture_notes -->
 

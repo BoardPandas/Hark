@@ -627,3 +627,9 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 
 - Updated the mapped Desktop UI Settings section and preserved its AUTOGEN markers. Both npm guards, formatting, and strict Linux all-targets Clippy pass. The workspace suite passed 1,635 tests, with 1 ignored.
 - A headless egui regression test observes the meter's 50 ms request with unknown window state, a pause on close to tray, and a return to 50 ms when shown. It also covers a focused window after a tray close. The X11 pass-rate measurements came from a stand-in harness with the overlay fix from PR #44.
+
+## Local data protection and cleanup (0.74.59, 2026-12-25)
+
+- All 17 mapped pages passed the documentation guard. The pages retained all 96 AUTOGEN marker pairs. All 2,236 relative file links resolved and all 1,389 source line ranges fell within their files.
+- Checked the 15 Mermaid blocks in source form. Eight pages had diagram changes. The Mermaid CLI was unavailable, so rendering remains unverified.
+- The Linux workspace suite passed 1,536 tests with one model-dependent test ignored. Isolated X11 and simulated Wayland checks covered clipboard preservation. Native desktop validation remains separate.

@@ -170,10 +170,7 @@ pub fn parse_response(provider: &str, body: &str) -> Result<String, CleanupError
                 choice
                     .finish_reason
                     .as_deref()
-                    .filter(|reason| matches!(
-                        *reason,
-                        "stop" | "length" | "content_filter" | "tool_calls" | "function_call"
-                    ))
+                    .filter(|reason| *reason == "stop")
                     .unwrap_or("unknown")
             ),
         });

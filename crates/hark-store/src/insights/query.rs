@@ -51,8 +51,7 @@ impl Accumulator {
         let n = self.latencies.len();
         if n > 0 {
             self.totals.median_ms = Some(if n.is_multiple_of(2) {
-                let sum = i128::from(self.latencies[n / 2 - 1]) + i128::from(self.latencies[n / 2]);
-                (sum / 2) as i64
+                self.latencies[n / 2 - 1].midpoint(self.latencies[n / 2])
             } else {
                 self.latencies[n / 2]
             });

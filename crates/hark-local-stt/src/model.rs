@@ -1,10 +1,9 @@
 //! What a local model *is*: its files, their pinned sizes and SHA-512 digests,
 //! and how to tell whether a copy on disk is complete and trustworthy.
 //!
-//! Pinned to immutable Hugging Face commit
-//! `2bda32ec70b097a55adaa07d9a7173915b43cc78` (verified 2026-12-10 against the
-//! 2026-07-21 baseline sizes and SHA-256 values, upgraded to CNSA 2.0 SHA-512
-//! across every file including `tokens.txt`).
+//! `base_url` pins an immutable Hugging Face commit because files on `main`
+//! can be replaced and fail the integrity check. On 2026-12-10 we verified
+//! that the pinned bytes match the copies users downloaded before the pin.
 
 use crate::error::LocalSttError;
 use std::path::{Path, PathBuf};
@@ -168,14 +167,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_ids_are_rejected() {
-        assert!(matches!(
-            find("no-such-model"),
-            Err(LocalSttError::UnknownModel(_))
-        ));
-    }
-
-    #[test]
     fn total_is_the_sum_of_the_verified_file_sizes() {
         // Verified against Hugging Face 2026-07-21.
         assert_eq!(PARAKEET_V3_INT8.total_bytes(), 670_478_772);
@@ -208,9 +199,8 @@ mod tests {
 
     /// Only the size matters, so set it instead of writing the bytes: the
     /// real files are 670 MB, which took Windows CI up to 38 s to write.
-    fn write(path: &Path, len: usize) {
-        let f = std::fs::File::create(path).unwrap();
-        f.set_len(len as u64).unwrap();
+    fn write(path: &Path, len: u64) {
+        std::fs::File::create(path).unwrap().set_len(len).unwrap();
     }
 
     #[test]
@@ -226,7 +216,7 @@ mod tests {
     fn every_file_at_its_exact_size_is_ready() {
         let d = tempfile::tempdir().unwrap();
         for f in PARAKEET_V3_INT8.files {
-            write(&d.path().join(f.name), f.bytes as usize);
+            write(&d.path().join(f.name), f.bytes);
         }
         assert_eq!(PARAKEET_V3_INT8.status_in(d.path()), ModelStatus::Ready);
     }
@@ -237,7 +227,7 @@ mod tests {
         // the file name exists.
         let d = tempfile::tempdir().unwrap();
         for f in PARAKEET_V3_INT8.files {
-            write(&d.path().join(f.name), f.bytes as usize);
+            write(&d.path().join(f.name), f.bytes);
         }
         write(&d.path().join("tokens.txt"), 10);
         assert!(!PARAKEET_V3_INT8.status_in(d.path()).is_ready());

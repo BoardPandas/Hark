@@ -13,6 +13,8 @@ mod fonts;
 mod hues;
 mod lettering;
 mod palette;
+#[cfg(test)]
+pub(crate) use appearance::tests::restart;
 pub use appearance::{appearance, appearance_picker, set_appearance, Appearance};
 use fonts::font_definitions;
 pub use fonts::{hued_icon_label_job, icon, icon_label_job, icon_text, label_icon_job};
@@ -26,12 +28,6 @@ use palette::{palette, DARK, LIGHT};
 /// were extracted from the same package's generated constants, so they
 /// cannot drift from the embedded `Phosphor.ttf`.
 pub mod icons {
-    // The curated set is the CP2 icon decision (spec §3.10); the entries
-    // not yet referenced belong to the CP3-CP5 panels (copy, trash, search,
-    // spinner, ...). Keep the set whole rather than churning constants in
-    // and out per checkpoint.
-    #![allow(dead_code)]
-
     pub const ARROW_UP: &str = "\u{E048}";
     pub const ARROWS_LEFT_RIGHT: &str = "\u{E0A0}";
     pub const BOOK_OPEN: &str = "\u{E0E6}";
@@ -51,9 +47,7 @@ pub mod icons {
     pub const LIST_BULLETS: &str = "\u{E2F2}";
     pub const MAGNIFYING_GLASS: &str = "\u{E30C}";
     pub const MICROPHONE: &str = "\u{E326}";
-    pub const MEETINGS: &str = "\u{E4D6}";
     pub const PENCIL_SIMPLE: &str = "\u{E3B4}";
-    pub const PLAY: &str = "\u{E3D0}";
     pub const PLUS: &str = "\u{E3D4}";
     pub const SPARKLE: &str = "\u{E6A2}";
     pub const SPINNER: &str = "\u{E66A}";
@@ -66,9 +60,8 @@ pub mod icons {
 pub const DANGER: Color32 = Color32::from_rgb(0xF1, 0x9C, 0xAB);
 pub const SUCCESS: Color32 = Color32::from_rgb(0x8B, 0xD5, 0xAF);
 pub const WARNING: Color32 = Color32::from_rgb(0xE5, 0xBC, 0x75);
-const ON_DARK_ACCENT: Color32 = Color32::from_rgb(0x18, 0x25, 0x18);
 
-pub const TRAY_MARK: Color32 = ON_DARK_ACCENT;
+pub const TRAY_MARK: Color32 = DARK.on_accent;
 pub const TRAY_ACCENT: Color32 = DARK.accent;
 pub const TRAY_STOPPED: Color32 = Color32::from_rgb(0x8A, 0x8F, 0x98);
 pub const OVERLAY_ACCENT: Color32 = DARK.accent;
@@ -565,15 +558,11 @@ pub fn tip_frame(v: &Visuals) -> egui::Frame {
 
 /// A short suggestion at the point of decision. The leading icon means it is
 /// never carried by the fill color alone.
-pub fn tip<R>(
-    ui: &mut Ui,
-    glyph: &str,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> egui::InnerResponse<R> {
+pub fn tip<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
     tip_frame(ui.visuals()).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal_top(|ui| {
-            ui.label(icon_text(glyph).color(accent(ui.visuals())));
+            ui.label(icon_text(icons::WAVEFORM).color(accent(ui.visuals())));
             ui.vertical(add_contents).inner
         })
         .inner
@@ -587,11 +576,8 @@ pub fn tip<R>(
 pub fn apply(ctx: &Context) {
     let selected: Appearance = appearance(ctx);
     let lettering = lettering(ctx);
-    ctx.set_fonts(font_definitions(lettering));
-    ctx.all_styles_mut(|style| {
-        style.text_styles = text_styles(lettering);
-        spacing(&mut style.spacing);
-    });
+    lettering::install(ctx, lettering);
+    ctx.all_styles_mut(|style| spacing(&mut style.spacing));
     appearance::install(ctx, selected);
 }
 

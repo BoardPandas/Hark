@@ -23,7 +23,6 @@ windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_System_DataExchange",
     "Win32_System_Memory",
-    "Win32_System_Ole",
 ] }
 
 # Native NSPasteboard multi-item snapshot/restore on macOS. Same objc2 pins as
@@ -43,13 +42,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
     "NSString",
 ] }
 
-# Linux is a ship target as of 0.36.0. enigo refuses to build unless a backend
-# is named, so name the pure-Rust one (x11rb needs no C libraries); it drives
-# X11 sessions, where it resolves keysyms against the active layout. Wayland
-# has no XTEST, so key synthesis there goes through a uinput virtual keyboard
-# instead -- the same evdev crate hark-hotkey reads with, so one permission
-# (the `input` group) covers both directions. The 0.6.1 pin and
-# default-features = false above are unchanged.
+# enigo requires an explicit backend. The pure-Rust x11rb backend resolves
+# keysyms against the active layout on X11. Wayland has no XTEST, so we use
+# a uinput virtual keyboard through the same evdev crate hark-hotkey reads
+# with. One permission (the `input` group) covers both directions.
 [target.'cfg(target_os = "linux")'.dependencies]
 enigo = { version = "0.6.1", default-features = false, features = ["x11rb"] }
 evdev = "0.13.2"
@@ -58,6 +54,11 @@ evdev = "0.13.2"
 # clipboard empty. `wayland-data-control` adds the wlr-data-control path, which
 # arboard prefers when WAYLAND_DISPLAY is set and falls back from on X11.
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+# Inspect seats and offered formats without fetching or decoding images.
+# All three protocol libraries are already in arboard's dependency tree.
+wayland-client = "0.31.15"
+wl-clipboard-rs = "0.9.5"
+x11rb = "0.13.2"
 
 [target.'cfg(not(any(windows, target_os = "macos", target_os = "linux")))'.dependencies]
 arboard = { version = "3.7.0", default-features = false }

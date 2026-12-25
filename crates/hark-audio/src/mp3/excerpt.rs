@@ -124,7 +124,7 @@ impl Selection {
                 .ok_or_else(invalid)
         };
         Ok(Self {
-            source: MixSource::open_with_key(src, CHUNK_FRAMES, audio_key)?,
+            source: MixSource::open_with_key(src, audio_key)?,
             position: 0,
             start: samples(start_ms)?,
             end: samples(end_ms)?,

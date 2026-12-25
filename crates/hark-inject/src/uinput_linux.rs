@@ -107,18 +107,12 @@ fn device() -> Result<&'static Mutex<VirtualDevice>, String> {
         .build()
         .map_err(|e| open_error(&e))?;
 
-    // Only the thread that wins the race sleeps; a loser's device is dropped
-    // and it reuses the winner's, which by then is at least as settled.
-    match DEVICE.set(Mutex::new(built)) {
-        Ok(()) => {
-            log::info!("hark-inject: created the uinput virtual keyboard");
-            std::thread::sleep(SETTLE);
-        }
-        Err(_) => log::debug!("hark-inject: another thread created the virtual keyboard first"),
-    }
-    DEVICE
-        .get()
-        .ok_or_else(|| "the virtual keyboard vanished after creation".to_string())
+    // Publish the device only once the compositor has had time to notice it.
+    Ok(DEVICE.get_or_init(|| {
+        log::info!("hark-inject: created the uinput virtual keyboard");
+        std::thread::sleep(SETTLE);
+        Mutex::new(built)
+    }))
 }
 
 /// Emit one key edge. `value`: 1 = press, 0 = release.
@@ -300,10 +294,7 @@ mod tests {
     }
 
     #[test]
-    fn characters_outside_ascii_are_refused_not_dropped() {
-        // Exactly the characters the cleanup pass likes to produce. Refusing
-        // is what lets the caller fall back to a clipboard paste; dropping
-        // would corrupt the transcript silently.
+    fn non_ascii_characters_have_no_key_mapping() {
         for ch in ['—', '“', '”', '’', 'é', '€'] {
             assert!(ascii_key(ch).is_none(), "{ch:?} must not claim a mapping");
         }

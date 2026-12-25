@@ -1,24 +1,11 @@
 //! The Gemini Live adapter: a bidirectional WebSocket session against
 //! `gemini-transcribe-live-1`.
 //!
-//! Earns its own adapter — and the crate's only async runtime — because the
-//! Live API has no REST equivalent that takes inline audio. The batch sibling
-//! (`gemini-transcribe-1`, [`crate::gemini`]'s neighbour on the Interactions
-//! API) requires a Files API upload before transcription can start, which puts
-//! a whole extra round trip on the release-to-inject path. The Live API takes
-//! raw PCM straight over the socket instead, so it is the only Gemini path that
-//! belongs anywhere near the hot path.
-//!
-//! Three things make it a good fit for Hark specifically:
-//!
-//! - **The wire format is our capture format.** `audio/pcm;rate=16000`, 16-bit
-//!   mono little-endian, is exactly what the ring buffer already holds, so
-//!   there is no WAV container to build.
-//! - **Finalisation is explicit.** `audioStreamEnd` ends the turn on command
-//!   instead of waiting for server VAD to decide the speaker stopped — which
-//!   maps directly onto key release, the one moment Hark knows for certain.
-//! - **`customVocabulary` is a real biasing slot**, up to 1 000 phrases, so the
-//!   spellbook maps over whole rather than being packed into a prompt.
+//! The pipeline resamples device-rate audio to 16 kHz during the hold. The
+//! adapter sends mono little-endian PCM16 directly over the socket, without
+//! a WAV container or a separate Files API upload. Server voice activity
+//! detection is disabled, so `activityEnd` marks the turn boundary on release.
+//! `customVocabulary` carries up to 1,000 spellbook phrases.
 //!
 //! # Threading and the runtime
 //!
@@ -26,7 +13,7 @@
 //! entered only through `block_on` from the pipeline worker thread. It is never
 //! process-wide, no blocking reqwest call from the other adapters can land on
 //! it, and the main thread never touches it (LL-G Rust HIGH,
-//! `blocking-io-on-tokio`; CLAUDE.md "keep the runtime scoped to that adapter").
+//! `blocking-io-on-tokio`).
 //!
 //! # Secret handling
 //!
@@ -159,9 +146,6 @@ impl GeminiLive {
 impl SttProvider for GeminiLive {
     #[cfg(feature = "live")]
     fn transcribe(&self, wav_bytes: &[u8]) -> Result<Transcript, SttError> {
-        // The trait hands over a finished WAV, so unwrap it back to samples.
-        // A streaming-while-holding pipeline would feed `samples_to_pcm16_le`
-        // straight from the ring buffer and skip the container entirely.
         let info = crate::wav::parse_wav_16k_mono(wav_bytes)?;
         let pcm = samples_to_pcm16_le(&info.samples);
         let setup = setup_message(&self.model, &self.bias_terms, self.mode);
@@ -259,9 +243,7 @@ impl crate::LiveStt for GeminiLive {
     fn start_session(&self) -> Result<Box<dyn crate::LiveSession>, SttError> {
         let setup = setup_message(&self.model, &self.bias_terms, self.mode);
         let url = live_url(&self.api_key);
-        let socket = self
-            .runtime
-            .block_on(async move { session::connect(url, setup).await })?;
+        let socket = self.runtime.block_on(session::connect(url, setup))?;
         Ok(Box::new(GeminiLiveSession {
             runtime: self.runtime.clone(),
             socket: Some(socket),

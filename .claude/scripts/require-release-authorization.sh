@@ -57,9 +57,6 @@ SCAN=$(printf '%s' "$CMD" \
   | tr '\n' ';' \
   | sed -e 's/[;&|()][;&|()]*/ ; /g')
 
-# Match on intent, not on one tool. Add this project's own deploy command to
-# `segment_deploys`; the list travels with the repo, so keep it accurate rather
-# than broad.
 is_production_deploy() {
   case "$SCAN" in
     *--dry-run*|*--help*|*" -h"*) return 1 ;;
@@ -78,19 +75,7 @@ is_production_deploy() {
 #   sed -i s/x/y/ .github/workflows/rel.yml     -> NO
 #   git commit -m "gate wrangler deploy pushes" -> NO
 #
-# This walks the token stream instead of globbing the whole command, for the
-# same reason `_git-commit-filter.sh` does. Both halves of this gate proved the
-# point the hard way:
-#
-#   - A first draft matched `*git*push*v[0-9]*.[0-9]*` and blocked an ordinary
-#     heredoc writing a workflow file, because `.github` supplied "git", the
-#     word "push" appeared in a comment, and an action's `# v2.9.2` SHA pin
-#     supplied the version.
-#   - The original tool list matched `*wrangler*deploy*` and `*fly*deploy*`
-#     against the whole command, so a COMMIT whose message merely discussed
-#     deploy tooling was refused as a deploy. A gate that fires on writing
-#     about deploys is one people switch off.
-#
+# A whole-command glob can block commits or heredocs that merely mention a deploy.
 # Globs cannot tell a command position from prose. The walk models argv: it
 # splits on command separators, skips env-assignment prefixes, resolves the
 # program name (so `/usr/bin/git` counts and `mygit` does not), and only then
@@ -248,12 +233,11 @@ is_production_deploy || exit 0
 # Authorisation rides on the command itself, exactly like SKIP_CHANGELOG. The
 # hook is spawned by the harness and does NOT inherit variables exported in an
 # earlier shell command, so reading the environment would silently never match.
-# (LL-G kb/claude-code/hook-env-assignment-not-inherited.md)
+# (LL-G kb/claude-code/hook-does-not-inherit-command-env.md)
 RELEASE_AUTH=$(printf '%s' "$SCAN" | sed -n 's/.*RELEASE_AUTHORIZED_BY=\([A-Za-z0-9._@-]\{1,\}\).*/\1/p' | head -1)
 
 if [ -n "$RELEASE_AUTH" ]; then
-  # Recorded, not just allowed: the session transcript now carries who authorised
-  # this deploy, which is the artifact an audit actually needs.
+  # The command prefix records the asserted authoriser. This echo is diagnostic.
   echo "Release authorised by: $RELEASE_AUTH"
   exit 0
 fi

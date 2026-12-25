@@ -23,6 +23,7 @@ mod files;
 #[cfg(windows)]
 mod native;
 mod word;
+pub(in crate::ui) use files::open_meetings_folder;
 use files::{meeting_dir, save_audio, save_text, show_in_folder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +143,7 @@ pub(super) fn export_of(
 }
 
 /// The outcome of the last share action, and any still running.
+#[derive(Default)]
 pub(super) struct Sharing {
     rx: Option<Receiver<String>>,
     status: Option<String>,
@@ -151,16 +153,6 @@ pub(super) struct Sharing {
 }
 
 impl Sharing {
-    pub fn new() -> Self {
-        Sharing {
-            rx: None,
-            status: None,
-            excerpt: None,
-            #[cfg(windows)]
-            native: None,
-        }
-    }
-
     pub fn poll(&mut self) {
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
@@ -191,9 +183,7 @@ impl Sharing {
         match dialog.show(ctx) {
             excerpt::DialogAction::Keep => self.excerpt = Some(dialog),
             excerpt::DialogAction::Cancel => {}
-            excerpt::DialogAction::Save { mp3 } => {
-                self.spawn(ctx, move || dialog.save(mp3, audio_key.as_ref()))
-            }
+            excerpt::DialogAction::Save => self.spawn(ctx, move || dialog.save(audio_key.as_ref())),
         }
     }
 
@@ -277,7 +267,8 @@ impl Sharing {
                 self.spawn(ctx, move || save_audio(dir, name, mp3, audio_key.as_ref()));
             }
             ShareAction::ShowFolder => {
-                self.status = Some(show_in_folder(meeting_dir(id)));
+                let dir = meeting_dir(id);
+                self.spawn(ctx, move || show_in_folder(dir));
             }
         }
     }
@@ -334,7 +325,7 @@ mod tests {
         assert!(text.contains("[00:02] Chaz: line 2"), "{text}");
         let srt = export::to_srt(&meeting);
         assert!(srt.contains("Chaz: line 2"), "{srt}");
-        let word = word::document_xml(&meeting);
+        let word = word::document(&meeting);
         assert!(word.contains(">Chaz<") && word.contains("line 2"), "{word}");
         let excerpt = export::excerpt(&meeting, 2_000, 2_500).unwrap();
         assert_eq!(excerpt.lines.len(), 1);

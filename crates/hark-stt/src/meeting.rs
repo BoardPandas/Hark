@@ -173,10 +173,8 @@ struct RawResponse {
 }
 
 fn secs_to_ms_clamped(secs: f64, audio_ms: u64) -> u64 {
-    // Deepgram has invented an end time past the audio length before (CP0: a
-    // Gemini response, not Deepgram, but the clamp is cheap insurance either
-    // way); negative start never happens but `max(0.0)` keeps the cast honest.
-    let ms = (secs.max(0.0) * 1000.0).round();
+    // Providers can report times past the recording. The u64 cast clamps negatives to zero.
+    let ms = (secs * 1000.0).round();
     if ms >= audio_ms as f64 {
         audio_ms
     } else {
@@ -204,14 +202,10 @@ pub fn parse_final_pass(json: &str, audio_ms: u64) -> Result<Vec<FinalSegment>, 
         detail: "missing results".to_string(),
     })?;
 
-    if results
-        .utterances
-        .iter()
-        .any(|u| u.channel > 1 || !u.start.is_finite() || !u.end.is_finite())
-    {
+    if results.utterances.iter().any(|u| u.channel > 1) {
         return Err(SttError::Provider {
             provider: "deepgram".into(),
-            detail: "invalid channel or timestamp in meeting result".into(),
+            detail: "invalid channel in meeting result".into(),
         });
     }
 
@@ -236,11 +230,8 @@ pub fn parse_final_pass(json: &str, audio_ms: u64) -> Result<Vec<FinalSegment>, 
     Ok(segments)
 }
 
-/// Walk the `source()` chain of a transport error for the underlying
-/// `io::Error`, which keeps its real `ErrorKind` even when the error type
-/// wrapping it (an opaque "receiver is gone" body-sender error, for a
-/// streamed upload) does not. Returns `None` when no `io::Error` is anywhere
-/// in the chain, so the caller can fall back to a generic transport error.
+/// Map the first `io::Error` in the `source()` chain. Return `None` if there
+/// is none so the caller can fall back to a generic transport error.
 ///
 /// Takes `&dyn std::error::Error` rather than `reqwest::Error` specifically
 /// so it is unit-testable with a synthetic error chain, without a live
@@ -280,12 +271,8 @@ fn classify_io_error_in_source_chain(
 
 /// Classify a transport error from the streamed final-pass upload.
 ///
-/// [`error_for_transport`]'s `is_timeout()`/`is_connect()` split assumes a
-/// buffered body; a streamed one hands off to reqwest's internal channel the
-/// same way a multipart body does, so a connect/timeout failure mid-upload
-/// can surface as an opaque body-sender error with both flags false (see the
-/// module doc). Fall back to [`classify_io_error_in_source_chain`] before
-/// giving up on a generic transport error.
+/// A streamed body can hide a dropped connection (see the module docs).
+/// Check the `source()` chain before reporting a generic transport error.
 ///
 /// Two departures from [`error_for_transport`], both so [`FailureKind::of`]
 /// reads true: a connect timeout names this client's own connect bound, and
@@ -459,30 +446,34 @@ mod tests {
     }
 
     #[test]
-    fn start_and_end_are_clamped_into_the_audio_length() {
-        // Mirrors CP0's invented-end-time finding: an end time past the audio
-        // length must not survive into a segment.
-        let body = format!(
-            r#"{{"results":{{"utterances":[{}]}}}}"#,
-            utterance(1, Some(0), 9.5, 15.0, "echo foxtrot")
-        );
-        let segments = parse_final_pass(&body, 10_000).unwrap();
-        assert_eq!(segments[0].start_ms, 9_500);
-        assert_eq!(segments[0].end_ms, 10_000);
-        assert!(segments[0].end_ms >= segments[0].start_ms);
+    fn timestamps_stay_ordered_and_within_the_recording() {
+        for (start, end, expected) in [
+            (-1.0, 1.0, (0, 1_000)),
+            (9.5, 15.0, (9_500, 10_000)),
+            (12.0, 12.5, (10_000, 10_000)),
+            (4.0, 3.0, (4_000, 4_000)),
+        ] {
+            let body = format!(
+                r#"{{"results":{{"utterances":[{}]}}}}"#,
+                utterance(1, Some(0), start, end, "echo foxtrot")
+            );
+            let segments = parse_final_pass(&body, 10_000).unwrap();
+            assert_eq!((segments[0].start_ms, segments[0].end_ms), expected);
+        }
     }
 
     #[test]
-    fn end_never_lands_below_start_after_clamping() {
-        // A start already past the clamped audio length would otherwise
-        // leave end < start once end is independently clamped down.
-        let body = format!(
-            r#"{{"results":{{"utterances":[{}]}}}}"#,
-            utterance(1, Some(0), 12.0, 12.5, "golf hotel")
-        );
-        let segments = parse_final_pass(&body, 10_000).unwrap();
-        assert_eq!(segments[0].start_ms, 10_000);
-        assert_eq!(segments[0].end_ms, 10_000);
+    fn invalid_channels_and_overflowing_timestamps_are_provider_errors() {
+        for entry in [
+            utterance(2, None, 0.0, 1.0, "alpha"),
+            r#"{"channel":0,"start":0,"end":1e400,"transcript":"bravo"}"#.into(),
+        ] {
+            let body = format!(r#"{{"results":{{"utterances":[{entry}]}}}}"#);
+            assert!(matches!(
+                parse_final_pass(&body, 10_000),
+                Err(SttError::Provider { .. })
+            ));
+        }
     }
 
     #[test]

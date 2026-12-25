@@ -182,33 +182,16 @@ Sources: [update.rs:1-228](https://github.com/BoardPandas/Hark/blob/1c1738716fa4
 <!-- BEGIN:AUTOGEN hark_11_updates_autostart_autostart -->
 ## Launch at Login
 
-`hark-autostart` manages a value named `Hark` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, whose data is the quoted current-exe path plus a `--hidden` flag ([lib.rs:1-7](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L1-L7), [lib.rs:26-33](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L26-L33)). The Settings toggle drives `reconcile(enabled)`: enabling writes or overwrites the value, self-healing a stale path after an in-place upgrade; disabling deletes it ([lib.rs:44-48](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L44-L48), [lib.rs:81-88](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L81-L88)):
+Hark applies the saved launch preference after loading a valid configuration and again when the user saves Settings. A failed load leaves the login registration alone ([app.rs:78-106](../../crates/hark-app/src/app.rs#L78-L106), [settings](../../crates/hark-app/src/ui/settings/mod.rs#L230-L245)).
 
-```rust
-pub(super) fn reconcile(enabled: bool) -> Result<(), Error> {
-    if enabled {
-        let exe = current_exe()?;
-        write_value(RUN_SUBKEY, RUN_VALUE_NAME, &command_for(&exe))
-    } else {
-        remove_value(RUN_SUBKEY, RUN_VALUE_NAME)
-    }
-}
-```
+Windows and Linux login commands pass `--hidden`. A second launch from a login command or the updater leaves the running instance alone. A manual second launch asks it to open its window ([main.rs:55-85](../../crates/hark-app/src/main.rs#L55-L85)).
 
-Sources: [lib.rs:81-88](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L81-L88)
+| Platform | Registration and diagnostics |
+|---|---|
+| Windows | Hark writes its quoted executable path to the current user's `Run` value. Disabling deletes the value. The diagnostic checks the command against the current executable. Task Manager controls the separate startup approval flag ([command](../../crates/hark-autostart/src/lib.rs#L75-L80), [registry operations](../../crates/hark-autostart/src/lib.rs#L89-L151)). |
+| Linux | The desktop entry contains an escaped `Exec` line. The diagnostic compares that line because a desktop can add its own settings. The current path nests `autostart/hark.desktop` under Hark's config directory. Desktops that scan only the parent XDG autostart directory may miss it ([entry path and check](../../crates/hark-autostart/src/lib.rs#L201-L238), [config directory](../../crates/hark-config/src/lib.rs#L285-L313)). |
+| macOS | Hark registers the app through `SMAppService`. When macOS requires approval the user can grant it in Login Items ([macos.rs:5-36](../../crates/hark-autostart/src/macos.rs#L5-L36)). |
 
-The crate deliberately touches only the `Run` *value*, never the `StartupApproved\Run` flag Windows uses to record a Task Manager "disable". A user who turns Hark off in Task Manager stays in control: the `Run` value is still present but Windows ignores it, and the app never rewrites the approval flag to override that choice ([lib.rs:9-13](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L9-L13)). Writing the key in-process via the `winreg` crate is deliberate too: the release binary is windowless (`windows_subsystem = "windows"`), so shelling out to `reg.exe` or PowerShell would flash a focus-stealing console window, a documented LL-G HIGH-severity gotcha ([lib.rs:14-18](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L14-L18)).
-
-| Function | Behavior | Source |
-|---|---|---|
-| `reconcile(enabled)` | Idempotent: enabling twice rewrites the same value; disabling when absent is a no-op | [lib.rs:46-48](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L46-L48) |
-| `is_enabled()` | True when the startup entry exists and points at the current exe; used for diagnostics/tests only, nothing on the hot path reads the registry | [lib.rs:50-55](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L50-L55), [lib.rs:90-96](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L90-L96) |
-| `remove_value` | Deletes the value if present; a missing subkey or value is treated as success | [lib.rs:106-120](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L106-L120) |
-| `read_value` | Returns `None` when either the subkey or the value is absent, never errors on "not configured" | [lib.rs:122-136](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L122-L136) |
-
-macOS registers the bundled app with `SMAppService.mainApp`. Settings controls registration; system approval requirements are reported with guidance to Login Items. A bare `cargo run` binary cannot register as a bundled login item ([autostart implementation](../../crates/hark-autostart/src/lib.rs)).
-
-Sources: [lib.rs:1-204](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-autostart/src/lib.rs#L1-L204)
 <!-- END:AUTOGEN hark_11_updates_autostart_autostart -->
 
 ---

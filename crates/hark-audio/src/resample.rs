@@ -3,7 +3,7 @@
 //!
 //! WASAPI shared mode does not resample for us and rarely offers 16 kHz:
 //! devices commonly run at 48 kHz (exact 3:1) or 44.1 kHz (non-integer
-//! ratio), so a general resampler is the safe default. rubato 4.0's
+//! ratio), so a general resampler is the safe default. rubato's
 //! `process_all` is the whole-clip path: it trims the FFT startup delay and
 //! returns exact output frame counts, unlike a single oversized `process()`
 //! call which would leave leading silence and truncate the tail.
@@ -100,7 +100,7 @@ fn fft(src_rate: u32, dst_rate: u32) -> Result<Fft<f32>, ResampleError> {
 /// resampler per call and runs `process_all`, so every chunk would pay the FFT
 /// startup delay again and the seams would land in the audio as periodic
 /// glitches — quiet enough to miss by ear, loud enough to cost transcription
-/// accuracy (LL-G Rust HIGH, `rubato-process-all-whole-clip`). This type holds
+/// accuracy (LL-G Rust HIGH, `rubato-4-whole-clip-process-all`). This type holds
 /// one resampler for the whole utterance instead, feeds it exactly the block
 /// size it asks for, and trims the startup delay once rather than per chunk.
 ///
@@ -170,9 +170,7 @@ impl StreamResampler {
     }
 
     fn process_pending(&mut self) -> Result<Vec<f32>, ResampleError> {
-        let Some(resampler) = self.inner.as_mut() else {
-            return Ok(Vec::new());
-        };
+        let resampler = self.inner.as_mut().expect("resampling required");
         let mut out = Vec::new();
         loop {
             let need = resampler.input_frames_next();
@@ -316,36 +314,46 @@ mod tests {
     }
 
     #[test]
-    fn streaming_to_24k_matches_whole_clip_resampling() {
-        // The same seam check as the 16 kHz test below, at the live target,
-        // from both directions.
-        for rate in [16_000, 48_000] {
+    fn streaming_in_small_chunks_matches_whole_clip_resampling() {
+        // The point of StreamResampler is to match whole-clip resampling
+        // even in 20 ms pieces. Rebuilding the filter or trimming startup
+        // delay per chunk would leave audible seams and a large divergence.
+        for (rate, target) in [(16_000, 24_000), (48_000, 24_000), (48_000, TARGET_RATE)] {
             let clip = sine(rate, 1.0);
-            let whole = resample_to(&clip, rate, 24_000).unwrap();
+            let whole = resample_to(&clip, rate, target).unwrap();
 
-            let mut streamer = StreamResampler::with_target(rate, 24_000).unwrap();
+            let mut streamer = StreamResampler::with_target(rate, target).unwrap();
             let mut streamed = Vec::new();
             for chunk in clip.chunks(rate as usize / 50) {
                 streamed.extend(streamer.push(chunk).unwrap());
             }
             streamed.extend(streamer.drain().unwrap());
 
-            assert_eq!(streamed.len(), whole.len(), "rate={rate}");
+            assert_eq!(streamed.len(), whole.len(), "rate={rate}, target={target}");
             let diff = mean_abs_diff(&streamed, &whole);
             assert!(
                 diff < 0.01,
-                "streamed output diverged from whole-clip at {rate} Hz: {diff}"
+                "streamed output diverged from whole-clip at {rate} -> {target} Hz: {diff}"
             );
         }
     }
 
     #[test]
-    fn passthrough_at_24k() {
-        let clip = sine(24_000, 0.25);
-        assert_eq!(resample_to(&clip, 24_000, 24_000).unwrap(), clip);
-        let mut streamer = StreamResampler::with_target(24_000, 24_000).unwrap();
-        assert_eq!(streamer.push(&clip).unwrap(), clip);
-        assert!(streamer.drain().unwrap().is_empty());
+    fn matching_rates_pass_through_immediately() {
+        // Nothing may be withheld from a live session at the device rate.
+        for rate in [TARGET_RATE, 24_000] {
+            let clip = sine(rate, 0.25);
+            assert_eq!(resample_to(&clip, rate, rate).unwrap(), clip);
+            let mut streamer = StreamResampler::with_target(rate, rate).unwrap();
+            assert_eq!(streamer.push(&clip).unwrap(), clip);
+            assert!(streamer.drain().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_construct_error_names_the_actual_target_rate() {
+        let error = resample_to(&[0.0], 0, 24_000).unwrap_err();
+        assert!(error.to_string().contains("0 Hz -> 24000 Hz"), "{error}");
     }
 
     /// 440 Hz sine at a given rate: real signal content so resampler output
@@ -365,36 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn streaming_in_small_chunks_matches_whole_clip_resampling() {
-        // The whole point of StreamResampler: feeding the same signal in
-        // 20 ms pieces must produce essentially the same 16 kHz audio as
-        // resampling the finished clip in one go. If the resampler were
-        // rebuilt per chunk (or the startup delay trimmed per chunk), the
-        // seams would show up here as a large divergence.
-        let clip = sine(48_000, 1.0);
-        let whole = resample_to_16k(&clip, 48_000).unwrap();
-
-        let mut streamer = StreamResampler::new(48_000).unwrap();
-        let mut streamed = Vec::new();
-        for chunk in clip.chunks(960) {
-            streamed.extend(streamer.push(chunk).unwrap());
-        }
-        streamed.extend(streamer.drain().unwrap());
-
-        assert!(
-            streamed.len().abs_diff(whole.len()) <= 1024,
-            "length drift: streamed {} vs whole {}",
-            streamed.len(),
-            whole.len()
-        );
-        let diff = mean_abs_diff(&streamed, &whole);
-        assert!(
-            diff < 0.01,
-            "streamed output diverged from whole-clip: {diff}"
-        );
-    }
-
-    #[test]
     fn chunk_size_does_not_change_the_result() {
         // The caller picks chunk sizes from whatever the ring happens to hold,
         // so output must not depend on how the input was sliced.
@@ -407,22 +385,13 @@ mod tests {
                 out.extend(streamer.push(chunk).unwrap());
             }
             out.extend(streamer.drain().unwrap());
+            assert_eq!(out.len(), 8_000);
             runs.push(out);
         }
         for pair in runs.windows(2) {
             let diff = mean_abs_diff(&pair[0], &pair[1]);
             assert!(diff < 0.01, "chunk size changed the output: {diff}");
         }
-    }
-
-    #[test]
-    fn streaming_at_16k_is_a_passthrough_with_no_buffering() {
-        // Nothing to resample, so nothing may be withheld: a live session must
-        // get every sample immediately on a 16 kHz device.
-        let mut streamer = StreamResampler::new(16_000).unwrap();
-        let out = streamer.push(&[0.1, 0.2, 0.3]).unwrap();
-        assert_eq!(out, vec![0.1, 0.2, 0.3]);
-        assert!(streamer.drain().unwrap().is_empty());
     }
 
     #[test]
@@ -446,14 +415,13 @@ mod tests {
 
     #[test]
     fn non_integer_ratio_from_44_1k() {
-        // 1 second at 44.1 kHz: round(44100 * 16000 / 44100) = 16000.
+        // 1 second at 44.1 kHz: ceil(44100 * 16000 / 44100) = 16000.
         let clip = sine(44_100, 1.0);
         assert_eq!(clip.len(), 44_100);
         let out = resample_to_16k(&clip, 44_100).unwrap();
         assert_eq!(out.len(), 16_000);
 
-        // A non-second-aligned length exercises the rounding path:
-        // 22050 samples -> round(22050 * 16000/44100) = 8000.
+        // Half a second at 44.1 kHz: ceil(22050 * 16000 / 44100) = 8000.
         let half = sine(44_100, 0.5);
         let out = resample_to_16k(&half, 44_100).unwrap();
         assert_eq!(out.len(), resampled_len(half.len(), 44_100));

@@ -25,7 +25,6 @@ impl Default for WindowParams {
     }
 }
 
-/// Convert milliseconds to a sample count at `rate`.
 pub fn ms_to_samples(ms: u32, rate: u32) -> u64 {
     ms as u64 * rate as u64 / 1000
 }
@@ -133,11 +132,7 @@ fn window_rms_extremes(samples: &[f32], rate: u32, window_ms: u32) -> (f32, f32)
     let (mut min, mut max) = (f32::INFINITY, 0.0f32);
     let mut start = 0;
     while start + win <= samples.len() {
-        let sum: f64 = samples[start..start + win]
-            .iter()
-            .map(|&s| (s as f64) * (s as f64))
-            .sum();
-        let window_rms = (sum / win as f64).sqrt() as f32;
+        let window_rms = rms(&samples[start..start + win]);
         min = min.min(window_rms);
         max = max.max(window_rms);
         start += hop;
@@ -279,16 +274,12 @@ mod tests {
     fn ring_seconds_covers_ring_capacity_at_any_rate() {
         let p = params();
         for rate in [16_000_u32, 44_100, 48_000, 96_000] {
-            let by_seconds = window_seconds_to_capacity(rate, ring_seconds(&p));
+            let by_seconds = ring_seconds(&p) as usize * rate as usize;
             assert!(
                 by_seconds >= ring_capacity(rate, &p),
                 "ring_seconds under-sizes the ring at {rate} Hz"
             );
         }
-    }
-
-    fn window_seconds_to_capacity(rate: u32, seconds: u32) -> usize {
-        seconds as usize * rate as usize
     }
 
     #[test]

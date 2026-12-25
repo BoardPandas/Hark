@@ -7,13 +7,13 @@
 //! spool's length, so the two channels stay time-aligned the way the D2
 //! Deepgram multichannel pass needs.
 
-use hark_crypto::stream::{is_encrypted_file, ChunkedDecryptReader};
+use hark_crypto::stream::ChunkedDecryptReader;
 use hark_crypto::AudioKey;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use crate::spool::{self, HEADER_LEN};
+use crate::spool::{self, sample_count_with_key, HEADER_LEN};
 
 /// Frames (samples per channel, i.e. per-file byte offset / 2) read per
 /// refill: bounds memory to a small multiple of this regardless of meeting
@@ -24,7 +24,7 @@ const CHUNK_FRAMES: usize = 4096;
 const STEREO_BYTES_PER_FRAME: u64 = 4;
 
 /// One chunk of time-aligned (me, them) i16 samples.
-pub(crate) type SpoolChunk = (Vec<i16>, Vec<i16>);
+pub(crate) type StereoChunk = (Vec<i16>, Vec<i16>);
 
 /// Frames (samples per channel) the stereo stream for `me`/`them` will hold:
 /// the longer of the two spools. A missing spool counts as zero frames, all
@@ -39,7 +39,7 @@ pub fn spool_pair_frames_with_key(
     them: &Path,
     audio_key: Option<&AudioKey>,
 ) -> io::Result<u64> {
-    Ok(stat_frames(me, audio_key)?.max(stat_frames(them, audio_key)?))
+    Ok(sample_count_with_key(me, audio_key)?.max(sample_count_with_key(them, audio_key)?))
 }
 
 /// A streamed 16 kHz stereo i16 WAV (canonical 44-byte header, L = me,
@@ -57,16 +57,8 @@ pub fn stereo_wav_reader_with_key(
     audio_key: Option<&AudioKey>,
 ) -> io::Result<(Box<dyn Read + Send>, u64)> {
     let frames = spool_pair_frames_with_key(me, them, audio_key)?;
-    let data_bytes = frames.checked_mul(STEREO_BYTES_PER_FRAME).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "combined spool audio overflows a byte count",
-        )
-    })?;
-    // The RIFF size field is a u32 that also counts 36 header bytes, same
-    // limit spool::MAX_SAMPLES protects for a mono spool; stereo halves the
-    // hours because each frame is twice the bytes.
-    if data_bytes > u32::MAX as u64 - 36 {
+    // RIFF counts the 36 bytes after the size field as well as the samples.
+    if frames > (u64::from(u32::MAX) - 36) / STEREO_BYTES_PER_FRAME {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "combined spool audio is too long for a WAV header",
@@ -74,11 +66,11 @@ pub fn stereo_wav_reader_with_key(
     }
     let header = stereo_header(frames);
     let body = StereoBody {
-        pair: SpoolPairChunks::open_with_key(me, them, CHUNK_FRAMES, audio_key)?,
+        pair: SpoolPairChunks::open_with_key(me, them, audio_key)?,
         buf: Vec::new(),
         pos: 0,
     };
-    let total_len = HEADER_LEN + data_bytes;
+    let total_len = HEADER_LEN + frames * STEREO_BYTES_PER_FRAME;
     let reader: Box<dyn Read + Send> = Box::new(Cursor::new(header).chain(body));
     Ok((reader, total_len))
 }
@@ -118,24 +110,10 @@ impl Read for SpoolReader {
     }
 }
 
-/// A spool's frame count from its length (encrypted plaintext length or raw
-/// file length). Missing entirely is 0 frames.
-fn stat_frames(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<u64> {
-    spool::sample_count_with_key(path, audio_key)
-}
-
 /// Opens a spool for reading past its 44-byte WAV header, or `None` if it does
 /// not exist. Transparently decrypts `HARKENC1` encrypted spools.
 fn open_past_header(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<Option<SpoolReader>> {
-    if is_encrypted_file(path)? {
-        let key = audio_key.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "encrypted spool requires a storage key",
-            )
-        })?;
-        let mut reader = ChunkedDecryptReader::open(path, key)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    if let Some(mut reader) = spool::open_encrypted(path, audio_key)? {
         reader.seek(SeekFrom::Start(HEADER_LEN))?;
         return Ok(Some(SpoolReader::Encrypted(reader)));
     }
@@ -183,35 +161,32 @@ pub(crate) struct SpoolPairChunks {
     me_left: u64,
     them_left: u64,
     remaining: u64,
-    chunk_frames: usize,
 }
 
 impl SpoolPairChunks {
     pub(crate) fn open_with_key(
         me: &Path,
         them: &Path,
-        chunk_frames: usize,
         audio_key: Option<&AudioKey>,
     ) -> io::Result<Self> {
-        let me_frames = stat_frames(me, audio_key)?;
-        let them_frames = stat_frames(them, audio_key)?;
+        let me_frames = sample_count_with_key(me, audio_key)?;
+        let them_frames = sample_count_with_key(them, audio_key)?;
         Ok(Self {
             me: open_past_header(me, audio_key)?,
             them: open_past_header(them, audio_key)?,
             me_left: me_frames,
             them_left: them_frames,
             remaining: me_frames.max(them_frames),
-            chunk_frames: chunk_frames.max(1),
         })
     }
 
-    /// The next chunk of up to `chunk_frames` (me_samples, them_samples), or
+    /// The next chunk of up to `CHUNK_FRAMES` (me_samples, them_samples), or
     /// `None` once every frame (real or padded) has been yielded.
-    pub(crate) fn next_chunk(&mut self) -> io::Result<Option<SpoolChunk>> {
+    pub(crate) fn next_chunk(&mut self) -> io::Result<Option<StereoChunk>> {
         if self.remaining == 0 {
             return Ok(None);
         }
-        let n = (self.chunk_frames as u64).min(self.remaining);
+        let n = (CHUNK_FRAMES as u64).min(self.remaining);
         let me_samples = read_channel_chunk(&mut self.me, &mut self.me_left, n)?;
         let them_samples = read_channel_chunk(&mut self.them, &mut self.them_left, n)?;
         self.remaining -= n;
@@ -321,6 +296,7 @@ mod tests {
         let them = dir.path().join("them.wav");
         write_spool(&me, &ramp(100, 0));
         write_spool(&them, &ramp(40, 500));
+        assert_eq!(spool_pair_frames(&me, &them).unwrap(), 100);
 
         let (_, samples, _) = read_all(&me, &them);
         assert_eq!(samples.len(), 200);
@@ -345,16 +321,6 @@ mod tests {
         for i in 0..50 {
             assert_eq!(samples[2 * i + 1], 0);
         }
-    }
-
-    #[test]
-    fn spool_pair_frames_matches_the_longer_spool() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let me = dir.path().join("me.wav");
-        let them = dir.path().join("them.wav");
-        write_spool(&me, &ramp(300, 0));
-        write_spool(&them, &ramp(120, 0));
-        assert_eq!(spool_pair_frames(&me, &them).expect("frames"), 300);
     }
 
     #[test]

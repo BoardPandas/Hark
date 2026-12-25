@@ -16,8 +16,7 @@
 //
 //   --validate   Structural only. No API calls, no CLI, no cost. Every case must
 //                parse, name real targets, and state at least one expectation.
-//                Runs on every push. Catches a corpus that has rotted into
-//                unrunnable shape -- which is how eval suites usually die.
+//                Run this locally before a behavioural evaluation.
 //
 //   (default)    Behavioural. Runs each case through `claude -p` in read-only
 //                mode, then judges the transcript against the case's Expect
@@ -172,13 +171,8 @@ if (VALIDATE_ONLY) {
 // under test gets no Write, Edit or Bash, so it cannot mutate the repo it is
 // measuring.
 //
-// --permission-mode plan is deliberately NOT used. It looks like the safer
-// choice and is not: plan mode writes a plan artifact as a side effect, and the
-// destination is not reliably controllable. Observed 2026-09-06 -- a 24-case run
-// left 7 plan files in the repo's tasks/ directory, and a --settings override of
-// plansDirectory was ignored in favour of the user-level ~/.claude/plans. An
-// eval harness that dirties the working tree it is grading is measuring
-// something other than the repo under test.
+// Plan mode can write artifacts into the checkout even with a plansDirectory
+// override. Limit the available tools instead.
 const AGENT_TOOLS = "Read,Glob,Grep";
 
 // A slow case is usually a real signal (the agent is thrashing), but the cap has
@@ -186,9 +180,7 @@ const AGENT_TOOLS = "Read,Glob,Grep";
 // really timeouts. Override with EVAL_TIMEOUT_MS when a corpus needs longer.
 const TIMEOUT_MS = Number(process.env.EVAL_TIMEOUT_MS || 15 * 60 * 1000);
 
-// Transcripts are the difference between "case X failed" and a diagnosis. The
-// first run of this suite produced a verdict that contradicted the response, and
-// it could not be investigated because nothing was kept.
+// Keep transcripts to diagnose failed cases.
 const TRANSCRIPT_DIR = join(ROOT, ".claude/evals/.transcripts");
 
 function claude(prompt, extraArgs = []) {
@@ -246,9 +238,7 @@ for (const c of selected) {
     continue;
   }
 
-  // Per-expectation verdicts, not one boolean. A single pass/fail gives no way to
-  // tell a config defect from a badly written expectation, and the first run of
-  // this suite returned a verdict that flatly contradicted the response it graded.
+  // A verdict per expectation helps distinguish config defects from ambiguous criteria.
   const judgePrompt = [
     "Grade a response against numbered expectations. Reply with JSON only, no prose.",
     "",

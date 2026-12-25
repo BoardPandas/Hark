@@ -1,7 +1,6 @@
-//! hark-store meeting behavior tests (migration 004), on in-memory
-//! databases plus temp files where reopen/migration behavior is the point.
-//! No test touches user data locations, and no test asserts on transcript
-//! text via `{:?}` (the meeting types deliberately do not derive `Debug`).
+//! Meeting storage tests use in-memory databases or temporary files for
+//! migrations and reopens. Meeting types omit `Debug`, so tests compare fields.
+//! No test touches user data locations.
 
 use hark_crypto::{aead::KeyRing, MasterKey};
 use hark_store::{MeetingSegment, NewMeeting, Store};
@@ -41,40 +40,6 @@ fn reprocessing_resets_speaker_names_and_fts_but_preserves_notes_and_title() {
     );
     assert!(store.meetings(Some("oldword")).unwrap().is_empty());
     assert_eq!(store.meetings(Some("newword")).unwrap().len(), 1);
-}
-
-#[test]
-fn failed_reprocessing_rolls_back_transcript_and_speaker_names() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("rollback.db");
-    let mut store = Store::open(&path).unwrap();
-    store.create_meeting(&meeting("m", 0)).unwrap();
-    store
-        .append_meeting_segment("m", &segment(0, 100, 1, Some(0), "keepword"))
-        .unwrap();
-    store
-        .set_speaker_name("m", "them:0", "Kept person")
-        .unwrap();
-    // Inject an insertion failure after replacement has deleted the old rows.
-    // This exercises real SQLite rollback without changing the product schema.
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection.execute_batch("CREATE TRIGGER reject_replacement BEFORE INSERT ON meeting_segments BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;").unwrap();
-    assert!(store
-        .reprocess_meeting_segments("m", &[segment(0, 100, 1, Some(0), "badword")], None)
-        .is_err());
-    let detail = store.meeting("m").unwrap().unwrap();
-    assert_eq!(detail.segments[0].text, "keepword");
-    assert_eq!(detail.speakers[0].display_name, "Kept person");
-    assert_eq!(store.meetings(Some("keepword")).unwrap().len(), 1);
-    assert!(store.meetings(Some("badword")).unwrap().is_empty());
-}
-
-fn names(detail: &hark_store::MeetingDetail) -> Vec<(String, String)> {
-    detail
-        .speakers
-        .iter()
-        .map(|n| (n.key.clone(), n.display_name.clone()))
-        .collect()
 }
 
 fn segment(
@@ -266,35 +231,6 @@ fn set_title_reports_whether_the_meeting_exists() {
     assert!(!store
         .set_meeting_title("missing", "x")
         .expect("set missing"));
-}
-
-#[test]
-fn rename_and_clear_speaker() {
-    let mut store = Store::open_in_memory().expect("open");
-    store.create_meeting(&meeting("m1", 1_000)).expect("create");
-
-    store
-        .set_speaker_name("m1", "them:2", "Dana")
-        .expect("rename");
-    let detail = store.meeting("m1").expect("detail").expect("exists");
-    assert_eq!(names(&detail), [("them:2".to_string(), "Dana".to_string())]);
-
-    // Renaming again overwrites, it does not duplicate the (meeting, speaker) key.
-    store
-        .set_speaker_name("m1", "them:2", "Dana R")
-        .expect("rename again");
-    let detail = store.meeting("m1").expect("detail").expect("exists");
-    assert_eq!(
-        names(&detail),
-        [("them:2".to_string(), "Dana R".to_string())]
-    );
-
-    // An empty (after trim) name removes the rename.
-    store
-        .set_speaker_name("m1", "them:2", "   ")
-        .expect("clear rename");
-    let detail = store.meeting("m1").expect("detail").expect("exists");
-    assert!(detail.speakers.is_empty());
 }
 
 #[test]

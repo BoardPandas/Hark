@@ -237,19 +237,23 @@ mod tests {
 
     #[test]
     fn known_apps_get_friendly_names_and_unknown_ones_lose_exe() {
-        assert_eq!(app_display_name("msteams_8wekyb3d8bbwe"), "Teams");
-        assert_eq!(app_display_name("zoom.exe"), "Zoom");
-        assert_eq!(app_display_name("elevate uc.exe"), "Elevate");
+        for id in hark_meeting::detect::DEFAULT_APPS {
+            let id = id.to_lowercase();
+            assert_ne!(app_display_name(&id), id.trim_end_matches(".exe"), "{id}");
+        }
+        for (id, name) in [
+            ("msteams_8wekyb3d8bbwe", "Teams"),
+            ("zoom.exe", "Zoom"),
+            ("elevate uc.exe", "Elevate"),
+            ("firefox", "Firefox"),
+            ("google-chrome", "Chrome"),
+            ("chromium-browser", "Chromium"),
+            ("teams-for-linux", "Teams"),
+            ("microsoft-edge", "Edge"),
+        ] {
+            assert_eq!(app_display_name(id), name, "{id}");
+        }
         assert_eq!(app_display_name("whereby.exe"), "whereby");
-    }
-
-    #[test]
-    fn linux_app_ids_get_friendly_names_too() {
-        assert_eq!(app_display_name("firefox"), "Firefox");
-        assert_eq!(app_display_name("google-chrome"), "Chrome");
-        assert_eq!(app_display_name("chromium-browser"), "Chromium");
-        assert_eq!(app_display_name("teams-for-linux"), "Teams");
-        assert_eq!(app_display_name("microsoft-edge"), "Edge");
         assert_eq!(app_display_name("flatpak-unknown"), "flatpak-unknown");
     }
 

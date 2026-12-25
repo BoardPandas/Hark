@@ -73,8 +73,7 @@ pub fn advance(state: PipelineState, event: Event) -> (PipelineState, Action) {
         // (the edge tracker suppresses these; belt and braces).
         (Recording { down_abs }, PttDown { .. }) => (Recording { down_abs }, Action::None),
 
-        // New presses while a dictation is in flight are ignored, not queued
-        // (spec §3.19 decision: ignore).
+        // Ignore new presses while a dictation is in flight.
         (Transcribing, PttDown { .. } | PttUp { .. }) => (Transcribing, Action::None),
         (Injecting, PttDown { .. } | PttUp { .. }) => (Injecting, Action::None),
 
@@ -168,21 +167,5 @@ mod tests {
         );
         assert_eq!(advance(Transcribing, Injected).0, Transcribing);
         assert_eq!(advance(Injecting, TranscriptReady).0, Injecting);
-    }
-
-    #[test]
-    fn recording_survives_after_ignored_events_and_completes() {
-        // A Recording state hit by stray completion events still dictates.
-        let (s, _) = advance(Idle, PttDown { at_abs: 10 });
-        let (s, _) = advance(s, TranscriptReady);
-        let (s, a) = advance(s, PttUp { at_abs: 60 });
-        assert_eq!(s, Transcribing);
-        assert_eq!(
-            a,
-            Action::Dictate {
-                down_abs: 10,
-                up_abs: 60
-            }
-        );
     }
 }

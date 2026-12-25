@@ -4,12 +4,12 @@
 
 The following files were used as evidence for this page:
 
-- [crates/hark-spellbook/src/lib.rs:1-204](../../crates/hark-spellbook/src/lib.rs#L1-L204)
-- [crates/hark-spellbook/src/matcher.rs:1-243](../../crates/hark-spellbook/src/matcher.rs#L1-L243)
+- [crates/hark-spellbook/src/lib.rs:1-195](../../crates/hark-spellbook/src/lib.rs#L1-L195)
+- [crates/hark-spellbook/src/matcher.rs:1-237](../../crates/hark-spellbook/src/matcher.rs#L1-L237)
 - [crates/hark-spellbook/src/known.rs](../../crates/hark-spellbook/src/known.rs) and its word list, [data/english_words.txt](../../crates/hark-spellbook/data/english_words.txt)
-- [crates/hark-spellbook/src/tokenize.rs:1-138](../../crates/hark-spellbook/src/tokenize.rs#L1-L138)
-- [crates/hark-spellbook/src/snap.rs:1-107](../../crates/hark-spellbook/src/snap.rs#L1-L107)
-- [crates/hark-spellbook/src/expander.rs:1-314](../../crates/hark-spellbook/src/expander.rs#L1-L314)
+- [crates/hark-spellbook/src/tokenize.rs:1-131](../../crates/hark-spellbook/src/tokenize.rs#L1-L131)
+- [crates/hark-spellbook/src/snap.rs:1-99](../../crates/hark-spellbook/src/snap.rs#L1-L99)
+- [crates/hark-spellbook/src/expander.rs:1-312](../../crates/hark-spellbook/src/expander.rs#L1-L312)
 - [crates/hark-config/src/spellbook.rs:1-82](../../crates/hark-config/src/spellbook.rs#L1-L82)
 - [crates/hark-config/src/load_save.rs](../../crates/hark-config/src/load_save.rs)
 - [crates/hark-pipeline/src/lib.rs](../../crates/hark-pipeline/src/lib.rs)
@@ -18,8 +18,8 @@ The following files were used as evidence for this page:
 - [crates/hark-stt/src/openai_transcribe.rs:63-85](../../crates/hark-stt/src/openai_transcribe.rs#L63-L85)
 - [crates/hark-stt/src/deepgram.rs:39-57](../../crates/hark-stt/src/deepgram.rs#L39-L57)
 - [crates/hark-stt/src/gemini_live/wire.rs:12-51](../../crates/hark-stt/src/gemini_live/wire.rs#L12-L51)
-- [crates/hark-stt/src/openai_live/wire.rs:54-107](../../crates/hark-stt/src/openai_live/wire.rs#L54-L107)
-- [crates/hark-app/src/ui/spellbook/mod.rs:1-332](../../crates/hark-app/src/ui/spellbook/mod.rs#L1-L332)
+- [crates/hark-stt/src/openai_live/wire.rs:53-104](../../crates/hark-stt/src/openai_live/wire.rs#L53-L104)
+- [crates/hark-app/src/ui/spellbook/mod.rs:1-506](../../crates/hark-app/src/ui/spellbook/mod.rs#L1-L506)
 - [crates/hark-app/src/ui/spellbook/edit.rs](../../crates/hark-app/src/ui/spellbook/edit.rs)
 - [crates/hark-app/src/ui/history/selection.rs](../../crates/hark-app/src/ui/history/selection.rs) and [crates/hark-app/src/ui/selectable.rs](../../crates/hark-app/src/ui/selectable.rs)
 - [crates/hark-app/src/ui/spellbook/book.rs](../../crates/hark-app/src/ui/spellbook/book.rs) and [crates/hark-app/src/ui/book.rs](../../crates/hark-app/src/ui/book.rs)
@@ -45,9 +45,7 @@ expansions remain disabled for every meeting path
 <!-- BEGIN:AUTOGEN hark_08_spellbook_overview -->
 ## Overview
 
-The spellbook is Hark's user-owned vocabulary. Each configuration entry has a canonical `term` and optional exact `aliases` for known mishearings. Canonical terms serve two independent paths: Hark post-corrects returned transcripts locally, and it sends the same terms to the selected STT provider as vocabulary hints. Aliases stay local because asking a provider to favor a known misspelling would work against the correction ([hark-config spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70)). Config schema 6 adds the independent meeting echo setting while preserving these entries ([migration](../../crates/hark-config/src/meeting.rs)).
-
-The `hark-spellbook` crate is pure text processing: no network, disk, or async runtime. `Corrector` precomputes match data when the pipeline starts and applies exact aliases before guarded phonetic inference for every transcript ([lib.rs:1-18](../../crates/hark-spellbook/src/lib.rs#L1-L18), [lib.rs:35-72](../../crates/hark-spellbook/src/lib.rs#L35-L72), [lib.rs:98-114](../../crates/hark-spellbook/src/lib.rs#L98-L114)).
+A Spellbook entry pairs the desired spelling with optional exact aliases for repeatable mishearings. Cloud vocabulary hints contain only canonical terms. The local `Corrector` receives both terms and aliases, precomputes matches once and applies exact aliases before phonetic correction ([spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [route.rs:84-97](../../crates/hark-pipeline/src/route.rs#L84-L97), [lib.rs:330-332](../../crates/hark-pipeline/src/lib.rs#L330-L332), [lib.rs:47-62](../../crates/hark-spellbook/src/lib.rs#L47-L62)).
 
 ```mermaid
 graph TD
@@ -55,7 +53,7 @@ graph TD
     A --> C["Exact aliases"]
     B --> D["Provider vocabulary hints"]
     B --> E["Guarded phonetic entries"]
-    F["Provider transcript"] --> G["Tokenize once"]
+    F["Transcript"] --> G["Tokenize once"]
     C --> H["Exact alias pass"]
     E --> I["Phonetic pass"]
     G --> H
@@ -63,12 +61,13 @@ graph TD
     I --> J["Corrected transcript"]
 ```
 
-Pipeline construction passes canonical terms into `ProviderConfig.bias_terms` and `(term, aliases)` pairs into `Corrector::new`. Editing the spellbook persists the new entries and restarts the pipeline so both precomputed views update together. The worker builds its corrector when the pipeline starts and can accept a chord while any HTTP connections warm in the background ([`provider_config`, route.rs:85-91](../../crates/hark-pipeline/src/route.rs#L85-L91), [pipeline lib.rs:330-334](../../crates/hark-pipeline/src/lib.rs#L330-L334), [mod.rs:1-17](../../crates/hark-app/src/ui/spellbook/mod.rs#L1-L17), [Architecture](../core/ARCHITECTURE.md#the-release-to-inject-pipeline)).
+For dictation, `shape_transcript` corrects the transcript before matching invocations. Only an accepted voice rewrite gets a second correction pass. A fired invocation keeps its authored text, including any trailing period. The record sums actual replacements from both passes. A skipped or rejected cleanup contributes zero ([shape.rs:19-45](../../crates/hark-pipeline/src/worker/shape.rs#L19-L45), [shape.rs:77-91](../../crates/hark-pipeline/src/worker/shape.rs#L77-L91), [shape.rs:122-143](../../crates/hark-pipeline/src/worker/shape.rs#L122-L143), [record.rs:69-76](../../crates/hark-pipeline/src/worker/record.rs#L69-L76)).
 
-Correction is not limited to dictation. Meeting mode builds a `Corrector` from the same `settings.spellbook.corrector_entries()` and applies it to every meeting line — the live transcriber's chunks as they arrive, and the Deepgram final pass's diarized lines once it replaces them — so a spellbook term fixes a mishearing in a meeting exactly as it would in a dictation ([live.rs:54-58](../../crates/hark-pipeline/src/meeting/live.rs#L54-L58), [live.rs:317-318](../../crates/hark-pipeline/src/meeting/live.rs#L317-L318), [finish.rs](../../crates/hark-pipeline/src/meeting/finish.rs)). Invocations are the deliberate exception: they never fire in meeting mode, because a trigger phrase is dictation control flow, not a correction ([Meetings](MEETINGS.md#live-transcript)).
+The worker tests count corrections across both passes. Insights stores the sum for delivered dictations. The count measures local substitutions and does not include edits made by the provider ([tests.rs:234-246](../../crates/hark-pipeline/src/worker/tests.rs#L234-L246), [lib.rs:297-315](../../crates/hark-store/src/lib.rs#L297-L315), [persistence.rs:7-29](../../crates/hark-store/src/insights/persistence.rs#L7-L29)).
 
-Sources: [crates/hark-config/src/spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [crates/hark-spellbook/src/lib.rs:1-178](../../crates/hark-spellbook/src/lib.rs#L1-L178), [crates/hark-pipeline/src/route.rs:63-101](../../crates/hark-pipeline/src/route.rs#L63-L101), [crates/hark-pipeline/src/lib.rs:330](../../crates/hark-pipeline/src/lib.rs#L330), [crates/hark-pipeline/src/meeting/live.rs:54-319](../../crates/hark-pipeline/src/meeting/live.rs#L54-L319), [crates/hark-pipeline/src/meeting/finish.rs](../../crates/hark-pipeline/src/meeting/finish.rs)
-Insights → Your voice displays the current vocabulary size and measured dictionary-correction total. The pipeline counts actual replacements in the first and, when applicable, second Spellbook passes and stores only the count after successful insertion. Older backfilled rows keep an unknown correction count; provider cleanup changes are not counted as Spellbook fixes. This is a usage measure, not an accuracy percentage ([`corrected_text`, worker/shape.rs:198-208](../../crates/hark-pipeline/src/worker/shape.rs#L198-L208), [worker/record.rs:74-76](../../crates/hark-pipeline/src/worker/record.rs#L74-L76), [numeric fields](../../crates/hark-store/src/insights/types.rs)).
+Meeting transcription uses the same corrector on live lines and on Deepgram or Gemini final-pass segments. These paths leave invocation triggers as speech ([live.rs:315-323](../../crates/hark-pipeline/src/meeting/live.rs#L315-L323), [rerun.rs:178-190](../../crates/hark-pipeline/src/meeting/rerun.rs#L178-L190), [gemini_final.rs:59-70](../../crates/hark-pipeline/src/meeting/gemini_final.rs#L59-L70)).
+
+Sources: [spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [lib.rs:47-109](../../crates/hark-spellbook/src/lib.rs#L47-L109), [shape.rs:19-143](../../crates/hark-pipeline/src/worker/shape.rs#L19-L143), [record.rs:69-76](../../crates/hark-pipeline/src/worker/record.rs#L69-L76), [tests.rs:234-246](../../crates/hark-pipeline/src/worker/tests.rs#L234-L246), [persistence.rs:7-29](../../crates/hark-store/src/insights/persistence.rs#L7-L29), [live.rs:315-323](../../crates/hark-pipeline/src/meeting/live.rs#L315-L323), [rerun.rs:178-190](../../crates/hark-pipeline/src/meeting/rerun.rs#L178-L190), [gemini_final.rs:59-70](../../crates/hark-pipeline/src/meeting/gemini_final.rs#L59-L70)
 <!-- END:AUTOGEN hark_08_spellbook_overview -->
 
 ---
@@ -76,7 +75,7 @@ Insights → Your voice displays the current vocabulary size and measured dictio
 <!-- BEGIN:AUTOGEN hark_08_spellbook_matcher -->
 ## Phonetic Matcher
 
-`Corrector` performs two ordered passes over one tokenization. The alias pass is exact and runs first; an alias is an explicit user instruction, so its claimed tokens cannot later be taken by a competing phonetic term. Aliases and canonical terms are both sorted longest-first to make multi-word matches win overlaps ([matcher.rs:104-173](../../crates/hark-spellbook/src/matcher.rs#L104-L173), [lib.rs:92-114](../../crates/hark-spellbook/src/lib.rs#L92-L114)).
+`Corrector` performs two ordered passes over one tokenization. The alias pass is exact and runs first; an alias is an explicit user instruction, so its claimed tokens cannot later be taken by a competing phonetic term. Aliases and canonical terms are both sorted longest-first to make multi-word matches win overlaps ([matcher.rs:100-169](../../crates/hark-spellbook/src/matcher.rs#L100-L169), [lib.rs:89-109](../../crates/hark-spellbook/src/lib.rs#L89-L109)).
 
 Canonical term words choose their matching path at construction:
 
@@ -85,20 +84,20 @@ Canonical term words choose their matching path at construction:
 | Exact-only | Fewer than four characters, contains a digit/non-letter, or cannot be usefully encoded | Lowercased token text must be equal |
 | Phonetic | At least four Unicode alphabetic characters with a non-empty code | A primary/alternate Double Metaphone code intersects and Jaro-Winkler similarity is at least 0.85 |
 
-A match by sound is then refused if it would change a word that was heard correctly ([known.rs](../../crates/hark-spellbook/src/known.rs)). Sounding alike says nothing when the heard word is real: "support" shares both its four-letter code and most of its spelling with "Supportforge". Refused:
+A match by sound is then refused if it would change a word that was heard correctly ([known.rs:16-67](../../crates/hark-spellbook/src/known.rs#L16-L67)). Sounding alike says nothing when the heard word is real: "support" shares both its four-letter code and most of its spelling with "Supportforge". Refused:
 
 - a common English word, from a bundled 63,000-word list (SCOWL size 50), including its possessive;
 - a word that belongs to any of the user's own terms, so one term never turns into another and the second pass after cleanup changes nothing further;
 - a heard word of fewer than four letters, so an acronym such as "SLA" never becomes a longer term;
 - a token that is not purely letters: email addresses, URLs, paths and numbers.
 
-An alias is the explicit way to override this, because it matches exactly and skips the check. Invocations do not use it: their triggers are made of ordinary words.
+An explicit alias can override this protection. Its normalized words already match exactly, so `KnownWords::forbids` allows the replacement. Invocation triggers use the matcher directly without this vocabulary check ([lib.rs:148-160](../../crates/hark-spellbook/src/lib.rs#L148-L160), [expander.rs:207-221](../../crates/hark-spellbook/src/expander.rs#L207-L221)).
 
-Equal spellings always match without needing phonetic confirmation. Empty phonetic codes never match ([matcher.rs:175-215](../../crates/hark-spellbook/src/matcher.rs#L175-L215), [matcher.rs:233-243](../../crates/hark-spellbook/src/matcher.rs#L233-L243)). Invocations reuse this matcher at the stricter 0.90 threshold because a false positive can paste a whole canned response rather than rewrite one term ([expander.rs:17-31](../../crates/hark-spellbook/src/expander.rs#L17-L31)).
+Equal spellings always match without needing phonetic confirmation. Empty phonetic codes never match ([matcher.rs:171-211](../../crates/hark-spellbook/src/matcher.rs#L171-L211), [matcher.rs:227-237](../../crates/hark-spellbook/src/matcher.rs#L227-L237)). Invocations reuse this matcher at the stricter 0.90 threshold because a false positive can paste a whole canned response rather than rewrite one term ([expander.rs:17-31](../../crates/hark-spellbook/src/expander.rs#L17-L31)).
 
 Before calling `rphonetic`, Hark folds input to the ASCII domain the library expects. Typographic apostrophes/quotes/dashes map to ASCII counterparts, common accented Latin letters map to bases, and other scripts or emoji are dropped; a resulting empty code falls back to exact-only matching. This prevents a multibyte character from triggering an invalid UTF-8 byte slice inside `rphonetic` while keeping cases such as `müller`/`muller` phonetically comparable ([matcher.rs:29-75](../../crates/hark-spellbook/src/matcher.rs#L29-L75)).
 
-Sources: [crates/hark-spellbook/src/lib.rs:35-178](../../crates/hark-spellbook/src/lib.rs#L35-L178), [crates/hark-spellbook/src/matcher.rs:29-75](../../crates/hark-spellbook/src/matcher.rs#L29-L75), [crates/hark-spellbook/src/matcher.rs:104-243](../../crates/hark-spellbook/src/matcher.rs#L104-L243), [crates/hark-spellbook/src/expander.rs:17-31](../../crates/hark-spellbook/src/expander.rs#L17-L31)
+Sources: [crates/hark-spellbook/src/lib.rs:35-171](../../crates/hark-spellbook/src/lib.rs#L35-L171), [crates/hark-spellbook/src/matcher.rs:29-75](../../crates/hark-spellbook/src/matcher.rs#L29-L75), [crates/hark-spellbook/src/matcher.rs:100-237](../../crates/hark-spellbook/src/matcher.rs#L100-L237), [crates/hark-spellbook/src/expander.rs:17-31](../../crates/hark-spellbook/src/expander.rs#L17-L31)
 <!-- END:AUTOGEN hark_08_spellbook_matcher -->
 
 ---
@@ -106,7 +105,7 @@ Sources: [crates/hark-spellbook/src/lib.rs:35-178](../../crates/hark-spellbook/s
 <!-- BEGIN:AUTOGEN hark_08_spellbook_tokenize -->
 ## Tokenization
 
-A token stores the byte range of a word core in the original transcript plus a lowercase comparison copy. Punctuation outside the first and last alphanumeric character is excluded from the range, so splicing a canonical term preserves surrounding punctuation without reconstructing it ([tokenize.rs:1-20](../../crates/hark-spellbook/src/tokenize.rs#L1-L20), [tokenize.rs:28-52](../../crates/hark-spellbook/src/tokenize.rs#L28-L52)).
+A token stores the byte range of a word core in the original transcript plus a lowercase comparison copy. Punctuation outside the first and last alphanumeric character is excluded from the range, so splicing a canonical term preserves surrounding punctuation without reconstructing it ([tokenize.rs:1-20](../../crates/hark-spellbook/src/tokenize.rs#L1-L20), [tokenize.rs:28-45](../../crates/hark-spellbook/src/tokenize.rs#L28-L45)).
 
 The tokenizer splits on whitespace and then on interior ASCII hyphens. It preserves byte-accurate spans for Unicode text and keeps interior apostrophes inside a word core.
 
@@ -118,15 +117,16 @@ The tokenizer splits on whitespace and then on interior ASCII hyphens. It preser
 | `müller café.` | `müller`, `café` | Unicode spans and lowercasing remain valid |
 | `... -- !?` | none | Punctuation-only input is a no-op |
 
-These cases are covered directly by tokenizer tests ([tokenize.rs:63-137](../../crates/hark-spellbook/src/tokenize.rs#L63-L137)). History selection uses the same tokenizer through `snap_to_tokens` and `snapped_text`, converting egui character ranges to token-aligned text so a clipped drag cannot create a correction the matcher will never see ([snap.rs:1-17](../../crates/hark-spellbook/src/snap.rs#L1-L17), [snap.rs:51-107](../../crates/hark-spellbook/src/snap.rs#L51-L107)).
+These cases are covered directly by tokenizer tests ([tokenize.rs:56-131](../../crates/hark-spellbook/src/tokenize.rs#L56-L131)). History selection uses the same tokenizer through `snap_to_tokens` and `snapped_text`, converting egui character ranges to token-aligned text so a clipped drag cannot create a correction the matcher will never see ([snap.rs:1-17](../../crates/hark-spellbook/src/snap.rs#L1-L17), [snap.rs:51-99](../../crates/hark-spellbook/src/snap.rs#L51-L99)).
 
-Sources: [crates/hark-spellbook/src/tokenize.rs:1-137](../../crates/hark-spellbook/src/tokenize.rs#L1-L137), [crates/hark-spellbook/src/snap.rs:1-107](../../crates/hark-spellbook/src/snap.rs#L1-L107)
 Canonical edge punctuation already adjacent to a matched core is reused rather
 than inserted again. `C++`, `C#`, and `.NET` therefore survive both correction
 passes unchanged, including when the first pass inserts the term through an
 alias. Quotes, brackets, and sentence punctuation remain outside the splice;
 neighboring matches cannot claim overlapping byte ranges
-([corrector and regressions](../../crates/hark-spellbook/src/lib.rs)).
+([lib.rs:160-195](../../crates/hark-spellbook/src/lib.rs#L160-L195), [lib.rs:419-450](../../crates/hark-spellbook/src/lib.rs#L419-L450)).
+
+Sources: [tokenize.rs:1-131](../../crates/hark-spellbook/src/tokenize.rs#L1-L131), [snap.rs:51-99](../../crates/hark-spellbook/src/snap.rs#L51-L99), [lib.rs:160-195](../../crates/hark-spellbook/src/lib.rs#L160-L195), [lib.rs:419-450](../../crates/hark-spellbook/src/lib.rs#L419-L450)
 <!-- END:AUTOGEN hark_08_spellbook_tokenize -->
 
 ---
@@ -134,25 +134,23 @@ neighboring matches cannot claim overlapping byte ranges
 <!-- BEGIN:AUTOGEN hark_08_spellbook_biasing -->
 ## Provider Biasing
 
-Only canonical terms become provider hints; aliases are known-wrong forms and remain local. `provider_config` copies `Settings.spellbook.terms()` into the provider-neutral `bias_terms` list, after which each adapter maps that list onto its own wire contract ([hark-config spellbook.rs:54-60](../../crates/hark-config/src/spellbook.rs#L54-L60), [pipeline route.rs:85-91](../../crates/hark-pipeline/src/route.rs#L85-L91)).
+`provider_config` takes the canonical terms from `Settings.spellbook.terms()`. The selected model determines how the adapter sends them ([spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [route.rs:45-61](../../crates/hark-pipeline/src/route.rs#L45-L61), [route.rs:84-97](../../crates/hark-pipeline/src/route.rs#L84-L97)).
 
-| Adapter path | Wire representation | Limit/ordering behavior |
+| Adapter | Vocabulary field | Limits and ordering |
 |---|---|---|
-| Whisper-family OpenAI-compatible | One comma-separated multipart `prompt` | Keeps entry order until an approximate 200-token/800-character budget is reached ([openai_compatible.rs:62-90](../../crates/hark-stt/src/openai_compatible.rs#L62-L90)) |
-| `gpt-transcribe` | One multipart `keywords[]` field per term | No Hark-side term cap or prompt packing ([openai_transcribe.rs:63-85](../../crates/hark-stt/src/openai_transcribe.rs#L63-L85)) |
-| Deepgram Nova | One URL query `keyterm` per term | URL-encoded, repeated, and unbounded by Hark ([deepgram.rs:39-57](../../crates/hark-stt/src/deepgram.rs#L39-L57)) |
-| Gemini Live (`gemini-transcribe-live-1`) | `inputAudioTranscription.customVocabulary` array | Omitted when empty and capped at the API's 1,000-phrase limit ([gemini_live/wire.rs:12-51](../../crates/hark-stt/src/gemini_live/wire.rs#L12-L51)) |
-| OpenAI live (`gpt-live-transcribe`) | `audio.input.transcription.keywords` array in `session.update` | Sanitized first, because one term with `<`, `>` or a line break rejects the whole session: those characters are dropped, control characters become spaces, whitespace collapses, empty and duplicate terms are dropped, and the array is omitted when empty. Only counts are logged ([`sanitize_keywords` and `session_update`, openai_live/wire.rs:54-107](../../crates/hark-stt/src/openai_live/wire.rs#L54-L107), [`OpenAiLive::new`, openai_live.rs:179-188](../../crates/hark-stt/src/openai_live.rs#L179-L188)) |
+| Whisper-family OpenAI-compatible | Multipart `prompt` | Comma-separated terms in entry order within an approximate 200-token budget ([openai_compatible.rs:62-90](../../crates/hark-stt/src/openai_compatible.rs#L62-L90)) |
+| `gpt-transcribe` | Repeated multipart `keywords[]` | One field per term, with no glossary budget ([openai_transcribe.rs:63-85](../../crates/hark-stt/src/openai_transcribe.rs#L63-L85)) |
+| Deepgram Nova | Repeated `keyterm` query parameters | URL-encoded in order ([deepgram.rs:39-57](../../crates/hark-stt/src/deepgram.rs#L39-L57)) |
+| Gemini Live | `inputAudioTranscription.customVocabulary` | First 1,000 phrases, omitted when empty ([wire.rs:12-36](../../crates/hark-stt/src/gemini_live/wire.rs#L12-L36)) |
+| OpenAI live | `audio.input.transcription.keywords` in `session.update` | Removes angle brackets, turns control characters into spaces, collapses whitespace and retains the first copy of each nonempty term. Omits an empty list ([wire.rs:53-104](../../crates/hark-stt/src/openai_live/wire.rs#L53-L104)) |
 
-The model selects the two OpenAI multipart contracts: `gpt-transcribe` routes to discrete `keywords[]`, while Whisper-family models and compatible endpoints retain the glossary prompt. Gemini Live and OpenAI live are separate WebSocket adapters and send the vocabulary in their session setup message. OpenAI live is chosen by the OpenAI provider's `live` toggle, or by a `gpt-live-*` model, and never falls through to a multipart contract ([`stt_route` and `batch_stt_route`, pipeline route.rs:12-61](../../crates/hark-pipeline/src/route.rs#L12-L61)).
+An OpenAI live fallback keeps the same terms but uses the batch model's multipart fields. Gemini replays over its Live socket with Verbatim mode ([route.rs:26-61](../../crates/hark-pipeline/src/route.rs#L26-L61), [route.rs:120-131](../../crates/hark-pipeline/src/route.rs#L120-L131)).
 
-Cleanup protection is related but separate: the cleanup adapter receives canonical terms and includes only terms present in the outgoing text as whole words, preventing the rewrite model from changing their spelling. See [Voice Cleanup](VOICE_CLEANUP.md).
+Meeting final passes use canonical terms too. Deepgram sends repeated `keyterm` values and Gemini includes spelling hints with each window ([rerun.rs:156-170](../../crates/hark-pipeline/src/meeting/rerun.rs#L156-L170), [meeting.rs:131-153](../../crates/hark-stt/src/meeting.rs#L131-L153), [gemini_final.rs:22-30](../../crates/hark-pipeline/src/meeting/gemini_final.rs#L22-L30), [meeting_gemini.rs:274-282](../../crates/hark-stt/src/meeting_gemini.rs#L274-L282)).
 
-Provider diagnostics retain fixed categories and structural JSON locations, never raw response bodies or request URLs. This also protects vocabulary carried in Deepgram's query parameters, malformed response values, and unexpected Gemini JSON keys. OpenAI live logs an unknown event by its slug-shaped type only ([safe transport and status errors](../../crates/hark-stt/src/error.rs), [live diagnostics](../../crates/hark-stt/src/gemini_live/wire.rs#L173-L197), [OpenAI live `parse_server_message`](../../crates/hark-stt/src/openai_live/wire.rs#L198)).
+[Voice cleanup](VOICE_CLEANUP.md) gets the same canonical terms through the shared `cleanup_config` builder. For each request it protects only terms present as whole words in the outgoing text ([plan.rs:77-96](../../crates/hark-pipeline/src/plan.rs#L77-L96), [openai_compatible.rs:284-297](../../crates/hark-voice/src/openai_compatible.rs#L284-L297), [voices.rs:110-142](../../crates/hark-voice/src/voices.rs#L110-L142)).
 
-The meeting final pass also takes a vocabulary hint, but through Deepgram's dictation contract directly rather than through this biasing layer: `deepgram_final_pass` forwards `settings.spellbook.terms()` as the same repeated `keyterm` query parameter the batch Deepgram adapter uses ([Transcription](TRANSCRIPTION.md#deepgram-and-gemini-live)).
-
-Sources: [crates/hark-config/src/spellbook.rs:54-60](../../crates/hark-config/src/spellbook.rs#L54-L60), [crates/hark-pipeline/src/route.rs:12-101](../../crates/hark-pipeline/src/route.rs#L12-L101), [crates/hark-stt/src/openai_compatible.rs:62-90](../../crates/hark-stt/src/openai_compatible.rs#L62-L90), [crates/hark-stt/src/openai_transcribe.rs:63-85](../../crates/hark-stt/src/openai_transcribe.rs#L63-L85), [crates/hark-stt/src/deepgram.rs:39-57](../../crates/hark-stt/src/deepgram.rs#L39-L57), [crates/hark-stt/src/gemini_live/wire.rs:12-51](../../crates/hark-stt/src/gemini_live/wire.rs#L12-L51), [crates/hark-stt/src/openai_live/wire.rs:54-107](../../crates/hark-stt/src/openai_live/wire.rs#L54-L107)
+Sources: [route.rs:26-97](../../crates/hark-pipeline/src/route.rs#L26-L97), [openai_compatible.rs:62-90](../../crates/hark-stt/src/openai_compatible.rs#L62-L90), [openai_transcribe.rs:63-85](../../crates/hark-stt/src/openai_transcribe.rs#L63-L85), [deepgram.rs:39-57](../../crates/hark-stt/src/deepgram.rs#L39-L57), [wire.rs:12-36](../../crates/hark-stt/src/gemini_live/wire.rs#L12-L36), [wire.rs:53-104](../../crates/hark-stt/src/openai_live/wire.rs#L53-L104), [meeting.rs:131-153](../../crates/hark-stt/src/meeting.rs#L131-L153), [meeting_gemini.rs:274-282](../../crates/hark-stt/src/meeting_gemini.rs#L274-L282), [plan.rs:77-96](../../crates/hark-pipeline/src/plan.rs#L77-L96)
 <!-- END:AUTOGEN hark_08_spellbook_biasing -->
 
 ---
@@ -164,16 +162,16 @@ The crate root exposes the transcript corrector, invocation matcher, and token-a
 
 | Item | Contract |
 |---|---|
-| `Corrector::new(&[(String, Vec<String>)])` | Precomputes canonical phonetic entries and exact aliases once ([lib.rs:47-65](../../crates/hark-spellbook/src/lib.rs#L47-L65)) |
-| `Corrector::from_terms(&[String])` | Compatibility/convenience constructor with no aliases ([lib.rs:67-72](../../crates/hark-spellbook/src/lib.rs#L67-L72)) |
-| `Corrector::correct(&str)` | Returns `(corrected_text, replacement_count)` and never errors; a no-match result means only “left as transcribed” ([lib.rs:74-130](../../crates/hark-spellbook/src/lib.rs#L74-L130)) |
-| `snap_to_tokens` / `snapped_text` | Expand UI character selections to the actual tokenizer's word boundaries ([snap.rs:51-81](../../crates/hark-spellbook/src/snap.rs#L51-L81)) |
+| `Corrector::new(&[(String, Vec<String>)])` | Precomputes canonical phonetic entries and exact aliases once ([lib.rs:47-62](../../crates/hark-spellbook/src/lib.rs#L47-L62)) |
+| `Corrector::from_terms(&[String])` | Compatibility/convenience constructor with no aliases ([lib.rs:64-69](../../crates/hark-spellbook/src/lib.rs#L64-L69)) |
+| `Corrector::correct(&str)` | Returns `(corrected_text, replacement_count)` and never errors; a no-match result means only “left as transcribed” ([lib.rs:71-125](../../crates/hark-spellbook/src/lib.rs#L71-L125)) |
+| `snap_to_tokens` / `snapped_text` | Expand UI character selections to the actual tokenizer's word boundaries ([snap.rs:51-82](../../crates/hark-spellbook/src/snap.rs#L51-L82)) |
 | `Expander`, `Expansion`, `Scope` | Invocation matching/result types documented on [Invocations](INVOCATIONS.md) ([expander.rs:33-71](../../crates/hark-spellbook/src/expander.rs#L33-L71)) |
-| `phrase_word_count` / `normalized_phrase` | Share trigger validation and identity rules with the matcher ([expander.rs:298-314](../../crates/hark-spellbook/src/expander.rs#L298-L314)) |
+| `phrase_word_count` / `normalized_phrase` | Share trigger validation and identity rules with the matcher ([expander.rs:296-312](../../crates/hark-spellbook/src/expander.rs#L296-L312)) |
 
-`correct` tokenizes and encodes the transcript once, tracks consumed windows across the exact and phonetic passes, and applies sorted byte-range splices at the end. An already-canonical match consumes its window to prevent overlap but produces no splice and does not increment the replacement count ([lib.rs:79-178](../../crates/hark-spellbook/src/lib.rs#L79-L178)).
+`correct` tokenizes and encodes the transcript once, tracks consumed windows across the exact and phonetic passes, and applies sorted byte-range splices at the end. An already-canonical match consumes its window to prevent overlap but produces no splice and does not increment the replacement count ([lib.rs:76-171](../../crates/hark-spellbook/src/lib.rs#L76-L171)).
 
-Sources: [crates/hark-spellbook/src/lib.rs:20-178](../../crates/hark-spellbook/src/lib.rs#L20-L178), [crates/hark-spellbook/src/snap.rs:51-81](../../crates/hark-spellbook/src/snap.rs#L51-L81), [crates/hark-spellbook/src/expander.rs:33-71](../../crates/hark-spellbook/src/expander.rs#L33-L71), [crates/hark-spellbook/src/expander.rs:298-314](../../crates/hark-spellbook/src/expander.rs#L298-L314)
+Sources: [crates/hark-spellbook/src/lib.rs:20-171](../../crates/hark-spellbook/src/lib.rs#L20-L171), [crates/hark-spellbook/src/snap.rs:51-82](../../crates/hark-spellbook/src/snap.rs#L51-L82), [crates/hark-spellbook/src/expander.rs:33-71](../../crates/hark-spellbook/src/expander.rs#L33-L71), [crates/hark-spellbook/src/expander.rs:296-312](../../crates/hark-spellbook/src/expander.rs#L296-L312)
 <!-- END:AUTOGEN hark_08_spellbook_api -->
 
 ---
@@ -183,34 +181,34 @@ Sources: [crates/hark-spellbook/src/lib.rs:20-178](../../crates/hark-spellbook/s
 
 | Case | Current behavior |
 |---|---|
-| Empty entries, empty text, or punctuation-only text | Identity result with zero replacements ([lib.rs:74-86](../../crates/hark-spellbook/src/lib.rs#L74-L86), [tokenize.rs:117-122](../../crates/hark-spellbook/src/tokenize.rs#L117-L122)) |
-| Exact alias competes with a phonetic term | Alias wins because explicit user intent runs first and shares the consumed-token set ([lib.rs:98-114](../../crates/hark-spellbook/src/lib.rs#L98-L114)) |
-| Multi-word overlaps | Longer token count wins; canonical terms then use character length as the tiebreaker ([matcher.rs:104-134](../../crates/hark-spellbook/src/matcher.rs#L104-L134)) |
-| Short words, digits, non-Latin text | Exact-only matching; phonetic inference is never forced where Double Metaphone is unreliable ([matcher.rs:29-75](../../crates/hark-spellbook/src/matcher.rs#L29-L75), [matcher.rs:175-185](../../crates/hark-spellbook/src/matcher.rs#L175-L185)) |
-| Legacy `terms` / `bias_terms` config | Schema 2 migrates values into `[[spellbook.entries]]`, preserves existing entries, and stamps the current version ([hark-config spellbook.rs:72-81](../../crates/hark-config/src/spellbook.rs#L72-L81), [load_save.rs:32-47](../../crates/hark-config/src/load_save.rs#L32-L47)) |
-| Heard word is real English ("support", "could", "cloud") | Left alone, however close it sounds to a term. Add it as an alias to correct it anyway ([known.rs](../../crates/hark-spellbook/src/known.rs)) |
-| Common-word alias | Allowed, but the editor warns because an exact alias made entirely of common words can fire frequently; the warning does not block the user's choice ([edit.rs:120-152](../../crates/hark-app/src/ui/spellbook/edit.rs#L120-L152)) |
+| Empty entries, empty text, or punctuation-only text | Identity result with zero replacements ([lib.rs:76-83](../../crates/hark-spellbook/src/lib.rs#L76-L83), [tokenize.rs:110-115](../../crates/hark-spellbook/src/tokenize.rs#L110-L115)) |
+| Exact alias competes with a phonetic term | Alias wins because explicit user intent runs first and shares the consumed-token set ([lib.rs:94-109](../../crates/hark-spellbook/src/lib.rs#L94-L109)) |
+| Multi-word overlaps | Longer token count wins; canonical terms then use character length as the tiebreaker ([matcher.rs:100-130](../../crates/hark-spellbook/src/matcher.rs#L100-L130)) |
+| Short words, digits, non-Latin text | Exact-only matching; phonetic inference is never forced where Double Metaphone is unreliable ([matcher.rs:29-75](../../crates/hark-spellbook/src/matcher.rs#L29-L75), [matcher.rs:171-182](../../crates/hark-spellbook/src/matcher.rs#L171-L182)) |
+| Legacy `terms` / `bias_terms` config | Schema 2 migrates values into `[[spellbook.entries]]`, preserves existing entries, and stamps the current version ([hark-config spellbook.rs:72-81](../../crates/hark-config/src/spellbook.rs#L72-L81), [load_save.rs:40-54](../../crates/hark-config/src/load_save.rs#L40-L54)) |
+| Heard word is real English ("support", "could", "cloud") | Left alone, however close it sounds to a term. Add it as an alias to correct it anyway ([known.rs:16-67](../../crates/hark-spellbook/src/known.rs#L16-L67)) |
+| Common-word alias | Allowed, but the editor warns because an exact alias made entirely of common words can fire frequently; the warning does not block the user's choice ([mod.rs:483-506](../../crates/hark-app/src/ui/spellbook/mod.rs#L483-L506), [edit.rs:103-126](../../crates/hark-app/src/ui/spellbook/edit.rs#L103-L126)) |
 
-The editor saves automatically and restarts the pipeline after a change because corrector entries are baked at pipeline construction ([mod.rs:1-17](../../crates/hark-app/src/ui/spellbook/mod.rs#L1-L17)).
+Editing the Spellbook attempts an immediate settings save. If the settings file failed to load or is now invalid, Hark backs up its original bytes before replacement. A read or backup error stops the write. The UI reports the error, updates the Settings draft and restarts the pipeline with the in-memory edits ([load_save.rs:159-191](../../crates/hark-config/src/load_save.rs#L159-L191), [pages.rs:250-286](../../crates/hark-app/src/ui/pages.rs#L250-L286)).
 
 ### Adding a term from History
 
 The quickest way to teach the Spellbook a word is to pick the misheard text out of a History row. The steps, and what each one guarantees:
 
-1. **Select the misheard words.** Two texts in a row can be selected: the final text in the collapsed row's preview, and the raw transcript in the expanded detail. In the preview only a drag selects, because a click there already opens or closes the row; in the raw transcript a click selects the word under the pointer. The highlight snaps to whole Spellbook tokens, so what is highlighted is exactly what would become the entry ([selection.rs:12-48](../../crates/hark-app/src/ui/history/selection.rs#L12-L48), [selectable.rs:59-68](../../crates/hark-app/src/ui/selectable.rs#L59-L68), [row.rs:77-86](../../crates/hark-app/src/ui/history/row.rs#L77-L86), [row.rs:201-213](../../crates/hark-app/src/ui/history/row.rs#L201-L213)).
-2. **Press the book button on that row.** History hands the snapped span to the Spellbook and opens it. The span is filled in as an **alias**, and the term field waits for the correct spelling, so both what the provider heard and what should be injected are kept ([mod.rs:84-100](../../crates/hark-app/src/ui/spellbook/mod.rs#L84-L100), [pages.rs:145-163](../../crates/hark-app/src/ui/pages.rs#L145-L163)).
-3. **Save or cancel.** Adding the term returns to History, on the entry the user was reading: the History page keeps its expanded row, search and scroll position while away. The **Cancel** link beside the "Hark heard …" line, or Esc in the term field, also returns to History and adds nothing. If the save to disk fails, the user stays on the Spellbook page, which is the one that shows why ([mod.rs:205-232](../../crates/hark-app/src/ui/spellbook/mod.rs#L205-L232), [mod.rs:291-317](../../crates/hark-app/src/ui/spellbook/mod.rs#L291-L317), [pages.rs:250-270](../../crates/hark-app/src/ui/pages.rs#L250-L270)).
-4. **Undo if it was wrong.** Back on History, an "Added …" line offers **Undo** and **Dismiss**. The same line, without Dismiss, sits on the Spellbook page ([mod.rs:474-504](../../crates/hark-app/src/ui/spellbook/mod.rs#L474-L504), [history/mod.rs:136-165](../../crates/hark-app/src/ui/history/mod.rs#L136-L165)).
+1. **Select the misheard words.** Two texts in a row can be selected: the final text in the collapsed row's preview, and the raw transcript in the expanded detail. In the preview only a drag selects, because a click there already opens or closes the row; in the raw transcript a click selects the word under the pointer. The highlight snaps to whole Spellbook tokens, so what is highlighted is exactly what would become the entry ([selection.rs:12-48](../../crates/hark-app/src/ui/history/selection.rs#L12-L48), [selectable.rs:59-68](../../crates/hark-app/src/ui/selectable.rs#L59-L68), [row.rs:76-87](../../crates/hark-app/src/ui/history/row.rs#L76-L87), [row.rs:195-206](../../crates/hark-app/src/ui/history/row.rs#L195-L206)).
+2. **Press the book button on that row.** History hands the snapped span to the Spellbook and opens it. The span is filled in as an **alias**, and the term field waits for the correct spelling, so both what the provider heard and what should be injected are kept ([mod.rs:71-83](../../crates/hark-app/src/ui/spellbook/mod.rs#L71-L83), [pages.rs:145-163](../../crates/hark-app/src/ui/pages.rs#L145-L163)).
+3. **Save or cancel.** Adding the term returns to History, on the entry the user was reading: the History page keeps its expanded row, search and scroll position while away. The **Cancel** link beside the "Hark heard …" line, or Esc in the term field, also returns to History and adds nothing. If the save to disk fails, the user stays on the Spellbook page, which is the one that shows why ([mod.rs:183-238](../../crates/hark-app/src/ui/spellbook/mod.rs#L183-L238), [mod.rs:270-295](../../crates/hark-app/src/ui/spellbook/mod.rs#L270-L295), [pages.rs:250-270](../../crates/hark-app/src/ui/pages.rs#L250-L270)).
+4. **Undo if it was wrong.** Back on History, an "Added …" line offers **Undo** and **Dismiss**. The same line, without Dismiss, sits on the Spellbook page ([mod.rs:460-481](../../crates/hark-app/src/ui/spellbook/mod.rs#L460-L481), [history/mod.rs:138-171](../../crates/hark-app/src/ui/history/mod.rs#L138-L171)).
 
 Three rules keep the gesture honest:
 
-- **Invocation rows offer no selection.** They hold canned text the user typed, not words anyone spoke, so there is no mishearing in them to correct ([selection.rs:50-54](../../crates/hark-app/src/ui/history/selection.rs#L50-L54)).
-- **A selection that is no longer on screen is dropped.** Collapsing the row, deleting or pruning the entry, or narrowing the search clears it, so the book button is never live for text the user cannot see ([history/mod.rs:258-268](../../crates/hark-app/src/ui/history/mod.rs#L258-L268), [selection.rs:77-85](../../crates/hark-app/src/ui/history/selection.rs#L77-L85)).
-- **Undo takes back exactly what the add did.** If the typed term already existed, the add only attached the alias to it, and Undo removes that alias alone. It used to delete the whole entry, along with every alias it already had ([edit.rs:90-118](../../crates/hark-app/src/ui/spellbook/edit.rs#L90-L118), `undoing_a_handoff_into_an_existing_term_keeps_that_term` in [tests.rs](../../crates/hark-app/src/ui/spellbook/tests.rs)).
+- **Invocation rows offer no selection.** They hold canned text the user typed, not words anyone spoke, so there is no mishearing in them to correct ([selection.rs:52-56](../../crates/hark-app/src/ui/history/selection.rs#L52-L56)).
+- **A selection that is no longer on screen is dropped.** Collapsing a row hides its raw transcript. Removing the entry or filtering it out also clears the selection, so the book button is never live for text the user cannot see ([history/mod.rs:264-274](../../crates/hark-app/src/ui/history/mod.rs#L264-L274), [selection.rs:79-87](../../crates/hark-app/src/ui/history/selection.rs#L79-L87)).
+- **Undo takes back exactly what the add did.** If the typed term already existed, the add only attached the alias to it, and Undo removes that alias alone. It used to delete the whole entry, along with every alias it already had ([edit.rs:64-99](../../crates/hark-app/src/ui/spellbook/edit.rs#L64-L99), `undoing_a_handoff_into_an_existing_term_keeps_that_term` in [tests.rs:74-85](../../crates/hark-app/src/ui/spellbook/tests.rs#L74-L85)).
 
-Ctrl+C copies the highlighted, snapped span. Hark draws this selection itself rather than using egui's, which would otherwise have taken copying away from transcript text. The shortcut is ignored while a text field has the keyboard, where Ctrl+C belongs to the field ([selectable.rs:139-149](../../crates/hark-app/src/ui/selectable.rs#L139-L149)).
+Ctrl+C copies the highlighted span unless a text field has keyboard focus ([selectable.rs:130-142](../../crates/hark-app/src/ui/selectable.rs#L130-L142)).
 
-Sources: [crates/hark-spellbook/src/lib.rs:74-178](../../crates/hark-spellbook/src/lib.rs#L74-L178), [crates/hark-spellbook/src/matcher.rs:29-75](../../crates/hark-spellbook/src/matcher.rs#L29-L75), [crates/hark-config/src/spellbook.rs:72-81](../../crates/hark-config/src/spellbook.rs#L72-L81), [crates/hark-config/src/load_save.rs:32-47](../../crates/hark-config/src/load_save.rs#L32-L47), [crates/hark-app/src/ui/spellbook/mod.rs:1-332](../../crates/hark-app/src/ui/spellbook/mod.rs#L1-L332), [crates/hark-app/src/ui/spellbook/edit.rs:90-152](../../crates/hark-app/src/ui/spellbook/edit.rs#L90-L152), [crates/hark-app/src/ui/history/selection.rs:1-85](../../crates/hark-app/src/ui/history/selection.rs#L1-L85), [crates/hark-app/src/ui/selectable.rs:59-172](../../crates/hark-app/src/ui/selectable.rs#L59-L172)
+Sources: [crates/hark-spellbook/src/lib.rs:76-171](../../crates/hark-spellbook/src/lib.rs#L76-L171), [crates/hark-spellbook/src/matcher.rs:29-75](../../crates/hark-spellbook/src/matcher.rs#L29-L75), [crates/hark-config/src/spellbook.rs:72-81](../../crates/hark-config/src/spellbook.rs#L72-L81), [crates/hark-config/src/load_save.rs:40-54](../../crates/hark-config/src/load_save.rs#L40-L54), [crates/hark-app/src/ui/spellbook/mod.rs:1-506](../../crates/hark-app/src/ui/spellbook/mod.rs#L1-L506), [crates/hark-app/src/ui/spellbook/edit.rs:64-126](../../crates/hark-app/src/ui/spellbook/edit.rs#L64-L126), [crates/hark-app/src/ui/history/selection.rs:1-85](../../crates/hark-app/src/ui/history/selection.rs#L1-L85), [crates/hark-app/src/ui/selectable.rs:59-172](../../crates/hark-app/src/ui/selectable.rs#L59-L172)
 <!-- END:AUTOGEN hark_08_spellbook_edge -->
 
 ---

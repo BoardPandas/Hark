@@ -1,9 +1,8 @@
 //! Every key a push-to-talk chord can contain, and what kind of key it is.
 //!
-//! Split out of `edges.rs` because it is now the largest thing in the crate and
-//! entirely mechanical: one variant per Win32 virtual key, generated from a
-//! single table so the enum, the scanner's list, the config spelling, the UI
-//! label and the safety class cannot drift apart.
+//! Each variant represents one Win32 virtual key. The enum and `ALL_KEYS`
+//! are maintained separately. Exhaustive matches define each key's class,
+//! config token and UI label, and tests check the list and token round trips.
 //!
 //! **Flat and fieldless on purpose.** A parameterised `Letter(char)` makes
 //! `Letter('a') != Letter('A')` constructible, and `ChordTracker` matches
@@ -605,8 +604,7 @@ impl fmt::Display for PttKeyCode {
     }
 }
 
-/// Every chord-capable key. The scanner walks this each tick; declaration order
-/// is [`PttKeyCode::ordinal`] order.
+/// Every chord-capable key in declaration order. The scanner walks this each tick.
 pub const ALL_KEYS: [PttKeyCode; PttKeyCode::COUNT] = [
     K::LCtrl,
     K::RCtrl,
@@ -727,122 +725,14 @@ pub const ALL_KEYS: [PttKeyCode; PttKeyCode::COUNT] = [
 /// Parse one key token. Case-insensitive; accepts a few historical and obvious
 /// aliases so hand-written config keeps working.
 pub fn parse_key(name: &str) -> Option<PttKeyCode> {
-    let lower = name.trim().to_ascii_lowercase();
-    let key = match lower.as_str() {
-        "lctrl" => K::LCtrl,
-        "rctrl" => K::RCtrl,
-        "lshift" => K::LShift,
-        "rshift" => K::RShift,
-        "lalt" => K::LAlt,
-        "ralt" => K::RAlt,
-        "lwin" => K::LWin,
-        "rwin" => K::RWin,
-        "capslock" => K::CapsLock,
-        "numlock" => K::NumLock,
-        "scrolllock" => K::ScrollLock,
-        "apps" => K::Apps,
-        "f1" => K::F1,
-        "f2" => K::F2,
-        "f3" => K::F3,
-        "f4" => K::F4,
-        "f5" => K::F5,
-        "f6" => K::F6,
-        "f7" => K::F7,
-        "f8" => K::F8,
-        "f9" => K::F9,
-        "f10" => K::F10,
-        "f11" => K::F11,
-        "f12" => K::F12,
-        "f13" => K::F13,
-        "f14" => K::F14,
-        "f15" => K::F15,
-        "f16" => K::F16,
-        "f17" => K::F17,
-        "f18" => K::F18,
-        "f19" => K::F19,
-        "f20" => K::F20,
-        "f21" => K::F21,
-        "f22" => K::F22,
-        "f23" => K::F23,
-        "f24" => K::F24,
-        "a" => K::A,
-        "b" => K::B,
-        "c" => K::C,
-        "d" => K::D,
-        "e" => K::E,
-        "f" => K::F,
-        "g" => K::G,
-        "h" => K::H,
-        "i" => K::I,
-        "j" => K::J,
-        "k" => K::K,
-        "l" => K::L,
-        "m" => K::M,
-        "n" => K::N,
-        "o" => K::O,
-        "p" => K::P,
-        "q" => K::Q,
-        "r" => K::R,
-        "s" => K::S,
-        "t" => K::T,
-        "u" => K::U,
-        "v" => K::V,
-        "w" => K::W,
-        "x" => K::X,
-        "y" => K::Y,
-        "z" => K::Z,
-        "0" => K::Digit0,
-        "1" => K::Digit1,
-        "2" => K::Digit2,
-        "3" => K::Digit3,
-        "4" => K::Digit4,
-        "5" => K::Digit5,
-        "6" => K::Digit6,
-        "7" => K::Digit7,
-        "8" => K::Digit8,
-        "9" => K::Digit9,
-        "left" => K::Left,
-        "right" => K::Right,
-        "up" => K::Up,
-        "down" => K::Down,
-        "insert" => K::Insert,
-        "delete" => K::Delete,
-        "home" => K::Home,
-        "end" => K::End,
-        "pageup" => K::PageUp,
-        "pagedown" => K::PageDown,
-        "tab" => K::Tab,
-        "space" => K::Space,
-        "enter" => K::Enter,
-        "backspace" => K::Backspace,
-        "numpad0" => K::Numpad0,
-        "numpad1" => K::Numpad1,
-        "numpad2" => K::Numpad2,
-        "numpad3" => K::Numpad3,
-        "numpad4" => K::Numpad4,
-        "numpad5" => K::Numpad5,
-        "numpad6" => K::Numpad6,
-        "numpad7" => K::Numpad7,
-        "numpad8" => K::Numpad8,
-        "numpad9" => K::Numpad9,
-        "numpadadd" => K::NumpadAdd,
-        "numpadsubtract" => K::NumpadSubtract,
-        "numpadmultiply" => K::NumpadMultiply,
-        "numpaddivide" => K::NumpadDivide,
-        "numpaddecimal" => K::NumpadDecimal,
-        "equals" => K::Equals,
-        "comma" => K::Comma,
-        "minus" => K::Minus,
-        "period" => K::Period,
-        "semicolon" => K::Semicolon,
-        "slash" => K::Slash,
-        "backtick" => K::Backtick,
-        "leftbracket" => K::LeftBracket,
-        "backslash" => K::Backslash,
-        "rightbracket" => K::RightBracket,
-        "quote" => K::Quote,
-        "oem8" => K::Oem8,
-        "oem102" => K::Oem102,
+    let name = name.trim();
+    if let Some(key) = ALL_KEYS
+        .into_iter()
+        .find(|key| key.token().eq_ignore_ascii_case(name))
+    {
+        return Some(key);
+    }
+    let key = match name.to_ascii_lowercase().as_str() {
         // Aliases: pre-existing config spellings, and the obvious synonyms.
         "lcontrol" => K::LCtrl,
         "rcontrol" => K::RCtrl,
@@ -869,13 +759,10 @@ pub fn parse_key(name: &str) -> Option<PttKeyCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
 
-    /// The invariant the module header calls load-bearing: `ALL_KEYS` is indexed
-    /// by `ordinal()`. Insert a variant into the enum without inserting it here
-    /// at the same position and every later key's ordinal shifts — the scanner
-    /// then reads the wrong slot of its state array and, per the header,
-    /// "would manufacture phantom edges". Nothing else catches that.
+    /// An insertion into the enum alone shifts the ordinals of later keys.
+    /// This catches omissions in the middle, repeats and reordering, but a
+    /// variant appended after the last listed key would leave them unchanged.
     #[test]
     fn all_keys_is_indexed_by_ordinal() {
         for (i, key) in ALL_KEYS.iter().enumerate() {
@@ -888,23 +775,20 @@ mod tests {
         }
     }
 
-    /// Tokens are the config spelling. Two keys sharing one means a chord in
-    /// `config.toml` silently resolves to the wrong key.
-    #[test]
-    fn tokens_are_unique_and_non_empty() {
-        let mut seen: HashSet<&str> = HashSet::new();
-        for key in ALL_KEYS {
-            let t = key.token();
-            assert!(!t.is_empty(), "{key:?} has an empty token");
-            assert!(seen.insert(t), "token {t:?} is used by more than one key");
-        }
-    }
-
-    /// The header's warning made executable: "a case mismatch between `parse`
-    /// and the hook would be push-to-talk silently dead with no error anywhere."
+    /// Shared tokens cannot round-trip for both keys. A '+' would split a
+    /// single token into separate keys when parsing a chord.
     #[test]
     fn every_token_round_trips_through_parse_key() {
+        assert_eq!(
+            parse_key("NumpadMultiply"),
+            Some(PttKeyCode::NumpadMultiply)
+        );
+        assert_eq!(parse_key("NumpadDivide"), Some(PttKeyCode::NumpadDivide));
         for key in ALL_KEYS {
+            assert!(
+                !key.token().contains('+'),
+                "{key} token breaks chord splitting"
+            );
             assert_eq!(
                 parse_key(key.token()),
                 Some(key),
@@ -938,17 +822,11 @@ mod tests {
         for spelling in ["esc", "Esc", "escape", "ESCAPE", " escape "] {
             assert_eq!(parse_key(spelling), None, "{spelling:?} became bindable");
         }
-        assert!(
-            !ALL_KEYS
-                .iter()
-                .any(|k| k.token().eq_ignore_ascii_case("escape")),
-            "an Escape variant reached ALL_KEYS"
-        );
     }
 
     #[test]
     fn unknown_and_empty_tokens_are_rejected() {
-        for spelling in ["", "   ", "nope", "f25", "lctrl+shift", "🙂"] {
+        for spelling in ["", "   ", "nope", "f0", "f25", "lctrl+shift", "🙂"] {
             assert_eq!(
                 parse_key(spelling),
                 None,
@@ -965,9 +843,13 @@ mod tests {
             ("lcontrol", K::LCtrl),
             ("rcontrol", K::RCtrl),
             ("altgr", K::RAlt),
+            ("loption", K::LAlt),
+            ("roption", K::RAlt),
             ("lcmd", K::LWin),
+            ("lcommand", K::LWin),
             ("lsuper", K::LWin),
             ("rcmd", K::RWin),
+            ("rcommand", K::RWin),
             ("rsuper", K::RWin),
             ("return", K::Enter),
             ("pgup", K::PageUp),
@@ -982,11 +864,14 @@ mod tests {
             ("apostrophe", K::Quote),
             ("plus", K::Equals),
         ] {
-            assert_eq!(
-                parse_key(alias),
-                Some(expected),
-                "alias {alias:?} stopped resolving"
-            );
+            let padded = format!(" {}\t", alias.to_ascii_uppercase());
+            for spelling in [alias, padded.as_str()] {
+                assert_eq!(
+                    parse_key(spelling),
+                    Some(expected),
+                    "alias {spelling:?} stopped resolving"
+                );
+            }
         }
     }
 

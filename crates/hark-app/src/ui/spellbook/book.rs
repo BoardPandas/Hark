@@ -112,9 +112,7 @@ impl Entries for SpellbookEntries<'_> {
             } else {
                 (theme::icons::PENCIL_SIMPLE, "Edit")
             };
-            let edit = ui.button(theme::icon_label_job(ui.style(), glyph, label));
-            theme::focus_ring(ui, &edit);
-            if edit.clicked() {
+            if widgets::icon_button(ui, glyph, label).clicked() {
                 if open {
                     // Done commits a pending term edit the way leaving the
                     // field would, then closes the entry.
@@ -129,13 +127,7 @@ impl Entries for SpellbookEntries<'_> {
                     self.page.new_alias.clear();
                 }
             }
-            let delete = ui.button(theme::icon_label_job(
-                ui.style(),
-                theme::icons::TRASH,
-                "Delete",
-            ));
-            theme::focus_ring(ui, &delete);
-            if delete.clicked() {
+            if widgets::icon_button(ui, theme::icons::TRASH, "Delete").clicked() {
                 self.delete = Some(index);
             }
         });
@@ -174,14 +166,8 @@ fn aliases_line(ui: &Ui, aliases: &[String], width: f32) -> Arc<Galley> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::entry;
     use super::*;
-
-    fn entry(term: &str, aliases: &[&str]) -> SpellbookEntry {
-        SpellbookEntry {
-            term: term.to_owned(),
-            aliases: aliases.iter().map(|a| a.to_string()).collect(),
-        }
-    }
 
     /// Spec AC13: adding from History while the book is open lands on the
     /// spread holding the new term, whether it was appended or merged.

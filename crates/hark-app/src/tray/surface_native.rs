@@ -6,17 +6,16 @@
 //! messages, which the eframe event loop does. The Linux surface cannot use
 //! this shape at all -- see `surface_gtk.rs`.
 
-use super::{build_menu, MeetingItems, TrayUpdate};
+use super::{apply_update, build_menu, MeetingItems, TrayUpdate, VoiceItems};
 use crate::pipeline::PipelineStatus;
 use crate::tray::icon;
 use hark_config::VoiceName;
-use tray_icon::menu::CheckMenuItem;
 use tray_icon::{TrayIcon, TrayIconBuilder};
 
 pub(super) struct Surface {
     /// Keeps the OS icon alive; dropping it removes the tray entry.
     tray: TrayIcon,
-    voices: Vec<(VoiceName, CheckMenuItem)>,
+    voices: VoiceItems,
     meeting: Option<MeetingItems>,
 }
 
@@ -43,33 +42,6 @@ impl Surface {
     /// OS-level set failures are logged and retried on the next state change;
     /// the in-window footer stays the authoritative status surface either way.
     pub(super) fn apply(&mut self, update: TrayUpdate) {
-        match update {
-            TrayUpdate::Icon(state) => {
-                if let Err(e) = self.tray.set_icon(Some(icon::build(state))) {
-                    log::warn!("tray icon update failed: {e}");
-                }
-            }
-            TrayUpdate::Tooltip(tooltip) => {
-                if let Err(e) = self.tray.set_tooltip(Some(&tooltip)) {
-                    log::warn!("tray tooltip update failed: {e}");
-                }
-            }
-            TrayUpdate::Voice(voice) => {
-                for (v, item) in &self.voices {
-                    item.set_checked(*v == voice);
-                }
-            }
-            TrayUpdate::Meeting {
-                start_enabled,
-                stop_label,
-                stop_enabled,
-            } => {
-                if let Some(items) = &self.meeting {
-                    items.start.set_enabled(start_enabled);
-                    items.stop.set_text(stop_label);
-                    items.stop.set_enabled(stop_enabled);
-                }
-            }
-        }
+        apply_update(&self.tray, &self.voices, self.meeting.as_ref(), update);
     }
 }

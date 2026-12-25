@@ -7,6 +7,7 @@ use crate::storage::meetings::{MeetingCmd, ASSIGN_FAILED};
 use crate::storage::{StorageCmd, StorageHandle};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
+#[derive(Default)]
 pub(super) struct Assignments {
     /// Reassignments the storage worker has not answered yet.
     pending: Vec<(String, Receiver<Result<bool, String>>)>,
@@ -14,13 +15,6 @@ pub(super) struct Assignments {
 }
 
 impl Assignments {
-    pub fn new() -> Self {
-        Assignments {
-            pending: Vec::new(),
-            error: None,
-        }
-    }
-
     /// The last failure for `id`, for the line under the transcript header.
     pub fn error(&self, id: &str) -> Option<&str> {
         self.error
@@ -98,7 +92,7 @@ mod tests {
 
     #[test]
     fn replies_report_stale_notes_and_failures_and_a_lost_reply_is_a_failure() {
-        let mut a = Assignments::new();
+        let mut a = Assignments::default();
         let (ok, rx) = mpsc::channel();
         a.pending.push(("m1".into(), rx));
         let (fresh, rx) = mpsc::channel();

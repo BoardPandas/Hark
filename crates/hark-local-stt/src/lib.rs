@@ -5,14 +5,12 @@
 //!
 //! - **Model management** (`model`, `download`) is always compiled. It knows
 //!   which files a model is made of, whether a usable copy is on disk, and
-//!   how to fetch one with resume, progress, cancel, and a pinned-sha256
+//!   how to fetch one with resume, progress, cancel, and a pinned SHA-512
 //!   integrity check.
-//! - **The engine** (`engine`) is behind the `engine` Cargo feature, because
-//!   statically linking sherpa-onnx + ONNX Runtime costs ~28 MB of binary
-//!   (measured 2026-07-21) that users who never enable local STT would
-//!   otherwise pay. Without the feature, `LocalEngine::load` returns
-//!   [`LocalSttError::EngineUnavailable`] and everything else still builds
-//!   and tests.
+//! - **The engine** needs the `engine` feature, enabled by default in
+//!   `hark-app`. A cloud-only build (`--no-default-features`) saves ~28 MB
+//!   by omitting sherpa-onnx and ONNX Runtime. Without the feature,
+//!   [`LocalEngine::load`] cannot succeed.
 //!
 //! Weights are never bundled with the app; they are downloaded on demand
 //! into `<data_dir>/models/<model-id>/`.
@@ -28,7 +26,7 @@ pub use error::LocalSttError;
 pub use model::{find, ModelFile, ModelSpec, ModelStatus, CATALOG, PARAKEET_V3_INT8};
 
 /// Resolve the model named in `[local_stt] model` together with the directory
-/// it belongs in. The common first step for every caller.
+/// it belongs in.
 pub fn resolve(model_id: &str) -> Result<(&'static ModelSpec, std::path::PathBuf), LocalSttError> {
     let spec = find(model_id)?;
     let dir = spec.dir()?;

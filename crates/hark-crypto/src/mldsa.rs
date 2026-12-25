@@ -12,7 +12,7 @@
 //! asset filename so one signed artifact cannot be substituted for another.
 
 use crate::CryptoError;
-use aws_lc_rs::digest::{Context, SHA512};
+use aws_lc_rs::digest::{digest, Context, SHA512};
 use aws_lc_rs::signature::{
     KeyPair, PqdsaKeyPair, UnparsedPublicKey, ML_DSA_87, ML_DSA_87_SIGNING,
 };
@@ -127,9 +127,7 @@ pub fn generate_keypair() -> Result<GeneratedKeypair, CryptoError> {
 
 /// First 16 hex chars (64 bits) of SHA-512(raw ML-DSA-87 public key).
 pub fn pubkey_fingerprint(raw_public_key: &[u8]) -> String {
-    let mut ctx = Context::new(&SHA512);
-    ctx.update(raw_public_key);
-    let digest = ctx.finish();
+    let digest = digest(&SHA512, raw_public_key);
     hex_encode(&digest.as_ref()[..8])
 }
 

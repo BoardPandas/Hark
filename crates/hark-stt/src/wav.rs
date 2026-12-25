@@ -1,7 +1,6 @@
 //! Minimal WAV plumbing for the 16 kHz mono PCM16 format Hark standardizes on.
-//! The pipeline will encode straight from the ring buffer's f32 samples, so the
-//! encoder takes `&[f32]`; the parser exists to validate fixtures and decode
-//! them back to samples for encode-time measurement.
+//! The pipeline encodes resampled f32 clips for batch transcription. The live
+//! adapters decode finished clips for replay, and the probes validate fixtures.
 
 use crate::error::SttError;
 
@@ -111,9 +110,7 @@ pub fn parse_wav_16k_mono(bytes: &[u8]) -> Result<WavInfo, SttError> {
         )));
     }
 
-    // `as_chunks::<2>()` rather than `chunks_exact(2)`: same semantics (both
-    // drop a trailing odd byte) but it yields `&[u8; 2]`, so `from_le_bytes`
-    // needs no indexing. clippy::manual_as_chunks requires it on newer stable.
+    // Drop a trailing odd byte.
     let samples = data
         .as_chunks::<2>()
         .0

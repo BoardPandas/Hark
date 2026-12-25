@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.59] - 2026-12-25
+
+### Changed
+
+- Consolidated shortcut mappings, settings previews, and meeting audio handling. Removed redundant helpers and duplicate test setup while retaining checks for native key aliases and older settings.
+
+### Removed
+
+- Retired the Gemini comparison example. The batch adapter and Gemini Live remain available.
+
+### Fixed
+
+- Interrupted meeting cleanup now preserves a complete stereo archive when only one source track remains. Hark keeps uncertain recordings for recovery and skips automatic reprocessing that could replace a complete transcript.
+- Saving settings after a load failure preserves the original in `config.toml.invalid.bak` or a numbered copy. If Hark cannot read or back up the original, it leaves the file in place. A failed load also leaves login registration alone.
+- Linux dictation uses typing when an image is on the clipboard. It also avoids restoring over a new copy when it detects a change of clipboard owner or format.
+- Linux tray meeting controls now follow the recording state. Settings shows **Unassigned** when the automatic Paste Last shortcut conflicts with the meeting toggle.
+
+### Security
+
+- Meeting recording and recovery require encrypted storage at startup and when re-enabling meetings. If storage is unavailable, Hark explains how to restore access and dictation can still run.
+
 ## [0.74.58] - 2026-12-24
 
 ### Added

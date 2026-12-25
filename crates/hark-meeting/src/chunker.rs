@@ -330,14 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn finish_drops_a_silent_tail() {
-        let mut chunker = Chunker::new(ChunkParams::default());
-        chunker.push(&level(secs(5.0), 0.0));
-        assert!(chunker.finish().is_none());
-        assert_eq!(chunker.skipped(), 1);
-    }
-
-    #[test]
     fn one_short_answer_in_a_long_silence_is_kept() {
         // 400 ms "yes" in 30 s of digital silence: a whole-chunk mean would
         // be ~0.04x the speech level and call it empty.

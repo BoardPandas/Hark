@@ -14,7 +14,7 @@
 //      so advisory context from `PreToolUse` / `PostToolUse` must be queued per
 //      `conversationId` and drained once on the next `PreInvocation`.
 //
-// Run with: npm test
+// Run with node --test scripts/antigravity-hooks.test.mjs
 
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -25,10 +25,6 @@ import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const REPO_SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), "..", ".claude", "scripts");
-
-// Assemble git commit strings dynamically so literal substrings never trip host hooks.
-const GIT = "git";
-const COMMIT = "commit";
 
 let tmpBase;
 let isolatedTmp;
@@ -67,34 +63,6 @@ function makeTestRepo() {
       2,
     ),
   );
-  const ensureStub = (name, body) => {
-    const p = join(scriptsDir, name);
-    if (!existsSync(p)) {
-      writeFileSync(p, `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`);
-      chmodSync(p, 0o755);
-    }
-  };
-  ensureStub("session-start-kb-check.sh", 'echo "=== KNOWLEDGE BASE CHECK (BoardPandas/LL-G) ==="');
-  ensureStub(
-    "check-commit-herestring.sh",
-    'in=$(cat); if [[ "$in" == *"@\x27"* ]]; then echo "Blocked PowerShell here-string" >&2; exit 2; fi',
-  );
-  ensureStub(
-    "check-changelog-staged.sh",
-    'cat >/dev/null; cd "$CLAUDE_PROJECT_DIR" && staged=$(git diff --cached --name-only); if [[ -n "$staged" && "$staged" != *"CHANGELOG.md"* ]]; then echo "Missing CHANGELOG.md" >&2; exit 2; fi',
-  );
-  ensureStub(
-    "pre-write-kb-check.sh",
-    'cat >/dev/null; printf \x27{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"LL-G GOTCHA CHECK"}}\x27',
-  );
-  ensureStub(
-    "post-commit-kb-contribute.sh",
-    'cat >/dev/null; printf \x27{"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":"KNOWLEDGE BASE CONTRIBUTION CHECK"}}\x27',
-  );
-  ensureStub(
-    "post-edit-format.sh",
-    'in=$(cat); f=$(node -e "const d=JSON.parse(process.argv[1]);process.stdout.write(d.tool_input?.file_path||\x27\x27)" "$in"); if [[ "$f" == *.sh ]] && command -v shfmt >/dev/null; then shfmt -w "$f"; fi',
-  );
   mkdirSync(join(dir, ".agents"), { recursive: true });
 
   const git = (...args) => {
@@ -108,7 +76,7 @@ function makeTestRepo() {
   writeFileSync(join(dir, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n- init\n");
   writeFileSync(join(dir, "app.js"), "export const x = 1;\n");
   git("add", "-A");
-  git(COMMIT, "-qm", "initial");
+  git("commit", "-qm", "initial");
   return dir;
 }
 
@@ -139,9 +107,17 @@ describe("_antigravity-hook.sh", () => {
       conversationId: "conv-session-1",
     });
     const sysMsg = json?.injectSteps?.[0]?.systemMessage?.systemMessage;
-    assert.equal(typeof sysMsg, "string");
     assert.match(sysMsg, /KNOWLEDGE BASE CHECK/);
     assert.match(sysMsg, /BoardPandas\/LL-G/);
+  });
+
+  test("SessionStart forwards raw reminders that begin with a brace", () => {
+    const repo = makeTestRepo();
+    const target = ".claude/scripts/session-metadata.sh";
+    const reminder = "{workspace} Read the local guidelines.";
+    writeFileSync(join(repo, target), `echo '${reminder}'\n`);
+    const { json } = runAdapter(repo, "SessionStart", target, {});
+    assert.equal(json.injectSteps[0].systemMessage.systemMessage, reminder);
   });
 
   test("PreToolUse converts blocking exit 2 (PowerShell herestring & missing changelog) into decision:deny with exit 0", () => {
@@ -153,7 +129,7 @@ describe("_antigravity-hook.sh", () => {
       toolCall: {
         name: "run_command",
         args: {
-          CommandLine: `${GIT} ${COMMIT} -m @'\nmsg\n'@`,
+          CommandLine: "git commit -m @'\nmsg\n'@",
         },
       },
     });
@@ -167,7 +143,7 @@ describe("_antigravity-hook.sh", () => {
       toolCall: {
         name: "run_command",
         args: {
-          CommandLine: `${GIT} ${COMMIT} -m "feat: change x"`,
+          CommandLine: 'git commit -m "feat: change x"',
           Cwd: ".",
         },
       },
@@ -188,14 +164,14 @@ describe("_antigravity-hook.sh", () => {
       cwd: otherRepo,
       toolCall: {
         name: "run_command",
-        args: { CommandLine: `${GIT} ${COMMIT} -m "fix: in other repo"` },
+        args: { CommandLine: 'git commit -m "fix: in other repo"' },
       },
     });
     assert.equal(res.json.decision, "deny");
     assert.match(res.json.reason, /CHANGELOG\.md/);
   });
 
-  test("PreToolUse & PostToolUse queue advisory context for write_file (Path) and write_to_file (TargetFile), flushed once as systemMessage", () => {
+  test("PreToolUse and PostToolUse queue write and commit advice for the next invocation", () => {
     const repo = makeTestRepo();
     const convId = "conv-advisory-42";
 
@@ -215,7 +191,7 @@ describe("_antigravity-hook.sh", () => {
       cwd: repo,
       toolCall: {
         name: "run_command",
-        args: { CommandLine: `${GIT} ${COMMIT} -m "fix: edge case"` },
+        args: { CommandLine: 'git commit -m "fix: edge case"' },
       },
     });
     assert.deepEqual(post.json, {});
@@ -228,7 +204,6 @@ describe("_antigravity-hook.sh", () => {
     const flushed = runAdapter(repo, "PreInvocation", "", { conversationId: convId });
     assert.equal(flushed.json?.injectSteps?.[0]?.ephemeralMessage, undefined);
     const msg = flushed.json?.injectSteps?.[0]?.systemMessage?.systemMessage;
-    assert.equal(typeof msg, "string");
     assert.match(msg, /LL-G GOTCHA CHECK/);
     assert.match(msg, /KNOWLEDGE BASE CONTRIBUTION CHECK/);
 

@@ -146,12 +146,8 @@ mod tests {
         CleanupKeySource, CleanupResolution, Provider, ProviderKind, Settings, CONFIG_VERSION,
     };
 
-    fn resolve(s: &Settings) -> CleanupResolution {
-        crate::resolve_cleanup_provider(&s.provider, &s.voice, s.voice.default)
-    }
-
     fn resolved(s: &Settings) -> crate::ResolvedCleanupProvider {
-        match resolve(s) {
+        match crate::resolve_cleanup_provider(&s.provider, &s.voice, s.voice.default) {
             CleanupResolution::Resolved(r) => r,
             other => panic!("expected a resolved cleanup provider, got {other:?}"),
         }

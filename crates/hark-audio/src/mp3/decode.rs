@@ -1,9 +1,10 @@
 //! The decode side: a saved meeting MP3 as bounded (left, right) i16 chunks.
 
-use hark_crypto::stream::{is_encrypted_file, ChunkedDecryptReader};
+use hark_crypto::stream::ChunkedDecryptReader;
 use hark_crypto::AudioKey;
 use std::io::{Read, Seek, SeekFrom};
 use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
@@ -11,12 +12,31 @@ use symphonia::core::meta::MetadataOptions;
 
 use super::*;
 
-enum ArchiveMediaSource {
+pub(super) enum AudioFile {
     Plain(File, u64),
     Encrypted(ChunkedDecryptReader),
 }
 
-impl Read for ArchiveMediaSource {
+impl AudioFile {
+    pub(super) fn open(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<Self> {
+        if let Some(reader) = spool::open_encrypted(path, audio_key)? {
+            Ok(Self::Encrypted(reader))
+        } else {
+            let file = File::open(path)?;
+            let len = file.metadata()?.len();
+            Ok(Self::Plain(file, len))
+        }
+    }
+
+    pub(super) fn len(&self) -> u64 {
+        match self {
+            Self::Plain(_, len) => *len,
+            Self::Encrypted(r) => r.plaintext_len(),
+        }
+    }
+}
+
+impl Read for AudioFile {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
             Self::Plain(f, _) => f.read(buf),
@@ -25,7 +45,7 @@ impl Read for ArchiveMediaSource {
     }
 }
 
-impl Seek for ArchiveMediaSource {
+impl Seek for AudioFile {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
         match self {
             Self::Plain(f, _) => f.seek(pos),
@@ -34,15 +54,22 @@ impl Seek for ArchiveMediaSource {
     }
 }
 
-impl MediaSource for ArchiveMediaSource {
+impl MediaSource for AudioFile {
     fn is_seekable(&self) -> bool {
         true
     }
 
     fn byte_len(&self) -> Option<u64> {
-        match self {
-            Self::Plain(_, len) => Some(*len),
-            Self::Encrypted(r) => Some(r.plaintext_len()),
+        Some(self.len())
+    }
+}
+
+// Recovery must distinguish a failed read from invalid MP3 contents.
+impl From<SymphoniaError> for EncodeError {
+    fn from(error: SymphoniaError) -> Self {
+        match error {
+            SymphoniaError::IoError(e) if e.kind() != io::ErrorKind::UnexpectedEof => Self::Io(e),
+            e => Self::Decode(e.to_string()),
         }
     }
 }
@@ -70,29 +97,16 @@ impl ArchiveDecoder {
         path: &Path,
         audio_key: Option<&AudioKey>,
     ) -> Result<Self, EncodeError> {
-        let source: Box<dyn MediaSource> = if is_encrypted_file(path)? {
-            let key = audio_key.ok_or_else(|| {
-                EncodeError::Decode("encrypted archive requires a storage key".into())
-            })?;
-            let reader = ChunkedDecryptReader::open(path, key)
-                .map_err(|e| EncodeError::Decode(e.to_string()))?;
-            Box::new(ArchiveMediaSource::Encrypted(reader))
-        } else {
-            let file = File::open(path)?;
-            let len = file.metadata()?.len();
-            Box::new(ArchiveMediaSource::Plain(file, len))
-        };
+        let source = Box::new(AudioFile::open(path, audio_key)?);
         let mss = MediaSourceStream::new(source, Default::default());
         let mut hint = Hint::new();
         hint.with_extension("mp3");
-        let format = symphonia::default::get_probe()
-            .probe(
-                &hint,
-                mss,
-                FormatOptions::default(),
-                MetadataOptions::default(),
-            )
-            .map_err(|e| EncodeError::Decode(e.to_string()))?;
+        let format = symphonia::default::get_probe().probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )?;
         let track = format
             .default_track(TrackType::Audio)
             .ok_or_else(|| EncodeError::Decode("no default audio track".into()))?;
@@ -120,8 +134,7 @@ impl ArchiveDecoder {
         // a decoder option since symphonia 0.6, on by default; the duration
         // check in verify depends on it.
         let decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(true))
-            .map_err(|e| EncodeError::Decode(e.to_string()))?;
+            .make_audio_decoder(params, &AudioDecoderOptions::default().gapless(true))?;
         Ok(Self {
             format,
             decoder,
@@ -133,21 +146,28 @@ impl ArchiveDecoder {
     }
 
     /// Up to `want` (left, right) samples, or `None` once every decoded
-    /// frame has been yielded. Draining `pending_*` on every call (rather
-    /// than tracking a read cursor) keeps memory bounded to about one
-    /// packet's worth regardless of file length.
+    /// frame has been yielded. Draining each chunk bounds the pending
+    /// samples to one requested chunk plus at most one decoded packet.
     pub(super) fn next_chunk(&mut self, want: usize) -> Result<Option<StereoChunk>, EncodeError> {
+        self.read_chunk(want, false)
+    }
+
+    fn read_chunk(
+        &mut self,
+        want: usize,
+        require_stereo: bool,
+    ) -> Result<Option<StereoChunk>, EncodeError> {
         while !self.finished && self.pending_l.len() < want {
             match self.format.next_packet() {
                 Ok(Some(packet)) => {
                     if packet.track_id != self.track_id {
                         continue;
                     }
-                    let decoded = self
-                        .decoder
-                        .decode(&packet)
-                        .map_err(|e| EncodeError::Decode(e.to_string()))?;
+                    let decoded = self.decoder.decode(&packet)?;
                     let chans = decoded.spec().channels().count().max(1);
+                    if require_stereo && chans != 2 {
+                        return Err(EncodeError::Verify("meeting archive must be stereo".into()));
+                    }
                     let mut samples = Vec::<f32>::new();
                     decoded.copy_to_vec_interleaved(&mut samples);
                     for frame in samples.chunks_exact(chans) {
@@ -156,15 +176,11 @@ impl ArchiveDecoder {
                     }
                 }
                 Ok(None) => self.finished = true,
-                // A file cut off mid-frame (crash during write) still yields
-                // everything decoded before the cut, as it did on 0.5, where
-                // this was the only end-of-stream signal.
-                Err(symphonia::core::errors::Error::IoError(e))
-                    if e.kind() == io::ErrorKind::UnexpectedEof =>
-                {
+                // A file cut off mid-frame still yields the audio decoded so far.
+                Err(SymphoniaError::IoError(e)) if e.kind() == io::ErrorKind::UnexpectedEof => {
                     self.finished = true;
                 }
-                Err(e) => return Err(EncodeError::Decode(e.to_string())),
+                Err(e) => return Err(e.into()),
             }
         }
         if self.pending_l.is_empty() {
@@ -174,6 +190,28 @@ impl ArchiveDecoder {
         let l: Vec<i16> = self.pending_l.drain(..take).collect();
         let r: Vec<i16> = self.pending_r.drain(..take).collect();
         Ok(Some((l, r)))
+    }
+
+    /// Playback can salvage a cut-off MP3. Verification must also reach
+    /// the length declared by a LAME tag. Untagged legacy files only have
+    /// a bitrate estimate, so keep using the actual decode count for those.
+    pub(super) fn verified_frames(mut self, require_stereo: bool) -> Result<u64, EncodeError> {
+        let declared = self
+            .format
+            .default_track(TrackType::Audio)
+            .filter(|t| t.delay.is_some() && t.padding.is_some())
+            .and_then(|t| t.num_frames);
+        let mut frames = 0;
+        while let Some((left, _)) = self.read_chunk(CHUNK_FRAMES, require_stereo)? {
+            frames += left.len() as u64;
+        }
+        if require_stereo && frames == 0 {
+            return Err(EncodeError::Verify("empty meeting archive".into()));
+        }
+        if declared.is_some_and(|n| frames < n) {
+            return Err(EncodeError::Verify("incomplete tagged MP3".into()));
+        }
+        Ok(frames)
     }
 
     /// Decodes everything to completion, returning the (left, right) channels

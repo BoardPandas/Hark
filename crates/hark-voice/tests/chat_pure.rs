@@ -209,8 +209,7 @@ fn parse_response_keeps_compatible_endpoints_without_finish_reason() {
 
 #[test]
 fn a_finished_reply_with_no_text_is_an_error() {
-    // `stop` matters: any other finish reason is rejected before the content
-    // is looked at.
+    // A normal finish still needs usable text after stripping the fence.
     for content in [
         "null",
         r#""   \n  ""#,
@@ -223,7 +222,7 @@ fn a_finished_reply_with_no_text_is_an_error() {
         assert!(
             matches!(
                 parse_response("openai", &body),
-                Err(CleanupError::Provider { .. })
+                Err(CleanupError::Provider { detail, .. }) if detail.contains("finish_reason: stop")
             ),
             "{content}"
         );
@@ -256,8 +255,8 @@ fn status_401_and_403_map_to_auth_without_body_echo() {
                 ..
             } => {
                 assert_eq!(provider, "openai");
-                // The status is carried now: 403 is usually quota or project
-                // access, and telling that user to check their key is wrong.
+                // A 403 usually indicates quota or project access, so a
+                // generic instruction to check the key would mislead.
                 assert_eq!(status, want);
             }
             ref other => panic!("expected Auth, got {other}"),
@@ -296,8 +295,7 @@ fn other_statuses_map_to_provider_without_response_content() {
     }
 }
 
-// --- adapter construction (the live path is thin over the pure layer;
-// network behavior is proven by the spike and re-proven at the live gate) ---
+// --- adapter construction (see the cleanup_spike example for network probes) ---
 
 fn config(voice: Voice) -> CleanupConfig {
     CleanupConfig {
@@ -319,11 +317,9 @@ fn client() -> reqwest::blocking::Client {
 
 #[test]
 fn verbatim_voice_is_rejected_at_construction() {
-    // No expect_err: the adapter (deliberately) has no Debug impl.
-    let err = match OpenAiCompatibleChat::new(&config(Voice::Verbatim), client()) {
-        Ok(_) => panic!("verbatim must not construct an adapter"),
-        Err(e) => e,
-    };
+    let err = OpenAiCompatibleChat::new(&config(Voice::Verbatim), client())
+        .err()
+        .expect("verbatim must not construct an adapter");
     match &err {
         CleanupError::Provider { detail, .. } => assert!(detail.contains("verbatim")),
         other => panic!("expected Provider, got {other}"),

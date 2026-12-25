@@ -17,7 +17,7 @@ and nothing else in CI would notice. This suite is what notices.
 ## Running
 
 ```bash
-npm run evals -- --validate    # structure only: no API calls, no cost, runs on every push
+npm run evals -- --validate    # manual structure check without API calls
 npm run evals                  # behavioural: needs the `claude` CLI, costs tokens
 npm run evals -- --only=dead-rule-glob   # one case, for iterating
 ```

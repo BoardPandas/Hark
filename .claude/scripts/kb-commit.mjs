@@ -47,8 +47,6 @@ function die(msg, code = 1) {
 	process.exit(code);
 }
 
-// ---- arguments ---------------------------------------------------------------
-
 const argv = process.argv.slice(2);
 const opts = { branch: "main", dryRun: false };
 const pairs = [];
@@ -88,8 +86,6 @@ for (let i = 0; i < pairs.length; i += 2) {
 	files.push({ repoPath, localFile, content });
 }
 
-// ---- gh helpers -------------------------------------------------------------
-
 const gh = (args, body) => {
 	const res = execFileSync("gh", ["api", ...args], {
 		encoding: "utf8",
@@ -99,8 +95,6 @@ const gh = (args, body) => {
 	return res.trim();
 };
 const ghJson = (args, body) => JSON.parse(gh([...args, "--method", body ? "POST" : "GET", ...(body ? ["--input", "-"] : [])], body));
-
-// ---- dry run ----------------------------------------------------------------
 
 if (opts.dryRun) {
 	console.log(`kb-commit (dry run): ${opts.repo}@${opts.branch}, parent ${opts.base}`);
@@ -112,8 +106,6 @@ if (opts.dryRun) {
 	console.log("kb-commit: dry run, nothing written.");
 	process.exit(0);
 }
-
-// ---- blobs -> tree -> commit -> ref ----------------------------------------
 
 let baseTree;
 try {

@@ -25,8 +25,7 @@ pub enum ProviderKind {
     Gemini,
 }
 
-/// Everything needed to build one provider adapter. The spike fills this from
-/// env vars; the app will fill it from settings + the OS keychain.
+/// The pipeline builds each adapter's configuration from settings and the OS keychain.
 #[derive(Clone)]
 pub struct ProviderConfig {
     pub kind: ProviderKind,

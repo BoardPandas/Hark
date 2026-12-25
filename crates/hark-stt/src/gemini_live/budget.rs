@@ -26,31 +26,15 @@ pub const FINALIZE_TIMEOUT_MS: u64 = 8_000;
 /// almost certainly stalled, and the one known way into that state (see
 /// [`TranscribeMode::Smart`]) never finishes at all. Waiting longer only
 /// delays the fallback that rescues the dictation. The wait still surfaces as
-/// [`SttError::Stalled`], never as a network timeout. OpenAI live keeps its
-/// own, longer value: there is no latency data for it yet.
+/// [`SttError::Stalled`], never as a network timeout.
 pub const STREAM_FINALIZE_TIMEOUT_MS: u64 = 1_500;
 
-/// The whole finalise budget, independent of [`FINALIZE_TIMEOUT_MS`].
-///
-/// A per-frame timeout alone is not a bound: it is reset by every frame that
-/// arrives, so a server that keeps talking without ever closing the turn holds
-/// the read loop open forever. The pipeline worker thread is inside `block_on`
-/// for that whole time, and it is the only consumer of push-to-talk events —
-/// so an unbounded finalise is not a slow dictation, it is an app that has
-/// stopped responding until it is killed. This is the ceiling that cannot be
-/// pushed back, and it matches the batch adapters' total request budget so no
-/// dictation can wait longer on the streaming path than it would have on the
-/// ordinary one.
-pub const FINALIZE_TOTAL_MS: u64 = 15_000;
+/// A server can keep renewing the per-frame wait without closing the turn.
+/// Cap the worker's total wait at the batch request ceiling.
+pub const FINALIZE_TOTAL_MS: u64 = crate::TOTAL_TIMEOUT_MS;
 
-// The two budgets are only meaningful in relation to each other, and both are
-// constants — so the relationship is checked when the crate compiles rather
-// than when a test happens to run. A total at or below the per-frame wait
-// would cut off a finalise that was still making progress, and one that did
-// not match the batch adapters' budget would mean a dictation could wait
-// longer on the streaming path than on the ordinary one.
+// A total at or below the per-frame wait would cut off a turn still making progress.
 const _: () = assert!(FINALIZE_TOTAL_MS > FINALIZE_TIMEOUT_MS);
-const _: () = assert!(FINALIZE_TOTAL_MS == crate::TOTAL_TIMEOUT_MS);
 // A streamed turn has less left to transcribe than a replay, never more.
 const _: () = assert!(STREAM_FINALIZE_TIMEOUT_MS < FINALIZE_TIMEOUT_MS);
 
@@ -59,7 +43,6 @@ const _: () = assert!(STREAM_FINALIZE_TIMEOUT_MS < FINALIZE_TIMEOUT_MS);
 /// waiting on it (the live transcript lags the call by design), so patience
 /// costs nothing while a premature timeout costs a line.
 pub const MEETING_FINALIZE_TIMEOUT_MS: u64 = 15_000;
-/// A meeting chunk's whole finalise ceiling.
 pub const MEETING_FINALIZE_TOTAL_MS: u64 = 45_000;
 const _: () = assert!(MEETING_FINALIZE_TOTAL_MS > MEETING_FINALIZE_TIMEOUT_MS);
 const _: () = assert!(MEETING_FINALIZE_TIMEOUT_MS > FINALIZE_TIMEOUT_MS);

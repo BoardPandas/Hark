@@ -215,7 +215,7 @@ test("a subshell's cd does not leak, but a cd before it does", () => {
 
 test("a target only the shell could compute is not guessed at (allows)", () => {
   // Documented fail-open: a gate that refuses commits in repos it cannot see gets
-  // bypassed wholesale. See commit_target_dir in _git-commit-filter.sh.
+  // bypassed wholesale. See git_target_dir in _git-commit-filter.sh.
   setState(main, "clean");
   assertAllows(gate({ command: 'cd "$(git rev-parse --show-toplevel)" && git commit -m x', cwd: main }), "");
 });

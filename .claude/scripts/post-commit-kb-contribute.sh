@@ -2,7 +2,7 @@
 # Post-commit hook: remind Claude to evaluate if committed work should be contributed to LLG or BP
 # Always exits 0 (advisory). The diff summary and reminder reach Claude only as
 # JSON additionalContext, via _hook-context.sh: plain PostToolUse stdout goes to
-# the debug log, so the echo-and-exit form this used to be was never read.
+# the debug log.
 # (LL-G kb/claude-code/advisory-tool-hook-plain-stdout-inert.md)
 
 . "$(dirname "$0")/_git-commit-filter.sh"
@@ -12,11 +12,6 @@ read_hook_input
 
 # The settings.json "if" rule fires conservatively on commands containing opaque
 # substitutions, so re-check here before doing anything.
-#
-# read_hook_input reads tool_input.command only. A PostToolUse payload also
-# carries tool_response, so scanning the whole payload would fire on any command
-# whose OUTPUT merely mentions a commit -- e.g. `git log`.
-# (LL-G kb/bash/hook-scans-tool-output-false-record.md)
 is_git_commit || exit 0
 
 # Summarise the repo that was committed to, not the one this process started in.

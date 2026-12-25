@@ -16,8 +16,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// A single-value peak meter shared between the audio callback and the UI.
-/// Stores the most recent block's peak absolute amplitude (0.0 ..= 1.0) as an
-/// `f32` bit pattern.
 #[derive(Debug, Default)]
 pub struct LevelMeter {
     /// Peak absolute amplitude of the most recent observed block, as
@@ -38,13 +36,7 @@ impl LevelMeter {
     /// are scanned as-is (the loudest channel wins, which is what a level
     /// indicator should show).
     pub fn observe(&self, samples: &[f32]) {
-        let mut peak = 0.0f32;
-        for &s in samples {
-            let a = s.abs();
-            if a > peak {
-                peak = a;
-            }
-        }
+        let peak = crate::gain::true_peak(samples);
         // Clamp: a misbehaving device can hand back out-of-range floats, and
         // the reader treats this as a 0..=1 fraction.
         self.peak.store(peak.min(1.0).to_bits(), Ordering::Relaxed);

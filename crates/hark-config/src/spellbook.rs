@@ -83,13 +83,12 @@ impl Spellbook {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Settings, CONFIG_VERSION};
+    use crate::Settings;
 
     #[test]
     fn legacy_dictionary_section_still_parses_via_alias() {
-        // The section was `[dictionary]` before 0.26.0. Every existing install
-        // has one, and losing it would silently empty the user's terms -- the
-        // one outcome a rename must never produce.
+        // Files written before 0.26.0 use `[dictionary]`. Losing that alias
+        // would silently empty the user's terms.
         let s = Settings::from_toml("[dictionary]\nterms = [\"Eldrazi\"]")
             .expect("legacy section parses");
         assert_eq!(s.spellbook.terms(), vec!["Eldrazi"]);
@@ -109,6 +108,11 @@ mod tests {
         assert!(
             s.spellbook.legacy_terms.is_empty(),
             "the retired field must be drained, or it migrates again every load"
+        );
+        let out = s.to_toml().expect("serializes");
+        assert!(
+            !out.contains("terms = ["),
+            "the retired key was written back: {out}"
         );
     }
 
@@ -144,27 +148,13 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_file_no_longer_carries_the_retired_terms_key() {
-        let s = Settings::from_toml("[spellbook]\nterms = [\"Eldrazi\"]").unwrap();
-        let out = s.to_toml().expect("serializes");
-        assert!(out.contains("[[spellbook.entries]]"), "{out}");
-        assert!(
-            !out.contains("terms = ["),
-            "the retired key must not be written back: {out}"
-        );
-        assert!(
-            out.contains(&format!("version = {CONFIG_VERSION}")),
-            "{out}"
-        );
-    }
-
-    #[test]
     fn legacy_dictionary_section_is_rewritten_under_the_new_name() {
         // The migration is one-way and implicit: load old, save new. Pinning it
         // here means a future serde change cannot quietly keep writing the old
         // section forever.
         let s = Settings::from_toml("[dictionary]\nbias_terms = [\"Eldrazi\"]")
             .expect("legacy section parses");
+        assert_eq!(s.spellbook.terms(), ["Eldrazi"]);
         let out = toml::to_string_pretty(&s).expect("serializes");
         assert!(
             out.contains("[[spellbook.entries]]"),

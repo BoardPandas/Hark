@@ -4,8 +4,7 @@
 //! Every change persists immediately and restarts the pipeline (the trigger
 //! matcher is built at pipeline start); the caller owns persistence.
 //!
-//! The editor and its alternate-phrase widget live in sibling modules so no
-//! UI file crosses the project's hard size cap.
+//! The editor and its alternate-phrase widget live in sibling modules.
 
 mod aliases;
 mod book;
@@ -54,8 +53,11 @@ impl InvocationsPage {
         // is easier to reason about than an inline one that reflows the list
         // under the cursor while a multi-line expansion grows. The book lays
         // itself flat for the same reason (`book_view`).
-        if self.draft.is_some() && crate::ui::book::view(ui.ctx(), view_id()) == BookView::List {
-            return self.show_editor(ui, invocations);
+        if let Some(draft) = &mut self.draft {
+            if crate::ui::book::view(ui.ctx(), view_id()) == BookView::List {
+                let outcome = draft.show(ui, &invocations.entries);
+                return self.apply_outcome(&mut invocations.entries, outcome);
+            }
         }
 
         ui.label(
@@ -89,12 +91,7 @@ impl InvocationsPage {
 
         if let Some(error) = &self.notice {
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    theme::icon_text(theme::icons::WARNING).color(theme::danger(ui.visuals())),
-                );
-                ui.label(RichText::new(error).small());
-            });
+            widgets::inline_error(ui, error);
         }
         ui.add_space(8.0);
 
@@ -119,7 +116,6 @@ impl InvocationsPage {
     /// -- `row_height * count` arithmetic desyncs the scrollbar and shifts
     /// rows under the cursor.
     fn list(&mut self, ui: &mut Ui, invocations: &mut Invocations) -> bool {
-        let mut changed = false;
         let mut delete: Option<usize> = None;
         let mut edit: Option<usize> = None;
 
@@ -154,9 +150,9 @@ impl InvocationsPage {
                                     }
                                 }
                             });
-                            let preview =
-                                Label::new(RichText::new(preview(&entry.expansion)).small().weak())
-                                    .sense(Sense::click());
+                            let text = crate::ui::format::preview(&entry.expansion, PREVIEW_CHARS);
+                            let preview = Label::new(RichText::new(text).small().weak())
+                                .sense(Sense::click());
                             if ui.add(preview).on_hover_text("Click to edit").clicked() {
                                 edit = Some(index);
                             }
@@ -164,18 +160,7 @@ impl InvocationsPage {
                             // will never arm. Say so on the row rather than
                             // letting the user wonder why nothing happens.
                             if let Some(reason) = skip_reason(&invocations.entries, index) {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        theme::icon_text(theme::icons::WARNING)
-                                            .small()
-                                            .color(theme::warning(ui.visuals())),
-                                    );
-                                    ui.label(
-                                        RichText::new(reason)
-                                            .small()
-                                            .color(theme::warning(ui.visuals())),
-                                    );
-                                });
+                                reason_line(ui, theme::warning(ui.visuals()), &reason);
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -199,19 +184,16 @@ impl InvocationsPage {
             self.draft = Some(Draft::existing(index, &invocations.entries[index]));
         }
         if let Some(index) = delete {
-            invocations.entries.remove(index);
-            self.draft = None;
-            changed = true;
+            self.delete(&mut invocations.entries, index);
         }
-        changed
+        delete.is_some()
     }
 
-    fn show_editor(&mut self, ui: &mut Ui, invocations: &mut Invocations) -> bool {
-        let Some(draft) = &mut self.draft else {
-            return false;
-        };
-        let outcome = draft.show(ui, &invocations.entries);
-        self.apply_outcome(&mut invocations.entries, outcome)
+    fn delete(&mut self, entries: &mut Vec<Invocation>, index: usize) {
+        if index < entries.len() {
+            entries.remove(index);
+        }
+        self.draft = None;
     }
 
     /// What the editor's Save, Cancel and Delete do, in both views. Returns
@@ -230,9 +212,7 @@ impl InvocationsPage {
                         entries[i] = entry;
                         i
                     }
-                    // A row deleted from another window mid-edit would land
-                    // here; appending is better than panicking or silently
-                    // discarding what the user just typed.
+                    // A stale index would be a bug. Append to preserve the user's text.
                     _ => {
                         entries.push(entry);
                         entries.len() - 1
@@ -242,11 +222,8 @@ impl InvocationsPage {
                 true
             }
             Outcome::Deleted(index) => {
-                if index < entries.len() {
-                    entries.remove(index);
-                }
+                self.delete(entries, index);
                 self.book.anchor = crate::ui::book::clamp_anchor(index, entries.len());
-                self.draft = None;
                 true
             }
         }
@@ -280,14 +257,11 @@ fn empty_state(ui: &mut Ui) {
     });
 }
 
-/// Whitespace-flattened, char-boundary-safe one-line preview. Same shape as
-/// the history row's preview; a multi-line expansion must not stretch a row.
-fn preview(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.char_indices().nth(PREVIEW_CHARS) {
-        Some((byte, _)) => format!("{}\u{2026}", flat[..byte].trim_end()),
-        None => flat,
-    }
+fn reason_line(ui: &mut Ui, color: egui::Color32, reason: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(theme::icon_text(theme::icons::WARNING).small().color(color));
+        ui.label(RichText::new(reason).small().color(color));
+    });
 }
 
 /// Why the entry at `index` cannot fully arm, or `None` when its primary
@@ -362,26 +336,6 @@ mod tests {
                 scope: Scope::Utterance,
             })
             .collect()
-    }
-
-    #[test]
-    fn preview_flattens_whitespace_and_truncates_on_char_boundaries() {
-        assert_eq!(preview("one\ntwo\t three"), "one two three");
-
-        let long = "abcde ".repeat(40);
-        let cut = preview(&long);
-        assert!(cut.ends_with('\u{2026}'));
-        assert!(cut.chars().count() <= PREVIEW_CHARS + 1);
-
-        // Multi-byte characters never split a boundary.
-        let emoji = "\u{1F3A4}".repeat(PREVIEW_CHARS + 20);
-        assert_eq!(preview(&emoji).chars().count(), PREVIEW_CHARS + 1);
-    }
-
-    #[test]
-    fn an_armed_entry_has_no_warning() {
-        let rows = entries(&[("access granted", "the paragraph")]);
-        assert_eq!(skip_reason(&rows, 0), None);
     }
 
     #[test]

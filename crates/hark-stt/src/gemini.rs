@@ -1,26 +1,13 @@
 //! The Gemini adapter: one `POST {base_url}/interactions` that returns BOTH a
 //! verbatim transcript and a cleaned rewrite of it, as structured JSON.
 //!
-//! Why this is its own adapter and not another `SttProvider`: every other
-//! provider does exactly one job, and the pipeline pays two sequential round
-//! trips when cleanup is on (STT POST, then chat POST). Gemini can do both in
-//! one call, which is the only change on the table that removes a whole round
-//! trip from release-to-inject rather than shaving milliseconds off one.
-//!
-//! The price is that an LLM transcribing is not an ASR: it can paraphrase,
-//! silently "improve" what was said, or answer the audio instead of
-//! transcribing it. That is exactly what `voice::over_expanded` exists to
-//! catch, and a fused call would normally destroy the raw transcript it needs
-//! to compare against — so this adapter asks for `{raw, cleaned}` and returns
-//! both. The caller keeps its ground truth and the guardrail keeps working.
+//! The model can paraphrase or answer a spoken request. Returning both
+//! `raw` and `cleaned` lets callers compare a rewrite with the transcript.
 //!
 //! Contract notes (verified 2026-07-22, re-check before relying on them):
 //! - `POST https://generativelanguage.googleapis.com/v1beta/interactions`,
 //!   auth via the `x-goog-api-key` header (no Bearer, no OAuth, no service
 //!   account) — the same paste-one-key BYOK shape as OpenAI.
-//! - The Interactions API took breaking changes in May 2026 (`outputs` ->
-//!   `steps`, polymorphic `response_format`). [`API_REVISION`] pins the
-//!   revision so a future break surfaces as a deliberate bump here.
 //! - Inline audio rides `input[]` as `{type:"audio", data:<base64>,
 //!   mime_type:"audio/wav"}`, 20 MB total request cap.
 //!
@@ -50,10 +37,7 @@ pub fn interactions_url(base_url: &str) -> String {
     format!("{}/interactions", base_url.trim_end_matches('/'))
 }
 
-/// The transcript pair from one fused call. `raw` is the verbatim transcript
-/// (the ground truth the spellbook corrector and `over_expanded` both need);
-/// `cleaned` is the same utterance rewritten in the configured voice, and is
-/// `None` when no cleanup instruction was configured.
+/// The verbatim transcript and an optional rewrite in the configured voice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FusedText {
     pub raw: String,
@@ -241,9 +225,8 @@ pub fn extract_output_text(body: &serde_json::Value) -> Option<String> {
 /// then the model's structured output, which arrives as a JSON *string*
 /// inside the text content rather than as a nested object.
 ///
-/// `expect_cleanup` reflects whether a cleanup instruction was configured; a
-/// `cleaned` that merely echoes `raw` collapses to `None` so the caller does
-/// not run a pointless expansion check or store a duplicate.
+/// Return a rewrite only when cleanup was requested and `cleaned` contains
+/// nonblank text that differs from `raw`.
 pub fn parse_response(
     provider: &str,
     body: &str,

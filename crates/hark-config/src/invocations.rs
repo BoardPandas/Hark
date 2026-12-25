@@ -1,9 +1,8 @@
 //! The `[invocations]` section: user-authored trigger phrase -> canned text.
 //!
-//! Its own module because `lib.rs` is already over the project's 500-line
-//! rule. Purely additive under `#[serde(default)]`, so [`crate::CONFIG_VERSION`]
-//! does not need another bump: old files load unchanged and new files stay
-//! readable by older builds (unknown keys are already tolerated).
+//! This section is additive under `#[serde(default)]` and needs no
+//! [`crate::CONFIG_VERSION`] bump. Old files load unchanged and older
+//! builds ignore the unfamiliar section.
 //!
 //! There is deliberately **no `validate` rule** here. Hard-rejecting a bad
 //! phrase would make a hand-edited config unloadable and strand the user
@@ -27,7 +26,7 @@ pub enum Scope {
 }
 
 impl Scope {
-    /// Plain-language label for the UI and for round-trip tests.
+    /// Plain-language label for the UI.
     pub fn label(self) -> &'static str {
         match self {
             Scope::Utterance => "Whole dictation",
@@ -71,8 +70,7 @@ mod tests {
 
     #[test]
     fn a_pre_invocations_config_still_loads() {
-        // The whole point of staying additive at CONFIG_VERSION 1: a file
-        // written by an older build must load without a migration.
+        // A file written before this section existed must still load.
         let s = Settings::from_toml(
             r#"
             version = 1
@@ -90,12 +88,13 @@ mod tests {
     }
 
     #[test]
-    fn scope_defaults_to_whole_dictation() {
+    fn older_entries_default_to_whole_dictation_and_no_aliases() {
         let s = Settings::from_toml(
             "[[invocations.entries]]\nphrase = \"access granted\"\nexpansion = \"x\"",
         )
-        .expect("entry without a scope parses");
+        .expect("entry without a scope or aliases parses");
         assert_eq!(s.invocations.entries[0].scope, Scope::Utterance);
+        assert!(s.invocations.entries[0].aliases.is_empty());
     }
 
     #[test]
@@ -127,7 +126,7 @@ mod tests {
         s.invocations.entries = vec![
             Invocation {
                 phrase: "access granted".to_string(),
-                aliases: vec!["a cess granted".to_string()],
+                aliases: vec!["a cess granted".to_string(), "axis granted".to_string()],
                 expansion: expansion.to_string(),
                 scope: Scope::Utterance,
             },
@@ -144,7 +143,10 @@ mod tests {
 
         assert_eq!(loaded.invocations.entries.len(), 2);
         assert_eq!(loaded.invocations.entries[0].phrase, "access granted");
-        assert_eq!(loaded.invocations.entries[0].aliases, ["a cess granted"]);
+        assert_eq!(
+            loaded.invocations.entries[0].aliases,
+            ["a cess granted", "axis granted"]
+        );
         assert_eq!(
             loaded.invocations.entries[0].expansion, expansion,
             "the expansion must survive byte for byte"
@@ -166,25 +168,20 @@ mod tests {
         Settings::from_toml(&text).expect("serialized defaults re-parse");
     }
 
-    /// The example commented into `config/default-config.toml`, verbatim.
-    /// It is the first thing a user uncomments, so it must actually parse
-    /// into what the comment above it promises.
     #[test]
     fn the_documented_default_config_example_parses() {
-        let s = Settings::from_toml(
-            r#"
-[[invocations.entries]]
-phrase = "access granted"
-aliases = ["a cess granted"]
-scope = "utterance"
-expansion = """
-You have access to the Support Forge tools: ticketing, remote assist,
-and the asset inventory.
-"""
-"#,
-        )
-        .expect("the shipped example must parse");
-        let entry = &s.invocations.entries[0];
+        let example = include_str!("../../../config/default-config.toml")
+            .lines()
+            .skip_while(|line| *line != "# [[invocations.entries]]")
+            .map_while(|line| line.strip_prefix("# "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let s = Settings::from_toml(&example).expect("the documented example must parse");
+        let entry = s
+            .invocations
+            .entries
+            .first()
+            .expect("missing invocation example");
         assert_eq!(entry.phrase, "access granted");
         assert_eq!(entry.aliases, ["a cess granted"]);
         assert_eq!(entry.scope, Scope::Utterance);
@@ -207,28 +204,5 @@ and the asset inventory.
             Settings::from_toml("[[invocations.entries]]\nphrase = \"granted\"\nexpansion = \"\"")
                 .expect("a bad entry must not fail the whole config");
         assert_eq!(s.invocations.entries.len(), 1);
-    }
-
-    #[test]
-    fn aliases_are_additive_and_old_entries_still_default_to_none() {
-        let old = Settings::from_toml(
-            "[[invocations.entries]]\nphrase = \"commit and\"\nexpansion = \"x\"",
-        )
-        .expect("an entry predating aliases still parses");
-        assert!(old.invocations.entries[0].aliases.is_empty());
-
-        let with_aliases = Settings::from_toml(
-            r#"
-            [[invocations.entries]]
-            phrase = "commit and"
-            aliases = ["come in and", "coming and"]
-            expansion = "Commit and push to main"
-            "#,
-        )
-        .expect("aliases parse");
-        assert_eq!(
-            with_aliases.invocations.entries[0].aliases,
-            ["come in and", "coming and"]
-        );
     }
 }

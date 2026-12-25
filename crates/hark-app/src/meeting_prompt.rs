@@ -38,6 +38,10 @@ use std::time::{Duration, Instant};
 /// The window's title, which is also how Win32 finds it (`win::place` looks
 /// it up by this exact string).
 const TITLE: &str = "Hark meeting prompt";
+#[cfg(windows)]
+static WIN_TITLE: std::sync::LazyLock<windows::core::HSTRING> =
+    std::sync::LazyLock::new(|| TITLE.into());
+
 /// The size before the first paint has measured the content: close, so the
 /// first prompt rarely needs a resize, but the measurement is what counts.
 const SIZE: egui::Vec2 = egui::vec2(theme::PROMPT_WIDTH, 168.0);
@@ -126,8 +130,6 @@ impl PromptWindow {
                     theme::accent_fill(&ctx.global_style().visuals),
                 );
             }
-            #[cfg(target_os = "macos")]
-            crate::macos::place_overlay(TITLE, true);
             #[cfg(not(target_os = "macos"))]
             ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Visible(true));
             ctx.request_repaint_of(viewport_id());
@@ -243,7 +245,7 @@ fn paint(ui: &mut egui::Ui, shared: &Mutex<Shared>) {
             log::info!("meeting prompt: resized to fit its content");
             win::place(ctx.zoom_factor(), size, theme::accent_fill(ui.visuals()));
         } else if raise {
-            win::raise();
+            crate::overlay::raise(&WIN_TITLE, "meeting prompt");
         }
     }
     #[cfg(not(windows))]
@@ -346,32 +348,19 @@ fn card(ui: &mut egui::Ui, name: &str, left: Duration, reply: &mut Option<Reply>
 
 #[cfg(windows)]
 mod win {
-    use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::Foundation::{COLORREF, POINT};
     use windows::Win32::Graphics::Dwm::{
         DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
         DWM_WINDOW_CORNER_PREFERENCE,
     };
-    use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
-    };
-    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-        SWP_NOSIZE,
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
     };
 
     /// Distance from the work area's bottom-right corner, in logical points.
     const MARGIN: f32 = 16.0;
-
-    fn find() -> Option<HWND> {
-        // SAFETY: a plain lookup by our own unique window title.
-        match unsafe { FindWindowW(PCWSTR::null(), w!("Hark meeting prompt")) } {
-            Ok(hwnd) if !hwnd.is_invalid() => Some(hwnd),
-            _ => None,
-        }
-    }
 
     /// Strip the frame, then move and size the window (`size` in points) to
     /// the bottom-right of the primary monitor's work area (taskbar
@@ -380,33 +369,23 @@ mod win {
     /// the monitor the window currently sits on, which is wrong the moment it
     /// moves to another.
     pub(super) fn place(zoom: f32, size: egui::Vec2, border: egui::Color32) {
-        let Some(hwnd) = find() else {
+        let Some(hwnd) = crate::overlay::find_window(&super::WIN_TITLE) else {
             log::warn!("meeting prompt: its window does not exist yet; not placed");
             return;
         };
         crate::overlay::strip_frame_styles(hwnd);
         round(hwnd, border);
 
-        // SAFETY (this block and the two below): plain Win32 getters. The
-        // primary monitor's top-left corner is (0, 0) by definition, and every
-        // out-param is a fully initialized local.
+        // SAFETY: the primary monitor's top-left corner is (0, 0).
         let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
+        let (work, dpi_x) = match crate::overlay::work_area(monitor) {
+            Ok(area) => area,
+            Err(reason) => {
+                log::warn!("meeting prompt: {reason}; not placed");
+                return;
+            }
         };
-        if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-            log::warn!("meeting prompt: no monitor information; not placed");
-            return;
-        }
-        let (mut dpi_x, mut dpi_y) = (96_u32, 96_u32);
-        if unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.is_err()
-        {
-            log::warn!("meeting prompt: no monitor DPI; not placed");
-            return;
-        }
         let scale = zoom * dpi_x as f32 / 96.0;
-        let work = info.rcWork;
         let (w, h) = (
             (size.x * scale).round() as i32,
             (size.y * scale).round() as i32,
@@ -466,31 +445,6 @@ mod win {
         };
         if let Err(e) = set {
             log::debug!("meeting prompt: square corners ({e})");
-        }
-    }
-
-    /// Put the prompt back at the top of the always-on-top band, where a
-    /// topmost window opened after it would otherwise cover it. Z-order only:
-    /// it neither moves, resizes, nor activates the window.
-    pub(super) fn raise() {
-        let Some(hwnd) = find() else {
-            return;
-        };
-        // SAFETY: restacking our own window; NOACTIVATE keeps the focus on
-        // the meeting app.
-        let raised = unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
-            )
-        };
-        if let Err(e) = raised {
-            log::warn!("meeting prompt: could not be kept on top ({e})");
         }
     }
 }

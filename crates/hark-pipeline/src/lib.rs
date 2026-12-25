@@ -24,8 +24,9 @@ mod worker;
 pub use events::{DictationRecord, FailStage, PipelineEvent};
 pub use hark_audio::LevelMeter;
 pub use input::DictationInput;
+pub use plan::cleanup_config;
 pub use retry::should_retry;
-pub use route::{batch_stt_route, provider_config, stt_route};
+pub use route::{batch_stt_route, meeting_chunk_config, provider_config, stt_route};
 pub use state::{advance, Action, Event, PipelineState};
 
 use hark_config::Settings;
@@ -35,7 +36,6 @@ use plan::{
     speech_prewarm_url, window_params,
 };
 use route::fallback_config;
-pub(crate) use route::meeting_chunk_config;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::sync::Arc;

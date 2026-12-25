@@ -142,7 +142,7 @@ pub fn show(ui: &mut Ui) {
     let (message, detail) = match &slot {
         Undelivered::Text(text) => (
             "Your last dictation could not be pasted.",
-            Some(preview(text)),
+            Some(crate::ui::format::preview(text, super::row::PREVIEW_CHARS)),
         ),
         Undelivered::Audio { retrying: false } => {
             ("Your last dictation could not be transcribed.", None)
@@ -194,17 +194,6 @@ pub fn show(ui: &mut Ui) {
         });
     });
     ui.add_space(theme::ROW_GAP);
-}
-
-/// A short, single-line look at the text so the user can tell which dictation
-/// this is. The full text goes out through Copy.
-fn preview(text: &str) -> String {
-    const CHARS: usize = 160;
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.char_indices().nth(CHARS) {
-        Some((byte, _)) => format!("{}…", flat[..byte].trim_end()),
-        None => flat,
-    }
 }
 
 #[cfg(test)]
@@ -362,14 +351,5 @@ mod tests {
         recovery.observe(&not_pasted("words"));
         recovery.retry();
         assert_eq!(recovery.take_request(), None, "text has no retry");
-    }
-
-    #[test]
-    fn the_preview_is_one_short_line() {
-        assert_eq!(preview("one\ntwo   three"), "one two three");
-        let long = "word ".repeat(100);
-        let cut = preview(&long);
-        assert!(cut.ends_with('…'));
-        assert!(cut.chars().count() <= 161, "one line, not the whole text");
     }
 }

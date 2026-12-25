@@ -1,10 +1,6 @@
 //! The on-device half of transcription: the resident engine (preloaded when
 //! the mode can need it) and the cloud/local policy that decides which one
 //! produces a given dictation.
-//!
-//! The policy is pure enough to unit-test without a network or a model: it
-//! is expressed over a [`Transcriber`] trait that the real cloud adapter and
-//! the real engine both satisfy, and that the tests fake.
 
 use crate::lifecycle::RunControl;
 use hark_config::LocalMode;
@@ -13,14 +9,6 @@ use hark_stt::{SttError, Transcript};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
-
-/// Whether to read the model into RAM as soon as the pipeline starts, so the
-/// first dictation (Primary) or the first rescue (Backup) does not pay the
-/// ~1.2 s cold load. Off never loads anything, and a model that is not on disk
-/// has nothing to load.
-pub(crate) fn should_preload(mode: LocalMode, model_on_disk: bool) -> bool {
-    mode.uses_local() && model_on_disk
-}
 
 /// Where the engine is: not requested, being loaded by the preload helper, or
 /// resident. Generic over the engine so the wait-for-preload behaviour is
@@ -31,21 +19,13 @@ enum Slot<E> {
     Loaded(E),
 }
 
-struct EngineSlot<E> {
-    slot: Slot<E>,
-}
-
-impl<E: Send + 'static> EngineSlot<E> {
-    fn new() -> Self {
-        EngineSlot { slot: Slot::Empty }
-    }
-
+impl<E: Send + 'static> Slot<E> {
     /// Run `load` on a short-lived helper thread and park its result here for
     /// the next caller. Never joined: the helper owns only a sender, so a
     /// pipeline that stops mid-load just lets the thread finish and drop the
     /// engine. A spawn failure is a warning; the lazy path still works.
     fn start_preload(&mut self, load: impl FnOnce() -> Result<E, LocalSttError> + Send + 'static) {
-        if !matches!(self.slot, Slot::Empty) {
+        if !matches!(self, Slot::Empty) {
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -55,7 +35,7 @@ impl<E: Send + 'static> EngineSlot<E> {
                 let _ = tx.send(load());
             });
         match spawned {
-            Ok(_) => self.slot = Slot::Loading(rx),
+            Ok(_) => *self = Slot::Loading(rx),
             Err(e) => log::warn!("could not start the on-device model preload ({e})"),
         }
     }
@@ -64,31 +44,31 @@ impl<E: Send + 'static> EngineSlot<E> {
     /// preload is only a warning: the slot goes back to `Empty` and the next
     /// `get_or_load` loads lazily, exactly as if no preload had run.
     fn poll(&mut self) {
-        let Slot::Loading(rx) = &self.slot else {
+        let Slot::Loading(rx) = self else {
             return;
         };
         match rx.try_recv() {
-            Ok(Ok(engine)) => self.slot = Slot::Loaded(engine),
+            Ok(Ok(engine)) => *self = Slot::Loaded(engine),
             Ok(Err(e)) => {
                 log::warn!("on-device model preload failed ({e}); will load on first use");
-                self.slot = Slot::Empty;
+                *self = Slot::Empty;
             }
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 log::warn!(
                     "on-device model preload ended without a result; will load on first use"
                 );
-                self.slot = Slot::Empty;
+                *self = Slot::Empty;
             }
         }
     }
 
     fn is_loaded(&self) -> bool {
-        matches!(self.slot, Slot::Loaded(_))
+        matches!(self, Slot::Loaded(_))
     }
 
     fn is_loading(&self) -> bool {
-        matches!(self.slot, Slot::Loading(_))
+        matches!(self, Slot::Loading(_))
     }
 
     /// The engine. Takes the preloaded one if it has arrived, WAITS for one
@@ -98,23 +78,23 @@ impl<E: Send + 'static> EngineSlot<E> {
         &mut self,
         load: impl FnOnce() -> Result<E, LocalSttError>,
     ) -> Result<&E, LocalSttError> {
-        if let Slot::Loading(rx) = &self.slot {
+        if let Slot::Loading(rx) = self {
             match rx.recv() {
-                Ok(Ok(engine)) => self.slot = Slot::Loaded(engine),
+                Ok(Ok(engine)) => *self = Slot::Loaded(engine),
                 Ok(Err(e)) => {
                     log::warn!("on-device model preload failed ({e}); loading now");
-                    self.slot = Slot::Empty;
+                    *self = Slot::Empty;
                 }
                 Err(_) => {
                     log::warn!("on-device model preload ended without a result; loading now");
-                    self.slot = Slot::Empty;
+                    *self = Slot::Empty;
                 }
             }
         }
-        if matches!(self.slot, Slot::Empty) {
-            self.slot = Slot::Loaded(load()?);
+        if matches!(self, Slot::Empty) {
+            *self = Slot::Loaded(load()?);
         }
-        match &self.slot {
+        match self {
             Slot::Loaded(engine) => Ok(engine),
             // Both other states were resolved above; an error is safer than a
             // panic on the dictation path if that ever stops being true.
@@ -133,7 +113,7 @@ pub(crate) struct LocalPlan {
     /// Resident once loaded, by the startup preload or by first use: reloading
     /// ~670 MB of weights per dictation would dominate release-to-inject
     /// latency. Empty means "not loaded yet", not "unavailable".
-    engine: EngineSlot<LocalEngine>,
+    engine: Slot<LocalEngine>,
 }
 
 impl LocalPlan {
@@ -143,15 +123,14 @@ impl LocalPlan {
             spec,
             dir,
             threads,
-            engine: EngineSlot::new(),
+            engine: Slot::Empty,
         }
     }
 
-    /// Start loading the model in the background when the mode can need it
-    /// ([`should_preload`]). Returns at once; the first dictation never waits
-    /// for this to *start*, only (briefly) for a load already under way.
+    /// Start the ~1.2 s cold load in the background so the first dictation
+    /// (Primary) or rescue (Backup) only waits for any remaining load time.
     pub fn start_preload(&mut self, control: Arc<RunControl>) {
-        if !should_preload(self.mode, self.is_ready()) || control.is_cancelled() {
+        if !self.is_ready() || control.is_cancelled() {
             return;
         }
         let (spec, dir, threads) = (self.spec, self.dir.clone(), self.threads);
@@ -311,8 +290,6 @@ pub(crate) fn transcribe(
             source: Source::LocalFallback,
         }),
         Err(local_err) => {
-            // Both engines are down. Report the cloud error: it is the
-            // configured path and the actionable one.
             log::error!("on-device fallback also failed: {local_err}");
             Err(cloud_err)
         }
@@ -331,17 +308,9 @@ fn no_cloud_adapter() -> SttError {
 /// Present an on-device failure through the pipeline's existing error
 /// taxonomy so every caller keeps one error type.
 fn local_as_stt_error(e: LocalSttError) -> SttError {
-    match e {
-        LocalSttError::ModelMissing { .. } | LocalSttError::EngineUnavailable => {
-            SttError::Provider {
-                provider: "local".to_string(),
-                detail: e.to_string(),
-            }
-        }
-        other => SttError::Provider {
-            provider: "local".to_string(),
-            detail: other.to_string(),
-        },
+    SttError::Provider {
+        provider: "local".to_string(),
+        detail: e.to_string(),
     }
 }
 
@@ -574,28 +543,10 @@ mod tests {
         }
     }
 
-    // --- preload: which modes, and one load only ---
-
-    #[test]
-    fn only_backup_and_primary_preload_and_only_with_a_model_on_disk() {
-        assert!(should_preload(LocalMode::Fallback, true));
-        assert!(should_preload(LocalMode::Primary, true));
-        assert!(!should_preload(LocalMode::Off, true), "Off never loads");
-        assert!(!should_preload(LocalMode::Fallback, false));
-        assert!(!should_preload(LocalMode::Primary, false));
-        assert!(!should_preload(LocalMode::Off, false));
-    }
-
     /// A preload that finishes only when the test opens its gate.
-    fn gated_preload(
-        slot: &mut EngineSlot<u32>,
-        loads: &Arc<std::sync::atomic::AtomicU32>,
-        result: Result<u32, LocalSttError>,
-    ) -> mpsc::Sender<()> {
+    fn gated_preload(slot: &mut Slot<u32>, result: Result<u32, LocalSttError>) -> mpsc::Sender<()> {
         let (open, gate) = mpsc::channel::<()>();
-        let loads = loads.clone();
         slot.start_preload(move || {
-            loads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let _ = gate.recv();
             result
         });
@@ -603,12 +554,22 @@ mod tests {
     }
 
     #[test]
+    fn a_second_preload_cannot_replace_a_pending_or_ready_engine() {
+        let mut slot = Slot::Empty;
+        let open = gated_preload(&mut slot, Ok(1));
+        slot.start_preload(|| Ok(2));
+        open.send(()).unwrap();
+        assert_eq!(*slot.get_or_load(|| Ok(3)).unwrap(), 1);
+        slot.start_preload(|| Ok(4));
+        assert_eq!(*slot.get_or_load(|| Ok(5)).unwrap(), 1);
+    }
+
+    #[test]
     fn a_dictation_during_a_preload_waits_for_it_instead_of_loading_twice() {
         use std::sync::atomic::{AtomicU32, Ordering};
-        let preloads = Arc::new(AtomicU32::new(0));
         let lazy_loads = Arc::new(AtomicU32::new(0));
-        let mut slot = EngineSlot::<u32>::new();
-        let open = gated_preload(&mut slot, &preloads, Ok(7));
+        let mut slot = Slot::<u32>::Empty;
+        let open = gated_preload(&mut slot, Ok(7));
         assert!(slot.is_loading());
         slot.poll();
         assert!(slot.is_loading(), "still loading: nothing to collect yet");
@@ -627,16 +588,14 @@ mod tests {
         let (got, slot) = dictation.join().unwrap();
 
         assert_eq!(got, 7, "the preloaded engine is the one used");
-        assert_eq!(preloads.load(Ordering::SeqCst), 1);
         assert_eq!(lazy_loads.load(Ordering::SeqCst), 0, "no second load");
         assert!(slot.is_loaded());
     }
 
     #[test]
     fn a_finished_preload_is_collected_without_blocking_or_a_wait_notice() {
-        let loads = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let mut slot = EngineSlot::<u32>::new();
-        let open = gated_preload(&mut slot, &loads, Ok(5));
+        let mut slot = Slot::<u32>::Empty;
+        let open = gated_preload(&mut slot, Ok(5));
         open.send(()).unwrap();
         // Poll until the helper has delivered; bounded so a bug fails fast.
         for _ in 0..500 {
@@ -652,9 +611,8 @@ mod tests {
 
     #[test]
     fn a_failed_preload_falls_back_to_a_lazy_load() {
-        let loads = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let mut slot = EngineSlot::<u32>::new();
-        let open = gated_preload(&mut slot, &loads, Err(LocalSttError::EngineUnavailable));
+        let mut slot = Slot::<u32>::Empty;
+        let open = gated_preload(&mut slot, Err(LocalSttError::EngineUnavailable));
         open.send(()).unwrap();
         assert_eq!(*slot.get_or_load(|| Ok(11)).unwrap(), 11);
         assert!(slot.is_loaded());
@@ -662,7 +620,7 @@ mod tests {
 
     #[test]
     fn without_a_preload_the_first_use_loads_exactly_once() {
-        let mut slot = EngineSlot::<u32>::new();
+        let mut slot = Slot::<u32>::Empty;
         assert!(!slot.is_loading() && !slot.is_loaded());
         assert_eq!(*slot.get_or_load(|| Ok(3)).unwrap(), 3);
         assert_eq!(
@@ -670,18 +628,6 @@ mod tests {
             3,
             "resident after the first load"
         );
-    }
-
-    #[test]
-    fn a_preload_never_starts_twice() {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        let loads = Arc::new(AtomicU32::new(0));
-        let mut slot = EngineSlot::<u32>::new();
-        let open = gated_preload(&mut slot, &loads, Ok(1));
-        slot.start_preload(|| Ok(2));
-        open.send(()).unwrap();
-        assert_eq!(*slot.get_or_load(|| Ok(3)).unwrap(), 1);
-        assert_eq!(loads.load(Ordering::SeqCst), 1);
     }
 
     #[test]

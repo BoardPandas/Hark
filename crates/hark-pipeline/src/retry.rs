@@ -6,10 +6,9 @@
 
 use hark_stt::SttError;
 
-/// `hark-stt`'s transport mapping prefixes connect-class failures (DNS,
-/// refused, unreachable, TLS setup) with this marker in `SttError::Http`.
-/// That crate is frozen; the contract test below pins the string against its
-/// live behavior so drift is caught at test time, not in production.
+/// [`hark_stt::error_for_transport`] prefixes the `SttError::Http` detail
+/// with this marker for connection failures (DNS, refused, unreachable,
+/// TLS setup). The contract test below pins the prefix.
 const CONNECT_CLASS_PREFIX: &str = "connect failed";
 
 /// True only for `Timeout` and connect-class `Http`. Everything else (Auth,

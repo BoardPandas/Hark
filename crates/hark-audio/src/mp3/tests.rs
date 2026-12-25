@@ -1,8 +1,7 @@
 use super::*;
 use std::f64::consts::PI;
 
-/// A 1 s tone (short enough to keep the suite fast) at `amp` of full
-/// scale.
+/// A sine tone at `amp` of full scale.
 fn tone(seconds: f64, freq_hz: f64, amp: f64) -> Vec<i16> {
     let n = (spool::SPOOL_RATE as f64 * seconds) as usize;
     (0..n)
@@ -32,6 +31,12 @@ fn dbfs(x: f64) -> f64 {
     } else {
         20.0 * (x / i16::MAX as f64).log10()
     }
+}
+
+fn tmp_path_for(out: &Path) -> PathBuf {
+    let mut name = out.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    out.with_file_name(name)
 }
 
 fn write_spool(path: &Path, samples: &[i16]) {
@@ -66,11 +71,8 @@ fn archive_keeps_channels_independent_not_joint_stereo() {
         dbfs(rms(&l))
     );
     assert!(
-        dbfs(rms(&r)) < -60.0,
-        "STEREO mode must keep the silent (them) side silent, got {} dBFS \
-         (JOINT_STEREO would leak the tone in at about -96 dBFS, but this \
-         checks against real crosstalk, not the encoder's noise floor)",
-        dbfs(rms(&r))
+        r == quiet,
+        "STEREO must preserve every silent sample at digital zero"
     );
 }
 
@@ -165,10 +167,7 @@ fn truncated_mp3_fails_verify() {
     // duration far outside the 1 s tolerance, not just a little short.
     let me_samples = tone(3.0, 440.0, 0.4);
     let them_samples = tone(3.0, 550.0, 0.4);
-    let me = dir.path().join(spool::ME_FILE);
-    let them = dir.path().join(spool::THEM_FILE);
-    write_spool(&me, &me_samples);
-    write_spool(&them, &them_samples);
+    let (me, them) = meeting_dir_with(dir.path(), &me_samples, &them_samples);
     let expected = stereo::spool_pair_frames(&me, &them).expect("frames");
 
     let archive = dir.path().join(ARCHIVE_FILE);
@@ -199,20 +198,243 @@ fn recover_finishes_a_good_interrupted_compression() {
     let dir = tempfile::tempdir().expect("tempdir");
     let me_samples = tone(1.0, 440.0, 0.3);
     let them_samples = tone(1.0, 550.0, 0.3);
-    let me = dir.path().join(spool::ME_FILE);
-    let them = dir.path().join(spool::THEM_FILE);
-    write_spool(&me, &me_samples);
-    write_spool(&them, &them_samples);
+    let (me, them) = meeting_dir_with(dir.path(), &me_samples, &them_samples);
     // Simulate a crash between "rename to audio.mp3" and "delete the
     // WAVs": encode straight to the final name, leaving the WAVs in
     // place too.
     let archive = dir.path().join(ARCHIVE_FILE);
     encode_stereo_archive(&me, &them, &archive, None).expect("encode");
+    assert!(open_archive_reader(&archive, None).is_ok());
 
     let action = recover_meeting_dir(dir.path()).expect("recover");
     assert_eq!(action, RecoverAction::FinishedCompression);
     assert!(archive.exists());
     assert!(!me.exists() && !them.exists());
+}
+
+// The verified archive is renamed first. A crash or a sharing violation
+// during cleanup can leave only the shorter playback spool beside it.
+fn interrupted_cleanup(dir: &Path, key: Option<&AudioKey>) -> (PathBuf, PathBuf) {
+    let me = dir.join(spool::ME_FILE);
+    let them = dir.join(spool::THEM_FILE);
+    let archive = dir.join(ARCHIVE_FILE);
+    for (path, samples) in [
+        (&me, tone(3.0, 440.0, 0.3)),
+        (&them, tone(0.25, 550.0, 0.3)),
+    ] {
+        let mut writer = spool::SpoolWriter::create_with_key(path, key).unwrap();
+        writer.append(&samples).unwrap();
+        writer.close().unwrap();
+    }
+    encode_stereo_archive(&me, &them, &archive, key).unwrap();
+    std::fs::remove_file(me).unwrap();
+    (archive, them)
+}
+
+#[test]
+fn recovery_keeps_stereo_after_the_longer_spool_was_deleted() {
+    let key = AudioKey::new(1, [7; 32]);
+    for key in [None, Some(&key)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, them) = interrupted_cleanup(dir.path(), key);
+        if key.is_some() {
+            std::fs::write(tmp_path_for(&archive), b"interrupted retry").unwrap();
+            assert!(meeting_audio(dir.path()).is_none());
+        }
+        assert!(matches!(
+            meeting_audio_with_key(dir.path(), key),
+            Some(MeetingAudio::Archive(_))
+        ));
+        assert!(open_archive_reader(&archive, key).is_ok());
+        let original = std::fs::read(&archive).unwrap();
+        assert_eq!(
+            recover_meeting_dir_with_key(dir.path(), key).unwrap(),
+            RecoverAction::FinishedCompression
+        );
+        assert!(!them.exists());
+        assert_eq!(
+            recover_meeting_dir_with_key(dir.path(), key).unwrap(),
+            RecoverAction::None
+        );
+        assert!(std::fs::read(&archive).unwrap() == original);
+        let (left, right) = ArchiveDecoder::open_with_key(&archive, key)
+            .unwrap()
+            .decode_all()
+            .unwrap();
+        assert_eq!(left.len(), 48_000);
+        assert!(rms(&left[32_000..]) > 1000.0 && rms(&right[..4000]) > 1000.0);
+    }
+}
+
+#[test]
+fn refinish_cannot_overwrite_stereo_from_a_leftover_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (archive, _) = interrupted_cleanup(dir.path(), None);
+    let original = std::fs::read(&archive).unwrap();
+    assert_eq!(
+        compress_meeting_dir(dir.path()).unwrap(),
+        CompressOutcome::NothingToDo
+    );
+    assert!(std::fs::read(archive).unwrap() == original);
+}
+
+#[test]
+fn exports_and_final_pass_read_the_archive_during_partial_cleanup() {
+    let dir = tempfile::tempdir().unwrap();
+    interrupted_cleanup(dir.path(), None);
+    let source = meeting_audio(dir.path()).unwrap();
+    let (left, right) = stereo_chunks(&source).unwrap().next().unwrap().unwrap();
+    assert!(rms(&left) > 1000.0 && rms(&right) > 1000.0);
+    let out = dir.path().join("export.wav");
+    export_mono_wav(&source, &out).unwrap();
+    assert_eq!(hound::WavReader::open(&out).unwrap().duration(), 48_000);
+    assert_eq!(
+        export_excerpt_wav(&source, &out, 2000, 3000).unwrap(),
+        16_000
+    );
+}
+
+#[test]
+fn a_mono_export_cannot_replace_a_surviving_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    let (me, them) = meeting_dir_with(dir.path(), &tone(2.0, 440.0, 0.3), &[1000; 1600]);
+    let archive = dir.path().join(ARCHIVE_FILE);
+    export_mono_mp3(&meeting_audio(dir.path()).unwrap(), &archive).unwrap();
+    std::fs::remove_file(me).unwrap();
+    let (left, right) = ArchiveDecoder::open(&archive)
+        .unwrap()
+        .decode_all()
+        .unwrap();
+    assert_eq!(left.len(), 32_000);
+    assert!(left == right);
+
+    assert!(recover_meeting_dir(dir.path()).is_err());
+    assert!(them.exists() && archive.exists());
+    assert!(meeting_audio(dir.path()).is_none());
+    assert!(open_archive_reader(&archive, None).is_err());
+}
+
+#[test]
+fn recovery_preserves_ambiguous_lone_spool_and_archive_across_retries() {
+    for cut in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (archive, them) = interrupted_cleanup(dir.path(), None);
+        if cut {
+            // Still decodes for much longer than the surviving 250 ms WAV.
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&archive)
+                .unwrap();
+            file.set_len(file.metadata().unwrap().len() / 2).unwrap();
+        } else {
+            std::fs::remove_file(&them).unwrap();
+            write_spool(&them, &tone(3.25, 550.0, 0.3));
+        }
+        let original = std::fs::read(&archive).unwrap();
+        let spool = std::fs::read(&them).unwrap();
+        for _ in 0..2 {
+            assert!(recover_meeting_dir(dir.path()).is_err());
+            assert!(meeting_audio(dir.path()).is_none());
+            assert!(open_archive_reader(&archive, None).is_err());
+            assert_eq!(
+                compress_meeting_dir(dir.path()).unwrap(),
+                CompressOutcome::NothingToDo
+            );
+            assert!(std::fs::read(&archive).unwrap() == original);
+            assert!(std::fs::read(&them).unwrap() == spool);
+        }
+    }
+}
+
+#[test]
+fn missing_or_wrong_archive_key_preserves_both_sources() {
+    let key = AudioKey::new(1, [7; 32]);
+    let wrong = AudioKey::new(1, [8; 32]);
+    let dir = tempfile::tempdir().unwrap();
+    // A partially migrated directory can still have two readable plaintext WAVs.
+    let (me, them) = meeting_dir_with(dir.path(), &[1000; 1600], &[2000; 1600]);
+    let archive = dir.path().join(ARCHIVE_FILE);
+    encode_stereo_archive(&me, &them, &archive, Some(&key)).unwrap();
+    let original = std::fs::read(&archive).unwrap();
+    for unavailable in [None, Some(&wrong)] {
+        assert!(recover_meeting_dir_with_key(dir.path(), unavailable).is_err());
+        // A separate legacy migration must also reject the wrong key.
+        if let Some(key) = unavailable {
+            assert!(migrate_meeting_dir(dir.path(), key).is_err());
+            for path in [&me, &them] {
+                assert!(!hark_crypto::stream::is_encrypted_file(path).unwrap());
+            }
+        }
+        assert_eq!(
+            compress_meeting_dir_with_key(dir.path(), unavailable).unwrap(),
+            CompressOutcome::NothingToDo
+        );
+        assert!(std::fs::read(&archive).unwrap() == original);
+        assert!(me.exists() && them.exists());
+    }
+    assert_eq!(
+        recover_meeting_dir_with_key(dir.path(), Some(&key)).unwrap(),
+        RecoverAction::FinishedCompression
+    );
+}
+
+#[test]
+fn incomplete_sources_cannot_justify_discarding_an_undecodable_archive() {
+    let key = AudioKey::new(1, [7; 32]);
+    let dir = tempfile::tempdir().unwrap();
+    let (me, them) = meeting_dir_with(dir.path(), &[1000; 20_000], &[2000; 1600]);
+    migrate_meeting_dir(dir.path(), &key).unwrap();
+    let archive = dir.path().join(ARCHIVE_FILE);
+    std::fs::write(&archive, b"not an MP3").unwrap();
+
+    // Opening the stream and checking the length still succeeds: only
+    // reading the earlier chunk exposes the damage.
+    let mut bytes = std::fs::read(&me).unwrap();
+    bytes[SPOOL_CHUNK_SIZE + 1024] ^= 1;
+    std::fs::write(&me, &bytes).unwrap();
+    assert_eq!(
+        spool::sample_count_with_key(&me, Some(&key)).unwrap(),
+        20_000
+    );
+    assert!(recover_meeting_dir_with_key(dir.path(), Some(&key)).is_err());
+    assert!(std::fs::read(&me).unwrap() == bytes);
+    assert!(them.exists() && archive.exists());
+
+    std::fs::remove_file(&me).unwrap();
+    assert!(recover_meeting_dir_with_key(dir.path(), Some(&key)).is_err());
+    assert!(them.exists() && archive.exists());
+}
+
+#[test]
+fn either_single_track_can_be_archived_and_recovered() {
+    for track in [spool::ME_FILE, spool::THEM_FILE] {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join(track);
+        let samples = tone(0.5, 440.0, 0.3);
+        write_spool(&wav, &samples);
+        assert!(matches!(
+            meeting_audio(dir.path()),
+            Some(MeetingAudio::Spools { .. })
+        ));
+        compress_meeting_dir(dir.path()).unwrap();
+        write_spool(&wav, &samples);
+        assert_eq!(
+            recover_meeting_dir(dir.path()).unwrap(),
+            RecoverAction::FinishedCompression
+        );
+        assert!(!wav.exists());
+        let (l, r) = ArchiveDecoder::open(&dir.path().join(ARCHIVE_FILE))
+            .unwrap()
+            .decode_all()
+            .unwrap();
+        let (recorded, silent) = if track == spool::ME_FILE {
+            (l, r)
+        } else {
+            (r, l)
+        };
+        assert_eq!(recorded.len(), samples.len());
+        assert!(rms(&recorded) > 1000.0 && rms(&silent) < 1.0);
+    }
 }
 
 #[test]
@@ -228,6 +450,15 @@ fn recover_discards_a_bad_interrupted_archive_and_keeps_the_wavs() {
         me.exists() && them.exists(),
         "wavs must survive a discarded bad archive"
     );
+    assert_eq!(
+        recover_meeting_dir(dir.path()).unwrap(),
+        RecoverAction::None
+    );
+    assert!(matches!(
+        compress_meeting_dir(dir.path()).unwrap(),
+        CompressOutcome::Compressed { .. }
+    ));
+    verify_mp3(&dir.path().join(ARCHIVE_FILE), 16_000).unwrap();
 }
 
 #[test]
@@ -238,8 +469,7 @@ fn recover_does_nothing_when_there_is_nothing_to_recover() {
         RecoverAction::None
     );
 
-    // Also nothing to do with only WAVs (nothing interrupted) or only an
-    // intact archive (nothing to recover from).
+    // With only WAVs, compression hasn't started.
     let wavs_only = tempfile::tempdir().expect("tempdir");
     meeting_dir_with(
         wavs_only.path(),
@@ -279,10 +509,7 @@ fn mono_wav_export_matches_the_mix() {
     let dir = tempfile::tempdir().expect("tempdir");
     let me_samples = tone(0.5, 440.0, 0.5);
     let them_samples = vec![0i16; me_samples.len()];
-    let me = dir.path().join(spool::ME_FILE);
-    let them = dir.path().join(spool::THEM_FILE);
-    write_spool(&me, &me_samples);
-    write_spool(&them, &them_samples);
+    let (me, them) = meeting_dir_with(dir.path(), &me_samples, &them_samples);
 
     let out = dir.path().join("share.wav");
     export_mono_wav(
@@ -411,6 +638,7 @@ fn meeting_audio_prefers_spools_then_archive_then_none() {
     // A stray archive alongside intact spools does not win: the spools
     // are the source of truth until they are actually deleted.
     std::fs::write(dir.path().join(ARCHIVE_FILE), b"not an mp3").expect("write");
+    assert!(open_archive_reader(&dir.path().join(ARCHIVE_FILE), None).is_err());
     assert!(matches!(
         meeting_audio(dir.path()),
         Some(MeetingAudio::Spools { .. })

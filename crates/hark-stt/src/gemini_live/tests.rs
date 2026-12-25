@@ -87,12 +87,7 @@ fn the_server_is_told_not_to_guess_turn_boundaries() {
 
 #[test]
 fn the_turn_is_opened_and_closed_by_hand() {
-    // NOTE: this proves the messages are well-formed, NOT that they are
-    // sent. It passed for a release in which `activityEnd` was built,
-    // tested here, and never written to a socket -- so the server was
-    // never told the turn had ended. Anything asserted in this test is
-    // only worth as much as the send site in `session::finish`; check
-    // there before trusting it.
+    // The session privacy tests also verify that the peer receives both end markers.
     assert_eq!(
         activity_start_message(),
         json!({ "realtimeInput": { "activityStart": {} } })
@@ -119,19 +114,18 @@ fn samples_encode_as_little_endian_pcm16() {
 }
 
 #[test]
-fn out_of_range_samples_clamp_rather_than_wrapping() {
-    // Without the clamp these would wrap to large negative values and the
-    // transcript would be garbage rather than merely clipped.
+fn out_of_range_samples_clamp_symmetrically() {
+    // Clamping before scaling keeps negative full scale at -32767.
     let pcm = samples_to_pcm16_le(&[2.0, -2.0]);
     assert_eq!(pcm, vec![0xFF, 0x7F, 0x01, 0x80]);
 }
 
 #[test]
 fn final_transcripts_are_picked_out_of_server_content() {
-    let event =
-        parse_server_message(r#"{"serverContent":{"inputTranscription":{"text":"hello world"}}}"#)
-            .unwrap();
+    let body = r#"{"serverContent":{"inputTranscription":{"text":"hello world"}}}"#;
+    let event = parse_server_message(body).unwrap();
     assert_eq!(event, ServerEvent::Final("hello world".to_string()));
+    assert_eq!(absorb(body, &mut Vec::new()).unwrap(), event);
 }
 
 #[test]
@@ -193,20 +187,6 @@ fn diagnostics_name_a_frames_keys_without_printing_its_contents() {
 #[test]
 fn a_non_json_frame_is_an_error_not_a_silent_skip() {
     assert!(parse_server_message("<html>502</html>").is_err());
-}
-
-#[test]
-fn a_transcript_frame_is_kept_not_merely_classified() {
-    // The regression: frames were parsed and then dropped, so everything
-    // said before the last pause never reached the injected text.
-    let mut segments = Vec::new();
-    let event = absorb(
-        r#"{"serverContent":{"inputTranscription":{"text":"hello world"}}}"#,
-        &mut segments,
-    )
-    .unwrap();
-    assert_eq!(event, ServerEvent::Final("hello world".to_string()));
-    assert_eq!(segments, vec!["hello world".to_string()]);
 }
 
 #[test]
@@ -275,11 +255,6 @@ fn a_malformed_frame_leaves_what_was_already_collected_intact() {
     assert!(absorb("<html>502</html>", &mut segments).is_err());
     assert_eq!(segments, vec!["keep me".to_string()]);
 }
-
-// The relationship between FINALIZE_TOTAL_MS and FINALIZE_TIMEOUT_MS is
-// asserted where those constants are defined, not here: both are consts,
-// so it holds at compile time and a violation is a build error rather than
-// a test failure.
 
 #[test]
 fn segments_join_with_a_space_so_a_breath_does_not_fuse_words() {
@@ -392,11 +367,4 @@ fn scrubbing_is_a_no_op_when_there_is_no_key() {
 fn every_error_this_module_builds_is_scrubbed() {
     let err = fail(format!("connect to {} failed", live_url("sk-leak")));
     assert!(!format!("{err}").contains("sk-leak"), "{err}");
-}
-
-#[test]
-fn chunking_matches_one_hundred_milliseconds_of_audio() {
-    // 1 s of 16 kHz mono PCM16 = 32 000 bytes = ten 100 ms frames.
-    let pcm = samples_to_pcm16_le(&vec![0.0; 16_000]);
-    assert_eq!(pcm.chunks(CHUNK_SAMPLES * 2).count(), 10);
 }

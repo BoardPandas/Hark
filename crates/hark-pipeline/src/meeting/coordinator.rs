@@ -168,7 +168,6 @@ pub fn run(
                     protected,
                     retries,
                     refreshes: Refreshes::default(),
-                    probe_failed: false,
                     probe_failing: false,
                 };
                 coordinator.run(rx, watch_tx);
@@ -216,8 +215,6 @@ struct Coordinator {
     retries: Retries,
     /// Notes rewrites, coalesced per meeting.
     refreshes: Refreshes,
-    /// This platform has no mic probe; stop polling it (logged once).
-    probe_failed: bool,
     /// The last probe failed (logged once). Retried at each backstop poll,
     /// never at a deadline, so a persistent fault cannot spin this thread.
     probe_failing: bool,
@@ -308,7 +305,7 @@ impl Coordinator {
                 next_backstop = now + interval;
             }
             if self.active.is_some() && now >= next_cap {
-                self.enforce_cap();
+                finish::enforce_audio_cap(&self.protected, &self.events, None);
                 next_cap = now + CAP_EVERY;
             }
         }
@@ -399,23 +396,23 @@ impl Coordinator {
         }
     }
 
-    fn observation_deadline(&self, now_ms: u64) -> Option<u64> {
+    /// A detected meeting still needs auto-stop if detection is turned off
+    /// while the call is running.
+    fn needs_probe(&self) -> bool {
         let watching =
             self.settings.meeting.enabled && self.settings.meeting.auto_detect != AutoDetect::Off;
-        let auto_stopping = self.active.as_ref().is_some_and(|a| a.detected);
-        if self.probe_failed || self.probe_failing || !(watching || auto_stopping) {
+        watching || self.active.as_ref().is_some_and(|a| a.detected)
+    }
+
+    fn observation_deadline(&self, now_ms: u64) -> Option<u64> {
+        if self.probe_failing || !self.needs_probe() {
             return None;
         }
         self.detector.next_observation_in_ms(now_ms)
     }
 
     fn detect(&mut self) {
-        // Probing only matters to offer a meeting or to auto-stop a detected
-        // one; with detection off and nothing detected, skip the probe.
-        let watching =
-            self.settings.meeting.enabled && self.settings.meeting.auto_detect != AutoDetect::Off;
-        let auto_stopping = self.active.as_ref().is_some_and(|a| a.detected);
-        if self.probe_failed || !(watching || auto_stopping) {
+        if !self.needs_probe() {
             return;
         }
         let snapshot = match hark_meeting::probe::snapshot() {
@@ -424,11 +421,6 @@ impl Coordinator {
                     log::info!("meeting detection: probe working again");
                 }
                 s
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
-                log::warn!("meeting detection off for this session: {e}");
-                self.probe_failed = true;
-                return;
             }
             // Core Audio refuses while the Windows audio service restarts (a
             // driver update, a Bluetooth headset): retry at the next poll.
@@ -474,27 +466,27 @@ impl Coordinator {
         let Some(active) = self.active.as_mut() else {
             return;
         };
-        if !active.detected {
+        let Some(app) = &active.app_name else {
             return;
-        }
-        let id = active.recorder.id.clone();
+        };
+        let id = &active.recorder.id;
         match (pending, active.stop_announced) {
             (Some(ms), false) => {
                 active.stop_announced = true;
                 let at_ms = jiff::Timestamp::now().as_millisecond() + ms as i64;
-                let app = active
-                    .app_name
-                    .clone()
-                    .unwrap_or_else(|| "The meeting app".to_string());
                 log::info!("meeting {id}: {app} released the mic; stopping in {ms} ms");
-                let _ = self
-                    .events
-                    .send(MeetingEvent::AutoStopPending { id, at_ms, app });
+                let _ = self.events.send(MeetingEvent::AutoStopPending {
+                    id: id.clone(),
+                    at_ms,
+                    app: app.clone(),
+                });
             }
             (None, true) => {
                 active.stop_announced = false;
                 log::info!("meeting {id}: the app took the mic back; not stopping");
-                let _ = self.events.send(MeetingEvent::AutoStopCancelled { id });
+                let _ = self
+                    .events
+                    .send(MeetingEvent::AutoStopCancelled { id: id.clone() });
             }
             _ => {}
         }
@@ -521,7 +513,7 @@ impl Coordinator {
         };
         // Both devices are chosen here only: a running meeting never swaps,
         // even if the call app changes device mid-call.
-        let loopback = Some(self.loopback_target(trigger, app.as_deref()));
+        let loopback = self.loopback_target(trigger, app.as_deref());
         let mic_device = self.mic_device(app.as_deref());
         let (session, action) = advance(SessionState::Idle, Event::Start);
         debug_assert_eq!(action, Action::StartCapture);
@@ -667,10 +659,7 @@ impl Coordinator {
                     self.silence(channel);
                 }
                 if empty {
-                    if let Some(active) = self.active.take() {
-                        self.detector.stopped();
-                        self.close(active, true);
-                    }
+                    self.command(Command::Stop);
                 }
             }
             Err(e) => {
@@ -680,10 +669,7 @@ impl Coordinator {
                     Some(&id),
                     format!("Recording stopped: {e}. Everything up to here is kept."),
                 );
-                if let Some(active) = self.active.take() {
-                    self.detector.stopped();
-                    self.close(active, true);
-                }
+                self.command(Command::Stop);
             }
         }
     }
@@ -746,13 +732,6 @@ impl Coordinator {
             retries: self.retries.queue(),
             audio_key: self.audio_key.clone(),
         });
-    }
-
-    fn enforce_cap(&self) {
-        let protected = self.protected.lock().map(|p| p.clone()).unwrap_or_default();
-        let _ = self
-            .events
-            .send(MeetingEvent::EnforceAudioCap { protected });
     }
 
     fn notice(&self, id: Option<&str>, text: String) {

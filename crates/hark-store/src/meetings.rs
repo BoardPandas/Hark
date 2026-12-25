@@ -4,19 +4,16 @@
 //! names keyed by speaker key, per-line speaker corrections and the
 //! notes-stale stamp (migration 007).
 //!
-//! - Search is FTS5 over segment text OR a case-insensitive title substring.
-//!   FTS5 is compiled into the bundled SQLite Hark ships (asserted in
-//!   `tests/meetings.rs`), so there is no LIKE fallback path to maintain.
+//! - Production search decrypts titles and segments. A title substring or
+//!   whole-word matches for every query token across segments count as a hit,
+//!   ignoring case. Unencrypted stores use LIKE for titles and FTS5 for segments.
 //! - Cascading deletes (segments, speaker names) rely on `PRAGMA
 //!   foreign_keys = ON`, set once per connection in `Store::init`.
 //! - Speaker keys (`me`, `them`, `them:<n>`, `added:<n>`) are opaque text
 //!   here; `hark_meeting::speakers` owns the vocabulary. Names are keyed by
 //!   key, never by name, so two people called "Sam" cannot collide.
-//! - Meeting records carry meeting content (transcript text, titles): none
-//!   of the types below derive `Debug`, so a stray `{:?}` cannot leak a
-//!   transcript into a log line. `MeetingSegment.speaker` and `.channel` are
-//!   the only fields safe to log ad hoc, and even those go through explicit
-//!   `id`/count fields in call sites, never a `Debug` dump of the struct.
+//! - Never log meeting content. These types omit `Debug` so a stray `{:?}`
+//!   cannot leak a transcript into a log line.
 
 use crate::{crypto, escape_like, Store, StoreError};
 use rusqlite::params;
@@ -203,9 +200,8 @@ impl Store {
         Ok(())
     }
 
-    /// Replace every segment (the Deepgram final pass) in one transaction:
-    /// delete the old rows (and their FTS index entries, via the delete
-    /// trigger), insert the new ones, and mark the meeting refined.
+    /// Replace all transcript segments and set the meeting's `refined` flag
+    /// in one transaction.
     pub fn replace_meeting_segments(
         &mut self,
         id: &str,
@@ -342,7 +338,7 @@ impl Store {
         Ok(())
     }
 
-    /// Record the audio-on-disk size for the storage-cap planner.
+    /// Record the audio size on disk. The storage cap measures the folder directly.
     pub fn set_meeting_audio_bytes(&mut self, id: &str, bytes: i64) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE meetings SET audio_bytes = ?1 WHERE id = ?2",

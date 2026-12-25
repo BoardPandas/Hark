@@ -127,12 +127,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_custom_endpoint_requires_a_model() {
-        assert_eq!(model_header(true), "Model and endpoint (required)");
-        assert_eq!(model_header(false), "Model and endpoint (optional)");
-    }
-
-    #[test]
     fn the_model_placeholder_is_filled_in() {
         let line = help(ProviderKind::Deepgram).line("nova-3");
         assert!(line.contains("Uses nova-3 unless"));

@@ -48,11 +48,8 @@ pub fn install_default_provider() {
 /// Mozilla's compiled-in root store (identical across Windows, macOS, Linux).
 pub fn static_root_store() -> RootCertStore {
     let mut store = RootCertStore::empty();
-    let (added, _) = store.add_parsable_certificates(
-        webpki_root_certs::TLS_SERVER_ROOT_CERTS
-            .iter()
-            .map(|c| c.as_ref().to_vec().into()),
-    );
+    let (added, _) =
+        store.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
     debug_assert!(added > 100, "Mozilla root set must not be empty");
     store
 }

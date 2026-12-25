@@ -12,6 +12,7 @@ impl Coordinator {
     /// interrupted compression, then let the storage cap run.
     pub(super) fn recover(&self) {
         let key = self.audio_key.as_ref();
+        let mut failed = std::collections::HashSet::new();
         match hark_audio::spool::recover_all_with_key(&self.meetings_dir, key) {
             Ok(results) => {
                 for (path, outcome) in results {
@@ -23,7 +24,10 @@ impl Coordinator {
                             )
                         }
                         Ok(_) => {}
-                        Err(e) => log::warn!("meeting spool {} not checked: {e}", path.display()),
+                        Err(e) => {
+                            log::warn!("meeting spool {} not checked: {e}", path.display());
+                            failed.insert(path.parent().unwrap().to_path_buf());
+                        }
                     }
                 }
             }
@@ -34,54 +38,67 @@ impl Coordinator {
                 if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
                 }
-                match hark_audio::recover_meeting_dir_with_key(&entry.path(), key) {
+                let dir = entry.path();
+                let name = entry.file_name();
+                let id = name.to_string_lossy();
+                if failed.contains(&dir) {
+                    self.protect_unrecovered(&id);
+                    continue;
+                }
+                match hark_audio::recover_meeting_dir_with_key(&dir, key) {
                     Ok(hark_audio::RecoverAction::None) => {}
                     Ok(action) => log::info!(
                         "meeting archive recovery in {}: {}",
-                        entry.path().display(),
+                        dir.display(),
                         recover_label(&action)
                     ),
-                    Err(e) => log::warn!(
-                        "meeting archive recovery failed in {}: {e}",
-                        entry.path().display()
-                    ),
-                }
-                if let Some(audio_key) = key {
-                    match hark_audio::migrate_meeting_dir(&entry.path(), audio_key) {
-                        Ok(0) => {}
-                        Ok(n) => log::info!(
-                            "meeting {}: encrypted {n} legacy audio file(s) at rest",
-                            entry.file_name().to_string_lossy()
-                        ),
-                        Err(e) => log::warn!(
-                            "meeting {}: legacy audio encryption failed ({e})",
-                            entry.file_name().to_string_lossy()
-                        ),
+                    Err(e) => {
+                        log::warn!("meeting archive recovery failed in {}: {e}", dir.display());
+                        self.protect_unrecovered(&id);
+                        continue;
                     }
                 }
-                self.refinish(&entry.path());
-                if entry.path().join(pending::MARKER).exists() {
-                    self.retries.resume(&entry.file_name().to_string_lossy());
+                if let Some(audio_key) = key {
+                    match hark_audio::migrate_meeting_dir(&dir, audio_key) {
+                        Ok(0) => {}
+                        Ok(n) => {
+                            log::info!("meeting {id}: encrypted {n} legacy audio file(s) at rest")
+                        }
+                        Err(e) => {
+                            log::warn!("meeting {id}: legacy audio encryption failed ({e})");
+                            self.protect_unrecovered(&id);
+                            continue;
+                        }
+                    }
+                }
+                self.refinish(&dir, &id);
+                if dir.join(pending::MARKER).exists() {
+                    self.retries.resume(&id);
                 }
             }
         }
-        self.enforce_cap();
+        finish::enforce_audio_cap(&self.protected, &self.events, None);
+    }
+
+    // Only another recovery pass can decide which copy is complete. Leave
+    // both markers in place and keep automatic eviction away from this ID.
+    fn protect_unrecovered(&self, id: &str) {
+        if let Ok(mut ids) = self.protected.lock() {
+            ids.push(id.to_owned());
+        }
     }
 
     /// Finish again a meeting whose finishing was cut short (its folder still
     /// has the marker). The live transcript is not available here, so notes
     /// are written only when the final pass produces a transcript; the
     /// recording, the archive and the storage cap are handled either way.
-    fn refinish(&self, dir: &std::path::Path) {
+    fn refinish(&self, dir: &std::path::Path, id: &str) {
         if !dir.join(FINISHING_MARKER).exists() {
             return;
         }
-        let Some(id) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-            return;
-        };
         log::info!("meeting {id}: finishing was interrupted; finishing it now");
         if let Ok(mut p) = self.protected.lock() {
-            p.push(id.clone());
+            p.push(id.to_owned());
         }
         finish::spawn(FinishJob {
             recorded: super::super::recorder::Recorded {
@@ -96,7 +113,7 @@ impl Coordinator {
                     &dir.join(hark_audio::spool::THEM_FILE),
                     self.audio_key.as_ref(),
                 ),
-                id,
+                id: id.to_owned(),
                 dir: dir.to_path_buf(),
             },
             live: None,

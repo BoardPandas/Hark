@@ -6,25 +6,10 @@
 //! (pasting immediately after set can paste the OLD content): the tunable
 //! delays plus a read-back verify mitigate it; tune on real hardware.
 //!
-//! Full-fidelity preservation:
-//! - Windows (`clipboard_win`) snapshots and restores all safe HGLOBAL formats
-//!   (text, HTML, RTF, PNG/DIB images, CF_HDROP file copies, custom app
-//!   formats) and re-empties an originally empty clipboard. Dictated pastes
-//!   remain visible in Windows `Win+V` clipboard history; restoration sets
-//!   `CanIncludeInClipboardHistory = 0` + `CanUploadToCloudClipboard = 0` so
-//!   the restored item puts the user's previous content back on Ctrl+V without
-//!   duplicating it in `Win+V`.
-//! - macOS (`clipboard_mac`) snapshots and restores every `NSPasteboardItem`
-//!   representation and tags restores with `org.nspasteboard.TransientType`.
-//! - Linux (`clipboard_arboard`) preserves file lists, HTML+text, plain text,
-//!   or empty state via `arboard`, excluding the restore from history.
-//! - If the clipboard holds non-empty data that cannot be safely snapshotted,
-//!   we abort BEFORE replacing it so the caller falls back to typing instead
-//!   of overwriting the user's clipboard.
-//! - Before restoring, Windows and macOS compare the OS clipboard sequence /
-//!   change count against the value recorded right after our set: if the user
-//!   copied something new during the paste window, restoration is skipped so
-//!   we never clobber the newer copy.
+//! See `clipboard_win`, `clipboard_mac` and `clipboard_arboard` for the formats
+//! each platform can preserve. Linux leaves image offers intact for the typing
+//! fallback and rechecks formats, X11 owner (when available), and text before
+//! restoring.
 
 use crate::InjectSettings;
 use std::time::Duration;
@@ -63,28 +48,20 @@ impl ClipboardError {
 }
 
 /// Platform backend errors normalized for the shared transaction state machine.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub(crate) enum BackendError {
     /// Constructed on Windows, Linux (`arboard`), and unit tests; macOS
     /// `NSPasteboard` has no busy-lock error.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
+    #[error("clipboard occupied")]
     Occupied,
+    #[error("clipboard content not available")]
     ContentNotAvailable,
+    #[error("{0}")]
     Other(String),
 }
 
-impl std::fmt::Display for BackendError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            BackendError::Occupied => write!(f, "clipboard occupied"),
-            BackendError::ContentNotAvailable => write!(f, "clipboard content not available"),
-            BackendError::Other(msg) => write!(f, "{msg}"),
-        }
-    }
-}
-
 /// Result of snapshotting the clipboard before a temporary dictation paste.
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SnapshotOutcome<S> {
     /// Clipboard was empty; restore should clear it again.
     Empty,
@@ -93,31 +70,28 @@ pub(crate) enum SnapshotOutcome<S> {
     /// Clipboard was non-empty, but no representation could be safely copied
     /// (e.g. exceeded the memory cap or an unreadable delayed-render object).
     /// Abort before mutating so we never clobber what the user copied.
-    /// Constructed on Windows, macOS, and unit tests; Linux `arboard` captures
-    /// supported formats or reports `Empty`.
-    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(windows, target_os = "macos", target_os = "linux")),
+        allow(dead_code)
+    )]
     Uncapturable,
 }
 
-/// Run `op` up to `1 + retries` times, sleeping `spacing` between attempts,
-/// retrying only while `retryable` says the error is transient.
-/// Generic so the policy is unit-testable with closures, no clipboard needed.
-pub(crate) fn with_retries<T, E>(
+/// Run `op` up to `1 + retries` times, retrying only while the clipboard is occupied.
+fn with_retries<T>(
     retries: u32,
-    spacing: Duration,
-    mut op: impl FnMut() -> Result<T, E>,
-    retryable: impl Fn(&E) -> bool,
-) -> Result<T, (E, u32)> {
+    mut op: impl FnMut() -> Result<T, BackendError>,
+) -> Result<T, (BackendError, u32)> {
     let mut attempts = 0;
     loop {
         attempts += 1;
         match op() {
             Ok(v) => return Ok(v),
             Err(e) => {
-                if attempts > retries || !retryable(&e) {
+                if attempts > retries || !is_occupied(&e) {
                     return Err((e, attempts));
                 }
-                std::thread::sleep(spacing);
+                std::thread::sleep(RETRY_SPACING);
             }
         }
     }
@@ -166,7 +140,7 @@ fn read_text(
     clipboard: &mut impl ClipboardAccess,
     retries: u32,
 ) -> Result<Option<String>, ClipboardError> {
-    match with_retries(retries, RETRY_SPACING, || clipboard.get_text(), is_occupied) {
+    match with_retries(retries, || clipboard.get_text()) {
         Ok(text) => Ok(Some(text)),
         Err((BackendError::ContentNotAvailable, _)) => Ok(None),
         Err(error) => Err(clipboard_error(error)),
@@ -191,50 +165,26 @@ struct ClipboardRestore<'a, C: ClipboardAccess> {
 
 impl<C: ClipboardAccess> Drop for ClipboardRestore<'_, C> {
     fn drop(&mut self) {
-        if let Some(expected) = &self.expected_token {
-            if let Some(current) = self.clipboard.current_token() {
-                if current != *expected {
-                    // On Windows, a target app or Clipboard History (cbdhsvc)
-                    // reading synthesized formats (CF_TEXT / CF_OEMTEXT /
-                    // CF_LOCALE) can advance the sequence number while the
-                    // clipboard still holds our dictated text. Only skip
-                    // restore when the clipboard text no longer matches (the
-                    // user copied different text or non-text content).
-                    let still_ours = matches!(
-                        with_retries(
-                            self.retries,
-                            RETRY_SPACING,
-                            || self.clipboard.get_text(),
-                            is_occupied,
-                        ),
-                        Ok(ref current_text) if current_text == self.written_text
-                    );
-                    if !still_ours {
-                        log::info!(
-                            "clipboard changed during paste; skipping restore to preserve newer contents"
-                        );
-                        return;
-                    }
-                    log::debug!(
-                        "clipboard token advanced during paste while text still matched; restoring stashed contents"
-                    );
-                }
-            }
+        // Windows format synthesis can advance the sequence even while our
+        // text is intact. arboard has no sequence at all. In either case
+        // require a matching read-back before restoring or clearing.
+        let unchanged = self
+            .expected_token
+            .as_ref()
+            .is_some_and(|expected| self.clipboard.current_token().as_ref() == Some(expected));
+        if !unchanged
+            && !matches!(
+                read_text(self.clipboard, self.retries),
+                Ok(Some(current)) if current == self.written_text
+            )
+        {
+            log::info!("clipboard changed or unreadable during paste; skipping restore");
+            return;
         }
-        let restore = match &self.stashed {
-            Stashed::Empty => with_retries(
-                self.retries,
-                RETRY_SPACING,
-                || self.clipboard.clear(),
-                is_occupied,
-            ),
-            Stashed::Saved(snapshot) => with_retries(
-                self.retries,
-                RETRY_SPACING,
-                || self.clipboard.restore(snapshot),
-                is_occupied,
-            ),
-        };
+        let restore = with_retries(self.retries, || match &self.stashed {
+            Stashed::Empty => self.clipboard.clear(),
+            Stashed::Saved(snapshot) => self.clipboard.restore(snapshot),
+        });
         if let Err((e, attempts)) = restore {
             log::warn!("could not restore clipboard after {attempts} attempt(s): {e}");
         }
@@ -274,30 +224,18 @@ fn paste_with<C: ClipboardAccess>(
     send_paste: impl FnOnce() -> Result<(), String>,
     mut wait: impl FnMut(Duration),
 ) -> Result<(), ClipboardError> {
-    // 1. Snapshot the current clipboard contents across all safe formats.
-    //    If it holds data we cannot safely preserve, bail out BEFORE touching
-    //    the clipboard so the caller can fall back to typing.
-    let stashed = match with_retries(
-        settings.clipboard_retries,
-        RETRY_SPACING,
-        || clipboard.snapshot(),
-        is_occupied,
-    )
-    .map_err(clipboard_error)?
+    // If the clipboard holds data we cannot safely preserve, bail out before
+    // touching it so the caller can fall back to typing.
+    let stashed = match with_retries(settings.clipboard_retries, || clipboard.snapshot())
+        .map_err(clipboard_error)?
     {
         SnapshotOutcome::Empty => Stashed::Empty,
         SnapshotOutcome::Saved(snapshot) => Stashed::Saved(snapshot),
         SnapshotOutcome::Uncapturable => return Err(ClipboardError::Uncapturable),
     };
 
-    // 2. Set our text, retrying while the clipboard is occupied.
-    let expected_token = with_retries(
-        settings.clipboard_retries,
-        RETRY_SPACING,
-        || clipboard.set_text(text),
-        is_occupied,
-    )
-    .map_err(clipboard_error)?;
+    let expected_token = with_retries(settings.clipboard_retries, || clipboard.set_text(text))
+        .map_err(clipboard_error)?;
     let restore = ClipboardRestore {
         clipboard,
         stashed,
@@ -306,26 +244,22 @@ fn paste_with<C: ClipboardAccess>(
         retries: settings.clipboard_retries,
     };
 
-    // 3. Read-back verify: if the set did not take (clipboard managers and
-    //    sync tools can interfere), pasting would inject stale content.
+    // If a clipboard manager or sync tool interfered with the write,
+    // pasting would inject stale content.
     let now = read_text(restore.clipboard, settings.clipboard_retries)?;
     if now.as_deref() != Some(text) {
         return Err(ClipboardError::VerifyMismatch);
     }
 
-    // 4. Let the set settle before pasting (no OS-guaranteed timing).
+    // Let the set settle before pasting (no OS-guaranteed timing).
     wait(Duration::from_millis(settings.set_paste_delay_ms));
 
-    // 5. Synthesize the paste chord.
     let pasted = send_paste().map_err(ClipboardError::Paste);
 
-    // 6. Even an error may follow a delivered V click (for example, modifier
-    //    release failed). Let the target read before restoring in either case.
+    // Even an error may follow a delivered V click (for example, modifier
+    // release failed). Let the target read before restoring in either case.
     wait(Duration::from_millis(settings.paste_restore_delay_ms));
 
-    // 7. The guard restores the snapshot (or clears if originally empty) on
-    //    this success path and every error after replacement. Restore failure
-    //    is only a warning.
     drop(restore);
     pasted
 }
@@ -347,12 +281,11 @@ mod tests {
     struct FakeClipboard {
         state: FakeState,
         seq: u32,
+        tokenless: bool,
         token_override: Option<u32>,
-        snapshot_errors: VecDeque<Option<BackendError>>,
+        snapshot_errors: VecDeque<BackendError>,
         read_overrides: VecDeque<Result<String, BackendError>>,
-        set_errors: VecDeque<Option<BackendError>>,
-        restore_errors: VecDeque<Option<BackendError>>,
-        clear_errors: VecDeque<Option<BackendError>>,
+        restore_errors: VecDeque<BackendError>,
         snapshot_calls: usize,
         read_calls: usize,
         writes: Vec<String>,
@@ -365,12 +298,11 @@ mod tests {
             Self {
                 state,
                 seq: 1,
+                tokenless: false,
                 token_override: None,
                 snapshot_errors: VecDeque::new(),
                 read_overrides: VecDeque::new(),
-                set_errors: VecDeque::new(),
                 restore_errors: VecDeque::new(),
-                clear_errors: VecDeque::new(),
                 snapshot_calls: 0,
                 read_calls: 0,
                 writes: Vec::new(),
@@ -390,7 +322,7 @@ mod tests {
 
         fn snapshot(&mut self) -> Result<SnapshotOutcome<FakeState>, BackendError> {
             self.snapshot_calls += 1;
-            if let Some(Some(err)) = self.snapshot_errors.pop_front() {
+            if let Some(err) = self.snapshot_errors.pop_front() {
                 return Err(err);
             }
             match &self.state {
@@ -402,12 +334,9 @@ mod tests {
 
         fn set_text(&mut self, text: &str) -> Result<Option<u32>, BackendError> {
             self.writes.push(text.to_string());
-            if let Some(Some(err)) = self.set_errors.pop_front() {
-                return Err(err);
-            }
             self.state = FakeState::Text(text.to_string());
             self.seq += 1;
-            Ok(Some(self.seq))
+            Ok((!self.tokenless).then_some(self.seq))
         }
 
         fn get_text(&mut self) -> Result<String, BackendError> {
@@ -422,12 +351,12 @@ mod tests {
         }
 
         fn current_token(&mut self) -> Option<u32> {
-            Some(self.token_override.unwrap_or(self.seq))
+            (!self.tokenless).then_some(self.token_override.unwrap_or(self.seq))
         }
 
         fn restore(&mut self, snapshot: &FakeState) -> Result<(), BackendError> {
             self.restores += 1;
-            if let Some(Some(err)) = self.restore_errors.pop_front() {
+            if let Some(err) = self.restore_errors.pop_front() {
                 return Err(err);
             }
             self.state = snapshot.clone();
@@ -437,9 +366,6 @@ mod tests {
 
         fn clear(&mut self) -> Result<(), BackendError> {
             self.clears += 1;
-            if let Some(Some(err)) = self.clear_errors.pop_front() {
-                return Err(err);
-            }
             self.state = FakeState::Empty;
             self.seq += 1;
             Ok(())
@@ -460,12 +386,12 @@ mod tests {
         let mut clipboard = FakeClipboard::new_text("old text");
         clipboard
             .snapshot_errors
-            .push_back(Some(BackendError::Occupied));
+            .extend([BackendError::Occupied, BackendError::Occupied]);
         let pastes = Cell::new(0);
         let result = paste_with(
             &mut clipboard,
             "dictation",
-            &transaction_settings(1),
+            &transaction_settings(5),
             || {
                 pastes.set(pastes.get() + 1);
                 Ok(())
@@ -474,7 +400,7 @@ mod tests {
         );
         assert_eq!(result, Ok(()));
         assert_eq!(clipboard.state, FakeState::Text("old text".into()));
-        assert_eq!(clipboard.snapshot_calls, 2);
+        assert_eq!(clipboard.snapshot_calls, 3);
         assert_eq!(clipboard.read_calls, 1);
         assert_eq!(pastes.get(), 1);
     }
@@ -590,6 +516,36 @@ mod tests {
     }
 
     #[test]
+    fn without_a_sequence_number_only_restore_over_our_own_text() {
+        for original in [FakeState::Empty, FakeState::Text("old".into())] {
+            for (read_back, should_restore) in [
+                (Ok("dictation".into()), true),
+                (Ok("new copy".into()), false),
+                (Err(BackendError::ContentNotAvailable), false),
+                (Err(BackendError::Occupied), false),
+            ] {
+                let mut clipboard = FakeClipboard::with_state(original.clone());
+                clipboard.tokenless = true;
+                clipboard
+                    .read_overrides
+                    .extend([Ok("dictation".into()), read_back]);
+                paste_with(
+                    &mut clipboard,
+                    "dictation",
+                    &transaction_settings(0),
+                    || Ok(()),
+                    |_| {},
+                )
+                .unwrap();
+                assert_eq!(
+                    clipboard.restores + clipboard.clears,
+                    usize::from(should_restore)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn os_token_bump_with_unchanged_text_still_restores_clipboard() {
         let mut clipboard = FakeClipboard::new_text("old text");
         // Windows Clipboard History / format synthesis can advance the sequence
@@ -612,7 +568,7 @@ mod tests {
         let mut clipboard = FakeClipboard::new_text("old text");
         clipboard
             .snapshot_errors
-            .push_back(Some(BackendError::Other("clipboard unavailable".into())));
+            .push_back(BackendError::Other("clipboard unavailable".into()));
         let error = paste_with(
             &mut clipboard,
             "dictation",
@@ -631,7 +587,7 @@ mod tests {
     #[test]
     fn busy_stash_exhausts_its_budget_without_replacing_clipboard() {
         let mut clipboard = FakeClipboard::new_text("old text");
-        clipboard.snapshot_errors = (0..3).map(|_| Some(BackendError::Occupied)).collect();
+        clipboard.snapshot_errors = VecDeque::from(vec![BackendError::Occupied; 3]);
         let error = paste_with(
             &mut clipboard,
             "dictation",
@@ -686,6 +642,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(clipboard.state, FakeState::Text("old text".into()));
         assert_eq!(error, ClipboardError::Busy { attempts: 1 });
+        assert_eq!(clipboard.read_calls, 1);
         assert!(error.should_fallback_to_typing());
     }
 
@@ -709,27 +666,9 @@ mod tests {
     }
 
     #[test]
-    fn failed_paste_restores_the_stash_without_typing_fallback() {
-        let mut clipboard = FakeClipboard::new_text("old text");
-        let error = paste_with(
-            &mut clipboard,
-            "dictation",
-            &transaction_settings(0),
-            || Err("key synthesis denied".into()),
-            |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(clipboard.state, FakeState::Text("old text".into()));
-        assert_eq!(error, ClipboardError::Paste("key synthesis denied".into()));
-        assert!(!error.should_fallback_to_typing());
-    }
-
-    #[test]
     fn restore_failure_preserves_the_paste_error() {
         let mut clipboard = FakeClipboard::new_text("old text");
-        clipboard
-            .restore_errors
-            .push_back(Some(BackendError::Occupied));
+        clipboard.restore_errors.push_back(BackendError::Occupied);
         let error = paste_with(
             &mut clipboard,
             "dictation",
@@ -747,9 +686,7 @@ mod tests {
     #[test]
     fn restore_failure_after_success_does_not_trigger_another_insertion() {
         let mut clipboard = FakeClipboard::new_text("old text");
-        clipboard
-            .restore_errors
-            .push_back(Some(BackendError::Occupied));
+        clipboard.restore_errors.push_back(BackendError::Occupied);
         let pastes = Cell::new(0);
         let result = paste_with(
             &mut clipboard,
@@ -792,93 +729,15 @@ mod tests {
         assert!(!error.should_fallback_to_typing());
     }
 
-    #[derive(Debug, PartialEq)]
-    enum FakeErr {
-        Transient,
-        Fatal,
-    }
-
-    fn no_sleep_spacing() -> Duration {
-        Duration::from_millis(0)
-    }
-
-    #[test]
-    fn retries_transient_errors_up_to_budget() {
-        let calls = Cell::new(0);
-        let result: Result<(), (FakeErr, u32)> = with_retries(
-            3,
-            no_sleep_spacing(),
-            || {
-                calls.set(calls.get() + 1);
-                Err(FakeErr::Transient)
-            },
-            |e| *e == FakeErr::Transient,
-        );
-        let (err, attempts) = result.unwrap_err();
-        assert_eq!(err, FakeErr::Transient);
-        assert_eq!(attempts, 4, "1 initial + 3 retries");
-        assert_eq!(calls.get(), 4);
-    }
-
-    #[test]
-    fn succeeds_mid_retry() {
-        let calls = Cell::new(0);
-        let result = with_retries(
-            5,
-            no_sleep_spacing(),
-            || {
-                calls.set(calls.get() + 1);
-                if calls.get() < 3 {
-                    Err(FakeErr::Transient)
-                } else {
-                    Ok(42)
-                }
-            },
-            |e| *e == FakeErr::Transient,
-        );
-        assert_eq!(result.unwrap(), 42);
-        assert_eq!(calls.get(), 3);
-    }
-
     #[test]
     fn fatal_errors_do_not_retry() {
-        let calls = Cell::new(0);
-        let result: Result<(), (FakeErr, u32)> = with_retries(
-            5,
-            no_sleep_spacing(),
-            || {
-                calls.set(calls.get() + 1);
-                Err(FakeErr::Fatal)
-            },
-            |e| *e == FakeErr::Transient,
-        );
-        let (err, attempts) = result.unwrap_err();
-        assert_eq!(err, FakeErr::Fatal);
-        assert_eq!(attempts, 1, "fatal error must fail immediately");
-    }
-
-    #[test]
-    fn zero_retries_means_one_attempt() {
-        let calls = Cell::new(0);
-        let _: Result<(), _> = with_retries(
-            0,
-            no_sleep_spacing(),
-            || {
-                calls.set(calls.get() + 1);
-                Err::<(), _>(FakeErr::Transient)
-            },
-            |e| *e == FakeErr::Transient,
-        );
-        assert_eq!(calls.get(), 1);
-    }
-
-    #[test]
-    fn fallback_decision_per_error_kind() {
-        assert!(ClipboardError::Busy { attempts: 9 }.should_fallback_to_typing());
-        assert!(ClipboardError::VerifyMismatch.should_fallback_to_typing());
-        assert!(ClipboardError::Uncapturable.should_fallback_to_typing());
-        assert!(ClipboardError::Backend("x".into()).should_fallback_to_typing());
-        // Key synthesis broke: typing rides the same machinery, no fallback.
-        assert!(!ClipboardError::Paste("x".into()).should_fallback_to_typing());
+        let mut calls = 0;
+        let fatal = BackendError::Other("clipboard unavailable".into());
+        let result = with_retries::<()>(5, || {
+            calls += 1;
+            Err(fatal.clone())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(result, Err((fatal, 1)));
     }
 }

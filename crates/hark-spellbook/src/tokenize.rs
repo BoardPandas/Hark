@@ -20,7 +20,7 @@ pub(crate) struct Token {
 }
 
 /// Byte offset of `slice` within `parent`. Only valid for subslices of
-/// `parent`, which `split`/`split_whitespace` guarantee.
+/// `parent`. Both splitting and `trim_matches` preserve the original subslice.
 fn offset_in(parent: &str, slice: &str) -> usize {
     slice.as_ptr() as usize - parent.as_ptr() as usize
 }
@@ -29,22 +29,15 @@ pub(crate) fn tokenize(text: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     for chunk in text.split_whitespace() {
         for segment in chunk.split('-') {
-            // Trim non-alphanumeric edges; what remains is the core.
-            let Some(first) = segment.find(|c: char| c.is_alphanumeric()) else {
+            let core = segment.trim_matches(|c: char| !c.is_alphanumeric());
+            if core.is_empty() {
                 continue; // all punctuation (or empty between hyphens)
-            };
-            let last = segment
-                .char_indices()
-                .rev()
-                .find(|(_, c)| c.is_alphanumeric())
-                .map(|(i, c)| i + c.len_utf8())
-                .expect("a first alphanumeric char implies a last one");
-            let start = offset_in(text, segment) + first;
-            let end = offset_in(text, segment) + last;
+            }
+            let start = offset_in(text, core);
             tokens.push(Token {
                 start,
-                end,
-                lower: text[start..end].to_lowercase(),
+                end: start + core.len(),
+                lower: core.to_lowercase(),
             });
         }
     }

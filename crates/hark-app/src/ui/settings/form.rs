@@ -4,6 +4,7 @@
 
 use super::live_rows;
 use crate::theme;
+use crate::ui::widgets::inline_error;
 use egui::{CollapsingHeader, Label, RichText, Sense, TextEdit, Ui};
 use hark_config::{LiveMode, Provider, ProviderKind, Settings, VoiceName};
 
@@ -48,10 +49,10 @@ pub fn none_if_empty(text: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn inline_error(ui: &mut Ui, text: &str) {
-    ui.horizontal(|ui| {
-        ui.label(theme::icon_text(theme::icons::WARNING).color(theme::danger(ui.visuals())));
-        ui.label(RichText::new(text).small());
+pub(super) fn error_row(ui: &mut Ui, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(theme::icon_text(theme::icons::X).color(theme::danger(ui.visuals())));
+        ui.label(text);
     });
 }
 
@@ -135,21 +136,21 @@ pub fn model_endpoint_section(ui: &mut Ui, draft: &mut Settings, bufs: &mut Form
                         .weak(),
                 );
             }
-            let default_model = Provider {
+            let defaults = Provider {
                 kind: draft.provider.kind,
                 ..Default::default()
-            }
-            .resolved_model();
+            };
             ui.label(RichText::new("Model").weak());
-            if live_rows::model_is_fixed(&draft.provider) {
+            if let Some(live_model) = draft
+                .provider
+                .live_transcribe_model()
+                .filter(|_| live_rows::model_is_fixed(&draft.provider))
+            {
                 // Read-only while Live transcribe is on: the batch pin in
                 // `bufs.model` is left alone, so it returns with the toggle.
-                let live_model = draft
-                    .provider
-                    .live_transcribe_model()
-                    .unwrap_or_else(|| hark_config::OPENAI_LIVE_MODEL.to_string());
                 ui.label(RichText::new(format!("{live_model} (Live transcribe)")).weak());
             } else {
+                let default_model = defaults.resolved_model();
                 ui.add(
                     TextEdit::singleline(&mut bufs.model)
                         .hint_text(format!("{default_model} (default)")),
@@ -161,13 +162,10 @@ pub fn model_endpoint_section(ui: &mut Ui, draft: &mut Settings, bufs: &mut Form
             let hint = if custom {
                 "https://host/v1 (required)".to_string()
             } else {
-                Provider {
-                    kind: draft.provider.kind,
-                    ..Default::default()
-                }
-                .resolved_base_url()
-                .map(|url| format!("{url} (default)"))
-                .unwrap_or_default()
+                defaults
+                    .resolved_base_url()
+                    .map(|url| format!("{url} (default)"))
+                    .unwrap_or_default()
             };
             ui.add(TextEdit::singleline(&mut bufs.base_url).hint_text(hint));
             draft.provider.base_url = none_if_empty(&bufs.base_url);
@@ -201,13 +199,11 @@ pub fn mic_section(
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut draft.audio.input_device, None, DEFAULT_MIC_LABEL);
                 for name in devices {
-                    // Windows keeps a second capture default for communications
-                    // apps, and cpal never asks for it. If the user set their
-                    // headset there — every headset guide says to — Teams gets
-                    // the headset and Hark gets the built-in array mic. Naming
-                    // it turns an invisible mismatch into an obvious one.
+                    // Windows has a second capture default for communications
+                    // apps. cpal never asks for it, so Hark and a calling app
+                    // can end up using different microphones.
                     let label = if comms_default == Some(name.as_str()) {
-                        format!("{name}  — used by Teams/Zoom")
+                        format!("{name} (Windows communications default)")
                     } else {
                         name.clone()
                     };
@@ -480,18 +476,18 @@ mod tests {
     }
 
     #[test]
-    fn gemini_is_offered_exactly_when_this_build_can_run_it() {
-        let has_gemini = provider_choices()
-            .iter()
-            .any(|(kind, _)| *kind == ProviderKind::Gemini);
-        assert_eq!(has_gemini, cfg!(feature = "live-stt"));
-    }
-
-    #[test]
-    fn the_custom_endpoint_stays_last_in_the_picker() {
-        // It is the escape hatch, not a peer of the named presets.
-        let choices = provider_choices();
-        assert_eq!(choices.last().unwrap().0, ProviderKind::OpenaiCompatible);
+    fn the_picker_offers_exactly_these_rows() {
+        assert_eq!(
+            provider_choices(),
+            [
+                (ProviderKind::Deepgram, "Deepgram"),
+                (ProviderKind::Openai, "OpenAI"),
+                #[cfg(feature = "live-stt")]
+                (ProviderKind::Gemini, "Gemini"),
+                // The custom endpoint is the escape hatch and stays last.
+                (ProviderKind::OpenaiCompatible, "OpenAI-compatible"),
+            ]
+        );
     }
 
     #[test]
@@ -565,17 +561,11 @@ mod tests {
     fn input_level_bands_cover_the_range_in_order() {
         assert_eq!(classify_level(0.0), InputLevel::Silent);
         assert_eq!(classify_level(0.004), InputLevel::Silent);
+        assert_eq!(classify_level(0.01), InputLevel::TooQuiet);
         assert_eq!(classify_level(0.02), InputLevel::TooQuiet);
+        assert_eq!(classify_level(0.049), InputLevel::TooQuiet);
         assert_eq!(classify_level(0.3), InputLevel::Good);
         assert_eq!(classify_level(0.99), InputLevel::Hot);
         assert_eq!(classify_level(1.0), InputLevel::Hot);
-    }
-
-    /// The band a user sits in when they say "it only works if I lean in":
-    /// audible, but under the level a recognizer wants.
-    #[test]
-    fn a_quiet_but_present_signal_reads_as_too_quiet_not_silent() {
-        assert_eq!(classify_level(0.01), InputLevel::TooQuiet);
-        assert_eq!(classify_level(0.049), InputLevel::TooQuiet);
     }
 }

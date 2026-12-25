@@ -48,6 +48,7 @@ fn record_with_capture_stores_entry_and_ticks_stats() {
     assert_eq!(entries[0].stt_provider, "deepgram");
     assert_eq!(entries[0].stt_model, "nova-3");
     assert_eq!(entries[0].cleanup_model.as_deref(), Some("gpt-5-nano"));
+    assert_eq!(entries[0].invocation, None);
     assert_eq!(entries[0].stt_ms, 400);
     assert_eq!(entries[0].cleanup_ms, Some(300));
     assert_eq!(entries[0].total_ms, 800);
@@ -453,18 +454,6 @@ fn an_invocation_dictation_counts_spoken_words_not_injected_words() {
         .record(&dictation(2_000, "raw", "three final words"), true)
         .expect("record");
     assert_eq!(store.stats().expect("stats").words, 5);
-}
-
-#[test]
-fn a_dictation_without_an_invocation_stores_null() {
-    let mut store = Store::open_in_memory().expect("open");
-    store
-        .record(&dictation(1, "spoken words", "spoken words"), true)
-        .expect("record");
-    assert_eq!(
-        store.entries(None, 10, 0).expect("entries")[0].invocation,
-        None
-    );
 }
 
 #[test]

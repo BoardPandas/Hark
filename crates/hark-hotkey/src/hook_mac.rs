@@ -4,8 +4,8 @@ use crate::mac_ffi::*;
 use crate::mac_keycode::{from_code, modifier_down, to_code};
 use crate::shortcuts::ShortcutTracker;
 use crate::{
-    CaptureEvent, CaptureTap, HotkeyError, ListenerHandle, PttChord, PttEvent, PttKeyCode,
-    ShortcutEvent,
+    AliveGuard, CaptureEvent, CaptureTap, HotkeyError, ListenerHandle, PttChord, PttEvent,
+    PttKeyCode, ShortcutEvent,
 };
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -205,13 +205,6 @@ pub(crate) fn spawn_capture(tx: mpsc::Sender<CaptureEvent>) -> Result<ListenerHa
     )
 }
 
-struct AliveGuard(Arc<AtomicBool>);
-impl Drop for AliveGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-
 /// The run loop and native resources never cross a thread boundary. The only
 /// cross-thread shutdown state is an atomic, checked at most 100 ms later.
 struct NativeTap {
@@ -259,7 +252,7 @@ fn spawn_hook(
         Ok(Ok(())) => Ok(ListenerHandle {
             thread_id: 0,
             alive,
-            stop: Some(stop),
+            stop,
             tap: None,
             capture_rx: None,
             thread: Some(thread),

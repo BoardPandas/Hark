@@ -38,13 +38,6 @@ pub enum MeetingStatus {
     },
 }
 
-/// One live transcript line for the meeting in progress (or the last one).
-pub struct LiveLine {
-    pub channel: u8,
-    pub start_ms: u64,
-    pub text: String,
-}
-
 /// A notes rewrite after moved lines, as the Meetings page shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotesStatus {
@@ -62,13 +55,14 @@ pub struct Prompt {
 pub struct MeetingController {
     handle: Option<MeetingHandle>,
     events: Option<Receiver<MeetingEvent>>,
-    storage: Option<Sender<StorageCmd>>,
-    audio_key: Option<hark_crypto::AudioKey>,
+    // The coordinator can write audio as soon as it starts recovery.
+    storage: Option<(Sender<StorageCmd>, hark_crypto::AudioKey)>,
+    recovery_requested: bool,
     /// Read by the pump for every cap check, so a lowered cap applies at once.
     cap_bytes: Arc<AtomicU64>,
     status: MeetingStatus,
     live_id: Option<String>,
-    live: Vec<LiveLine>,
+    live: Vec<LiveSegment>,
     /// Stopped meetings still being refined, summarized or archived.
     finishing: Vec<String>,
     prompt: Option<Prompt>,
@@ -89,8 +83,8 @@ impl MeetingController {
         MeetingController {
             handle: None,
             events: None,
-            storage,
-            audio_key,
+            storage: storage.zip(audio_key),
+            recovery_requested: false,
             cap_bytes: Arc::new(AtomicU64::new(0)),
             status: MeetingStatus::Unavailable("Not started".to_string()),
             live_id: None,
@@ -104,38 +98,39 @@ impl MeetingController {
         }
     }
 
-    /// Close out meetings a previous run left open, then start the
-    /// coordinator (if meetings are supported and enabled). Called once at
-    /// startup; later settings changes go through [`Self::apply_settings`].
-    pub fn start(&mut self, settings: &Settings, ctx: &egui::Context) {
-        if let Some(tx) = &self.storage {
-            let _ = tx.send(StorageCmd::Meeting(MeetingCmd::Recover));
-        }
-        self.launch(settings, ctx);
-    }
-
     fn launch(&mut self, settings: &Settings, ctx: &egui::Context) {
-        self.cap_bytes
-            .store(settings.meeting.audio_cap_bytes(), Ordering::Relaxed);
-        if !meeting::meetings_supported() {
-            self.status = MeetingStatus::Unavailable(
-                "Meeting notes require Windows or macOS 14.2 or newer.".to_string(),
-            );
-            return;
+        // The first valid settings may arrive after the user repairs a bad
+        // config. Close out old rows once, then check the worker on re-enable.
+        if let Some((tx, _)) = &self.storage {
+            let command = if !self.recovery_requested {
+                self.recovery_requested = true;
+                Some(MeetingCmd::Recover)
+            } else {
+                settings.meeting.enabled.then_some(MeetingCmd::CheckWorker)
+            };
+            if command.is_some_and(|cmd| tx.send(StorageCmd::Meeting(cmd)).is_err()) {
+                self.storage = None;
+            }
         }
         if !settings.meeting.enabled {
             self.status =
                 MeetingStatus::Unavailable("Meeting notes are turned off in Settings.".to_string());
             return;
         }
+        let Some((storage, audio_key)) = &self.storage else {
+            self.status = MeetingStatus::Unavailable(
+                "Meeting recording requires encrypted storage. Check the storage error in History and restart Hark.".to_string(),
+            );
+            return;
+        };
         let (tx, rx) = mpsc::channel();
-        match meeting::run(settings, tx, self.audio_key.clone()) {
+        match meeting::run(settings, tx, Some(audio_key.clone())) {
             Ok(handle) => {
                 self.handle = Some(handle);
                 self.events = Some(spawn_pump(
                     rx,
                     ctx.clone(),
-                    self.storage.clone(),
+                    storage.clone(),
                     self.cap_bytes.clone(),
                 ));
                 self.status = MeetingStatus::Idle;
@@ -149,20 +144,16 @@ impl MeetingController {
     pub fn apply_settings(&mut self, settings: &Settings, ctx: &egui::Context) {
         self.cap_bytes
             .store(settings.meeting.audio_cap_bytes(), Ordering::Relaxed);
-        match (&self.handle, settings.meeting.enabled) {
-            (Some(handle), true) => handle.update_settings(settings),
-            (Some(_), false) if !self.is_recording() => {
+        match &self.handle {
+            Some(_) if !settings.meeting.enabled && !self.is_recording() => {
                 self.handle = None;
                 self.events = None;
                 self.prompt = None;
-                self.status = MeetingStatus::Unavailable(
-                    "Meeting notes are turned off in Settings.".to_string(),
-                );
+                self.launch(settings, ctx);
             }
             // Turned off mid-meeting: this meeting finishes first.
-            (Some(handle), false) => handle.update_settings(settings),
-            (None, true) => self.launch(settings, ctx),
-            (None, false) => self.launch(settings, ctx),
+            Some(handle) => handle.update_settings(settings),
+            None => self.launch(settings, ctx),
         }
     }
 
@@ -209,12 +200,21 @@ impl MeetingController {
     }
 
     /// Live lines of the meeting in progress, or of the one that just ended.
-    pub fn live(&self) -> (Option<&str>, &[LiveLine]) {
+    pub fn live(&self) -> (Option<&str>, &[LiveSegment]) {
         (self.live_id.as_deref(), &self.live)
     }
 
     pub fn finishing(&self) -> &[String] {
         &self.finishing
+    }
+
+    /// Audio that Settings must keep during a cap change or bulk deletion.
+    pub fn protected_ids(&self) -> Vec<String> {
+        let mut ids = self.finishing.clone();
+        if let MeetingStatus::Recording { id, .. } = &self.status {
+            ids.push(id.clone());
+        }
+        ids
     }
 
     pub fn rerun_status(&self, id: &str) -> Option<&str> {
@@ -360,16 +360,9 @@ impl MeetingController {
 }
 
 /// Keep the live pane in timeline order as out-of-order chunks land.
-fn insert_live(lines: &mut Vec<LiveLine>, s: LiveSegment) {
+fn insert_live(lines: &mut Vec<LiveSegment>, s: LiveSegment) {
     let at = lines.partition_point(|l| (l.start_ms, l.channel) <= (s.start_ms, s.channel));
-    lines.insert(
-        at,
-        LiveLine {
-            channel: s.channel,
-            start_ms: s.start_ms,
-            text: s.text,
-        },
-    );
+    lines.insert(at, s);
 }
 
 /// Forward worker events to the UI and tee the database writes to storage.
@@ -377,7 +370,7 @@ fn insert_live(lines: &mut Vec<LiveLine>, s: LiveSegment) {
 fn spawn_pump(
     rx: Receiver<MeetingEvent>,
     ctx: egui::Context,
-    storage: Option<Sender<StorageCmd>>,
+    storage: Sender<StorageCmd>,
     cap_bytes: Arc<AtomicU64>,
 ) -> Receiver<MeetingEvent> {
     let (tx, ui_rx) = mpsc::channel();
@@ -387,7 +380,7 @@ fn spawn_pump(
             let mut replacements = std::collections::HashMap::new();
             for mut event in rx {
                 if let MeetingEvent::Reprocessed { id, segments } = &event {
-                    let result = save_replacement(storage.as_ref(), id, segments);
+                    let result = save_replacement(&storage, id, segments);
                     replacements.insert(id.clone(), result);
                 }
                 if let MeetingEvent::ReprocessFinished { id, error } = &mut event {
@@ -397,7 +390,7 @@ fn spawn_pump(
                         }
                     }
                 }
-                if let (Some(storage), Some(cmd)) = (&storage, storage_cmd(&event, &cap_bytes)) {
+                if let Some(cmd) = storage_cmd(&event, &cap_bytes) {
                     let _ = storage.send(StorageCmd::Meeting(cmd));
                 }
                 // The UI may be gone at shutdown; storage writes above still land.
@@ -412,12 +405,10 @@ fn spawn_pump(
 /// A provider response is not a successful replacement until SQLite commits.
 /// Wait on the pump worker, never the UI/capture/hook thread.
 fn save_replacement(
-    storage: Option<&Sender<StorageCmd>>,
+    storage: &Sender<StorageCmd>,
     id: &str,
     segments: &[LiveSegment],
 ) -> Result<(), String> {
-    let storage =
-        storage.ok_or("The local database is unavailable; the transcript was not replaced.")?;
     let (reply, done) = mpsc::channel();
     storage
         .send(StorageCmd::Meeting(MeetingCmd::Reprocessed {
@@ -528,6 +519,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_storage_blocks_startup_and_reenable() {
+        let mut settings = Settings::default();
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let key = hark_crypto::AudioKey::new(1, [7; 32]);
+        for mut controller in [
+            MeetingController::new(None, None),
+            MeetingController::new(None, Some(key.clone())),
+            MeetingController::new(Some(tx.clone()), None),
+            MeetingController::new(Some(tx), Some(key)),
+        ] {
+            settings.meeting.enabled = true;
+            controller.apply_settings(&settings, &ctx);
+            assert!(!controller.is_available());
+            assert!(
+                matches!(controller.status(), MeetingStatus::Unavailable(reason) if reason.contains("encrypted storage"))
+            );
+            settings.meeting.enabled = false;
+            controller.apply_settings(&settings, &ctx);
+            settings.meeting.enabled = true;
+            controller.apply_settings(&settings, &ctx);
+            assert!(!controller.is_available());
+            assert!(controller.events.is_none());
+        }
+    }
+
+    #[test]
+    fn recovery_requires_the_audio_key_even_when_meetings_are_off() {
+        let mut settings = Settings::default();
+        settings.meeting.enabled = false;
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        MeetingController::new(Some(tx.clone()), None).apply_settings(&settings, &ctx);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+
+        let mut ready =
+            MeetingController::new(Some(tx), Some(hark_crypto::AudioKey::new(1, [7; 32])));
+        ready.apply_settings(&settings, &ctx);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(StorageCmd::Meeting(MeetingCmd::Recover))
+        ));
+        ready.apply_settings(&settings, &ctx);
+        assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(!ready.is_available());
+
+        drop(rx);
+        settings.meeting.enabled = true;
+        ready.apply_settings(&settings, &ctx);
+        assert!(!ready.is_available());
+        assert!(
+            matches!(ready.status(), MeetingStatus::Unavailable(reason) if reason.contains("encrypted storage"))
+        );
+    }
+
+    #[test]
     fn reprocessing_waits_for_storage_and_surfaces_a_failed_commit() {
         let (tx, rx) = mpsc::channel();
         let writer = std::thread::spawn(move || {
@@ -538,11 +586,11 @@ mod tests {
             reply.send(Err("fixture write failure".into())).unwrap();
         });
         assert_eq!(
-            save_replacement(Some(&tx), "m", &[seg(0, 0, "fixture")]),
+            save_replacement(&tx, "m", &[seg(0, 0, "fixture")]),
             Err("fixture write failure".into())
         );
         writer.join().unwrap();
-        assert!(save_replacement(None, "m", &[]).is_err());
+        assert!(save_replacement(&tx, "m", &[]).is_err());
     }
 
     fn seg(channel: u8, start_ms: u64, text: &str) -> LiveSegment {
@@ -588,6 +636,26 @@ mod tests {
             ),
             Some(MeetingCmd::Segment { .. })
         ));
+    }
+
+    #[test]
+    fn settings_protects_a_new_recording_while_the_previous_one_finishes() {
+        let mut meetings = MeetingController::new(None, None);
+        meetings.on_event(MeetingEvent::Stopped {
+            id: "previous".into(),
+            ended_ms: 10,
+        });
+        meetings.status = MeetingStatus::Recording {
+            id: "current".into(),
+            started_ms: 11,
+            system_audio: true,
+        };
+        assert_eq!(meetings.protected_ids(), ["previous", "current"]);
+        meetings.on_event(MeetingEvent::Finished {
+            id: "previous".into(),
+            audio_bytes: 42,
+        });
+        assert_eq!(meetings.protected_ids(), ["current"]);
     }
 
     #[test]

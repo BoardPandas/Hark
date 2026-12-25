@@ -89,13 +89,10 @@ pub fn delete_key(account: &str) -> Result<(), KeyError> {
 /// Whether a key is stored for `account`. The stored value is read and
 /// immediately dropped; it never crosses this function's boundary.
 pub fn key_status(account: &str) -> KeyStatus {
-    let entry = match open_entry(account) {
-        Ok(entry) => entry,
-        Err(KeyError::Backend { detail, .. }) => return KeyStatus::Backend(detail),
-        // open_entry only produces Backend; keep the match total anyway.
-        Err(e) => return KeyStatus::Backend(e.to_string()),
-    };
-    status_from_read(entry.get_password().map(|_key| ()))
+    match keyring::Entry::new(KEYRING_SERVICE, account) {
+        Ok(entry) => status_from_read(entry.get_password().map(drop)),
+        Err(e) => KeyStatus::Backend(e.to_string()),
+    }
 }
 
 fn open_entry(account: &str) -> Result<keyring::Entry, KeyError> {
@@ -177,8 +174,7 @@ fn copy_with(
     Ok(CopyOutcome::Copied)
 }
 
-/// Resolve the STT API key for a provider label. Kept as a thin wrapper so
-/// existing call sites stand unchanged.
+/// Resolve the STT API key for a provider label.
 pub fn resolve_key(provider: &str) -> Result<String, KeyError> {
     resolve_key_for(ENV_OVERRIDE, provider)
 }

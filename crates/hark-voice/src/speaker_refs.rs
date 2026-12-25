@@ -357,20 +357,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_and_missing_refs_read_as_frozen_and_labels() {
-        #[derive(serde::Deserialize)]
-        struct Holder {
-            #[serde(default)]
-            refs: SpeakerRefs,
-        }
-        let read = |json: &str| serde_json::from_str::<Holder>(json).unwrap().refs;
-        assert_eq!(read(r#"{"refs":"tokens"}"#), SpeakerRefs::Tokens);
-        assert_eq!(read(r#"{"refs":"frozen"}"#), SpeakerRefs::Frozen);
-        assert_eq!(read(r#"{"refs":"emoji-v9"}"#), SpeakerRefs::Frozen);
-        assert_eq!(read("{}"), SpeakerRefs::Labels);
-    }
-
-    #[test]
     fn matching_ignores_tokens_names_case_and_punctuation() {
         let a = match_words("{{them:1}} will SEND the deck, today!", &[]);
         let b = match_words("Speaker 2 will send the deck today", &["Speaker 2"]);

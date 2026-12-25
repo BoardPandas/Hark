@@ -13,9 +13,8 @@
 # the action's own with: inputs (azure-client-id / -tenant-id /
 # -client-secret), which it promotes to DefaultAzureCredential's env.
 #
-# The Linux jobs need no secrets at all: distribution packages are verified by
-# the repository they come from, and Hark publishes to GitHub Releases rather
-# than to an apt/dnf repo, so there is nothing for a GPG key to sign into.
+# The linux job uses HARK_MLDSA87_SIGNING_KEY for detached signatures on the
+# .deb, .rpm and tarball. Publishing to GitHub Releases requires no GPG key.
 #
 # JOB SHAPE
 #
@@ -56,22 +55,12 @@
 # the loser gets a 422. That race is what once kept the builds serial (~81 min);
 # hoisting creation into one upstream job is what let them run side by side.
 #
-# Required GitHub Actions secrets (synced from Doppler). See
-# .github/RELEASING.md for the Azure RBAC role and one-time setup:
-#   AZURE_CLIENT_ID
-#   AZURE_TENANT_ID
-#   AZURE_CLIENT_SECRET
-#   AZURE_TRUSTED_SIGNING_ENDPOINT           e.g. https://eus.codesigning.azure.net/
-#   AZURE_TRUSTED_SIGNING_ACCOUNT_NAME       the Trusted Signing account name
-#   AZURE_TRUSTED_SIGNING_CERT_PROFILE_NAME  the certificate profile name
+# Signing secrets and setup are documented in .github/RELEASING.md (Azure,
+# ML-DSA) and packaging/macos/README.md (Apple).
 
 name: Release
 
-# DO NOT ADD TRIGGERS HERE. The Azure signing service principal is federated on
-# a subject claim derived from the ref, so changing what starts this workflow
-# changes the identity presented to Entra and signing fails with
-# AADSTS700213 (LL-G github-actions/tag-trigger-breaks-azure-oidc, HIGH).
-# Restructuring jobs and steps within the workflow does not touch that claim.
+# Keep releases limited to v* tag pushes and manual dispatch for an existing tag.
 on:
   push:
     tags:
@@ -243,12 +232,8 @@ jobs:
   # hark-hotkey failed CI on every push from 0.33.0 through 0.35.1, and all
   # four Release runs in that window published signed installers anyway.
   #
-  # Gating on ci.yml's conclusion instead was considered and rejected.
-  # ci.yml deliberately has no tag trigger (adding one changes the OIDC
-  # subject claim and breaks Azure signing -- LL-G github-actions, HIGH), so
-  # no CI run exists on the tag itself; and workflow_run would run this job
-  # in default-branch context, where github.ref is refs/heads/main and the
-  # tag-derived version resolution upstream has nothing to read. Querying
+  # CI has no tag trigger. A workflow_run trigger would use the default branch
+  # ref, leaving the version check without the release tag. Querying
   # CI's conclusion for the tagged SHA is racy -- the commit and tag are
   # pushed together, so both workflows start in the same second -- and gives
   # no safe answer when a SHA has no CI run at all (a workflow_dispatch
@@ -278,10 +263,8 @@ jobs:
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
 
-      # `toolchain: stable` is a channel, not a version pin: the workspace
-      # rust-version = "1.97" floor (Cargo.toml) makes cargo error if the runner's
-      # stable is ever older, which is the libsqlite3-sys MSRV trap this guards
-      # against.
+      # Stable selects the channel. Cargo enforces the workspace rust-version
+      # floor in Cargo.toml.
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
@@ -641,7 +624,6 @@ jobs:
           $out = "installer\Output\Hark-${{ needs.version.outputs.version }}-windows-x64-setup.exe"
           if (-not (Test-Path $out)) { throw "Installer not produced at $out" }
 
-      # A silent no-op signing step must fail the build, not ship unsigned.
       - name: Verify the installer signature
         shell: pwsh
         run: |
@@ -743,13 +725,9 @@ jobs:
   # ---------------------------------------------------------------------------
   # Linux: .deb, .rpm and a portable .tar.gz, built and gated on ubuntu.
   #
-  # No Linux job waits on a Windows one. A consequence of that, stated plainly:
-  # a Windows gate failure does not stop the Linux packages from being
-  # attached. Both platforms gate themselves on the same tree, so a failure
-  # that would stop one generally stops the other; what is genuinely
-  # Windows-only (signing, Inno Setup) can leave a release holding Linux assets
-  # and no installer. That is the trade for the wall clock, and it is visible
-  # -- a red job on the run, and a release with no .exe.
+  # Linux builds can start independently of Windows. The release job blocks all
+  # publishing if any platform check fails. A later Windows signing or Inno Setup
+  # failure can still leave Linux assets published without an installer.
   #
   # linux-check runs its own fmt/clippy/test pass rather than trusting the
   # Windows one. windows-check runs on Windows and so only ever
@@ -832,18 +810,9 @@ jobs:
   # GLIBC FLOOR. The binary is dynamically linked, so it requires at least the
   # glibc of the runner that built it -- currently 2.39 (Ubuntu 24.04), which
   # covers Ubuntu 24.04+, Debian 13+ and Fedora 40+, and excludes Debian 12.
-  # Building on an older image would widen that, but ubuntu-22.04 begins
-  # deprecation in September 2026 and is unsupported from April 2027, so
-  # pinning to it would trade a known limitation for a scheduled outage.
-  # packaging/LINUX.md states the requirement.
-  #
-  # So this job, alone, stays pinned to ubuntu-24.04 while every other job runs
-  # on ubuntu-26.04. Building on 26.04 would raise the floor past Ubuntu 24.04
-  # LTS and Debian 13, and `ubuntu-latest` moves to 26.04 in November 2026, so
-  # leaving this on `-latest` would raise it silently. Moving the floor is a
-  # product decision: change LINUX.md and this label together. RELEASE_LINUX_RUNNER
-  # can name a faster machine, and the first step fails the job unless that machine
-  # is Ubuntu 24.04 too.
+  # Pin Ubuntu 24.04 because a newer ubuntu-latest image could silently raise
+  # the glibc floor. The first step checks RELEASE_LINUX_RUNNER overrides too.
+  # Change this label and packaging/LINUX.md together for any new floor.
   #
   # Builds AND packages here, uncached, because cargo-deb and cargo-generate-rpm
   # read target/release directly; only the finished packages leave the job.
@@ -1143,9 +1112,8 @@ jobs:
   # passed, which is all the edge was ever for. Point `arch` at arch-build
   # alone and that justification evaporates.
   #
-  # packaging/PKGBUILD is the same file an AUR consumer would use. HARK_SRCDIR
-  # switches it to building the checked-out tree, because at this moment the
-  # tag's source tarball is what we are producing, not something to download.
+  # HARK_SRCDIR tells packaging/PKGBUILD to reuse the checked-out tag so
+  # makepkg skips the redundant source archive download.
   arch-build:
     name: Arch build (pkg.tar.zst)
     needs: version

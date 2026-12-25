@@ -52,11 +52,9 @@ use thiserror::Error;
 /// Current config schema version, stamped into every saved file.
 ///
 /// Bumped to 2 in 0.29.0, when `[spellbook] terms = [...]` became
-/// `[[spellbook.entries]]` with aliases. That bump ships the flow BP
-/// `versioned-config-migration-backup` prescribes and this comment has
-/// promised since version 1: back up as `config.toml.v{version}.bak` *before*
-/// any mutation, map fields explicitly, stamp the new version, persist
-/// immediately. Retired fields stay deserializable so old files still parse
+/// `[[spellbook.entries]]` with aliases. Back up the original as
+/// `config.toml.v{version}.bak` before persisting a migration.
+/// Retired fields stay deserializable so old files still parse
 /// for the migration to read.
 ///
 /// Bumped to 3 in 0.50.3, when the meeting auto-stop default fell from 60 s to
@@ -105,7 +103,7 @@ impl Migrations {
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    #[error("cannot read config file {path}: {source}")]
+    #[error("cannot read config file {path}: {source}. Check access to the file or move it aside before saving.")]
     Io {
         path: String,
         #[source]
@@ -128,9 +126,7 @@ pub enum ConfigError {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Config schema stamp; fresh installs write [`CONFIG_VERSION`]. Files
-    /// predating the stamp deserialize to the current value (the schema has
-    /// only ever been additive, so they are current-generation files).
+    /// Schema stamp. Loading migrates older files and preserves newer stamps.
     pub version: u32,
     pub provider: Provider,
     pub hotkey: Hotkey,
@@ -151,10 +147,7 @@ pub struct Settings {
     /// Text shaping applied just before injection (see [`Output`]).
     pub output: Output,
     /// Meeting transcription ("Hark Meetings"), independent of dictation.
-    /// Must stay before `invocations`: see the comment on that field.
     pub meeting: Meeting,
-    /// Last on purpose: this is the only section holding a TOML
-    /// array-of-tables, and those must follow every scalar key.
     pub invocations: Invocations,
 }
 
@@ -209,11 +202,6 @@ impl Settings {
     ///   and conflicts with push-to-talk or the meeting shortcut are returned
     ///   as `ConfigError::Invalid`.
     pub fn effective_paste_last_chord(&self) -> Result<Option<hark_hotkey::PttChord>, ConfigError> {
-        let is_explicit = self
-            .hotkey
-            .paste_last_key
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
         let Some(raw) = self.hotkey.effective_paste_last_key() else {
             return Ok(None);
         };
@@ -229,7 +217,7 @@ impl Settings {
         if let Some(meeting_raw) = self.meeting.toggle_key.as_deref() {
             if let Ok(meeting) = hark_hotkey::PttChord::parse(meeting_raw) {
                 if paste.conflicts_with(&meeting) {
-                    if is_explicit {
+                    if self.hotkey.paste_last_key.is_some() {
                         return Err(ConfigError::Invalid(
                             "hotkey.paste_last_key conflicts with meeting.toggle_key".into(),
                         ));
@@ -241,7 +229,7 @@ impl Settings {
         Ok(Some(paste))
     }
 
-    /// Validate `hotkey.paste_last_key` for Settings inline errors and `save()`.
+    /// Validate `hotkey.paste_last_key` when loading or saving settings.
     pub fn validate_paste_last_shortcut(&self) -> Result<(), ConfigError> {
         self.effective_paste_last_chord().map(|_| ())
     }
@@ -332,20 +320,11 @@ pub fn default_config_path() -> Option<PathBuf> {
 
 /// The per-user data directory (the history database lives here). `None`
 /// when the OS gives us no home (headless CI); callers decide their
-/// fallback. On Windows this coincides with the config dir (%APPDATA%\hark).
+/// fallback. Windows and macOS share the config directory.
 pub fn default_data_dir() -> Option<PathBuf> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("hark"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::env::var_os("HOME").map(|h| {
-            PathBuf::from(h)
-                .join("Library")
-                .join("Application Support")
-                .join("hark")
-        })
+        default_config_dir()
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {

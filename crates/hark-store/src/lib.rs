@@ -396,13 +396,11 @@ impl Store {
             let mut stmt = self.conn.prepare(&format!(
                 "SELECT {COLS} FROM entries ORDER BY ts_ms DESC, id DESC LIMIT ?1 OFFSET ?2"
             ))?;
-            let raw_rows = stmt
+            let mut entries = stmt
                 .query_map(params![limit, offset], map)?
                 .collect::<Result<Vec<_>, _>>()?;
-            let mut entries = Vec::with_capacity(raw_rows.len());
-            for mut entry in raw_rows {
-                self.decrypt_entry(&mut entry)?;
-                entries.push(entry);
+            for entry in &mut entries {
+                self.decrypt_entry(entry)?;
             }
             return Ok(entries);
         }
@@ -583,10 +581,7 @@ pub(crate) fn escape_like(query: &str) -> String {
 }
 
 fn unix_now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    jiff::Timestamp::now().as_millisecond().max(0)
 }
 
 #[cfg(test)]

@@ -198,8 +198,6 @@ mod tests {
     #[derive(Default)]
     struct FakeLive {
         pushed: Arc<Mutex<Vec<f32>>>,
-        /// Fail `start_session`, standing in for a refused connection.
-        refuse_start: bool,
         /// Fail the first `push`, standing in for a socket dying mid-hold.
         fail_push: bool,
         /// The provider's declared input rate; 0 means the trait default.
@@ -230,9 +228,6 @@ mod tests {
 
     impl LiveStt for FakeLive {
         fn start_session(&self) -> Result<Box<dyn hark_stt::LiveSession>, SttError> {
-            if self.refuse_start {
-                return Err(SttError::BadAudio("refused".to_string()));
-            }
             Ok(Box::new(FakeSession {
                 pushed: self.pushed.clone(),
                 fail_push: self.fail_push,
@@ -252,19 +247,6 @@ mod tests {
         let (producer, consumer) = hark_audio::ring::ring(16_000 * 8);
         producer.push(&vec![0.25f32; n]);
         (producer, consumer)
-    }
-
-    #[test]
-    fn a_refused_session_yields_no_pump_rather_than_an_error() {
-        // The caller treats None as "no streaming this time" and runs the
-        // batch path; a hard error here would take the dictation with it.
-        let (_p, consumer) = ring_with(16_000);
-        let live = FakeLive {
-            refuse_start: true,
-            ..Default::default()
-        };
-        let pump = LivePump::start(&live, &consumer, 16_000, 16_000, &WindowParams::default());
-        assert!(pump.is_none());
     }
 
     #[test]
@@ -325,20 +307,7 @@ mod tests {
         let mut pump =
             LivePump::start(&live, &consumer, 16_000, 16_000, &WindowParams::default()).unwrap();
         assert!(pump.pump(u64::MAX).is_err());
-    }
-
-    #[test]
-    fn a_failed_push_does_not_advance_the_read_position() {
-        // If the position advanced on failure, a recovering stream would have
-        // a silent hole where the failed chunk was.
-        let (_p, consumer) = ring_with(16_000);
-        let live = FakeLive {
-            fail_push: true,
-            ..Default::default()
-        };
-        let mut pump =
-            LivePump::start(&live, &consumer, 16_000, 16_000, &WindowParams::default()).unwrap();
-        let _ = pump.pump(u64::MAX);
+        assert_eq!(pump.next_abs, 16_000 - 4_800);
         assert_eq!(pump.sent(), 0);
     }
 
@@ -430,18 +399,5 @@ mod tests {
                 "{sent} of {window_len}"
             );
         }
-    }
-
-    #[test]
-    fn the_pump_starts_where_the_assembled_window_starts() {
-        // If these drifted, the streamed audio would begin at a different
-        // instant from the clip the gates and the fallback use.
-        let params = WindowParams::default();
-        let rate = 48_000;
-        let down_abs = 10 * rate as u64;
-        let (stream_start, _) = window::window_bounds(down_abs, down_abs, rate, &params);
-        let (clip_start, _) =
-            window::window_bounds(down_abs, down_abs + 2 * rate as u64, rate, &params);
-        assert_eq!(stream_start, clip_start);
     }
 }

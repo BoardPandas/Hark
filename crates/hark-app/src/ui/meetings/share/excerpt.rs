@@ -15,7 +15,7 @@ pub(super) struct ExcerptDialog {
 pub(super) enum DialogAction {
     Keep,
     Cancel,
-    Save { mp3: bool },
+    Save,
 }
 
 impl ExcerptDialog {
@@ -78,7 +78,7 @@ impl ExcerptDialog {
                 if let Err(error) = &range { ui.label(*error); }
                 ui.horizontal(|ui| {
                     if ui.add_enabled(range.is_ok(), egui::Button::new("Save excerpt…")).clicked() {
-                        action = DialogAction::Save { mp3: self.mp3 };
+                        action = DialogAction::Save;
                     }
                     if ui.button("Cancel").clicked() { action = DialogAction::Cancel; }
                 });
@@ -100,17 +100,17 @@ impl ExcerptDialog {
         Ok((start, end))
     }
 
-    pub fn save(self, mp3: bool, audio_key: Option<&hark_crypto::AudioKey>) -> String {
+    pub fn save(self, audio_key: Option<&hark_crypto::AudioKey>) -> String {
         let Ok((start, end)) = self.range() else {
             return "The excerpt range is invalid.".into();
         };
         let Some(source) = super::files::meeting_dir(&self.id)
             .as_deref()
-            .and_then(hark_audio::meeting_audio)
+            .and_then(|dir| hark_audio::mp3::meeting_audio_with_key(dir, audio_key))
         else {
             return "This meeting's audio is no longer on this device.".into();
         };
-        let (filter, ext) = if mp3 {
+        let (filter, ext) = if self.mp3 {
             ("MP3 audio", "mp3")
         } else {
             ("WAV audio", "wav")
@@ -143,7 +143,7 @@ impl ExcerptDialog {
             }
             Err(error) => return format!("Could not create the excerpt transcript: {error}"),
         };
-        let result = if mp3 {
+        let result = if self.mp3 {
             hark_audio::mp3::export_excerpt_mp3_with_key(&source, &path, start, end, audio_key)
         } else {
             hark_audio::mp3::export_excerpt_wav_with_key(&source, &path, start, end, audio_key)

@@ -4,11 +4,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-# User-facing, because it is: cargo-deb uses this verbatim as the .deb
-# synopsis (it has no override) and cargo-generate-rpm falls back to it. The
-# architecture note this used to carry -- eframe window and tray on the main
-# thread, pipeline on workers -- lives in src/main.rs, where it is read by the
-# people it is for. It also said "and later tray" long after the tray shipped.
+# cargo-deb uses this description verbatim as the .deb synopsis (no override).
+# cargo-generate-rpm falls back to it when no summary is set.
 description = "Push-to-talk voice dictation: hold a key, speak, release, and polished text appears at your cursor"
 
 [dependencies]
@@ -78,9 +75,8 @@ windows = { version = "0.101.0", features = [
     "ApplicationModel_DataTransfer",
     "Foundation",
 ] }
-# The meeting Share menu's save dialogs (plan §4.10), Windows only: meetings
-# ship there first (D4), and rfd's Linux portal backend would drag in a second
-# async runtime (plan §8). No default features: those are Linux-only too.
+# Windows meeting exports use rfd. Linux supports both zenity and kdialog,
+# and macOS uses its native save panel.
 rfd = { version = "0.18", default-features = false }
 # To hand rfd Hark's window as the dialog's parent from a worker thread
 # (plan §4.10); the same 0.6 line winit and rfd already use.

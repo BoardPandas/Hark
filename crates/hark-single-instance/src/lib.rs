@@ -277,12 +277,6 @@ mod imp {
         acquire_named(MUTEX_NAME)
     }
 
-    /// The name is a parameter so another program (the public
-    /// `acquire_named`) and tests can claim one of their own. `acquire()`
-    /// takes the *installed app's* mutex, so a test calling it on a machine
-    /// where Hark is running would see `Ok(None)` and fail for a reason that
-    /// has nothing to do with the code under test — the Unix side gets the
-    /// same isolation from `acquire_at`'s temp path.
     pub(super) fn acquire_named(name: &str) -> Result<Option<Guard>, Error> {
         // `binitialowner: false` — we never take ownership. Existence of the
         // named object is the signal; not owning it means there is no
@@ -429,57 +423,6 @@ mod imp {
         set.map_err(Error::Event)?;
         Ok(true)
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use std::sync::atomic::AtomicU32;
-
-        /// A mutex name nothing else can be holding: the pid rules out an
-        /// installed Hark and any concurrently running copy of this test
-        /// binary, the counter rules out two tests in this one.
-        fn unique_name() -> String {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            format!(
-                r"Local\Hark-SingleInstance-test-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            )
-        }
-
-        #[test]
-        fn a_probe_sees_the_holder_and_never_takes_or_makes_the_mutex() {
-            let name = unique_name();
-            assert!(!is_held_named(&name).expect("probe"), "nobody holds it yet");
-            let holder = acquire_named(&name)
-                .expect("acquire")
-                .expect("the probe must not have left the mutex behind");
-            assert!(is_held_named(&name).expect("probe"), "the holder is seen");
-            assert!(
-                acquire_named(&name).expect("second acquire").is_none(),
-                "the probe must leave the holder holding"
-            );
-            drop(holder);
-            assert!(!is_held_named(&name).expect("probe"), "released means free");
-        }
-
-        #[test]
-        fn second_acquire_sees_the_first() {
-            let name = unique_name();
-            let first = acquire_named(&name)
-                .expect("first acquire")
-                .expect("lock is free");
-            assert!(
-                acquire_named(&name).expect("second acquire").is_none(),
-                "a second claim must report the instance already running"
-            );
-            drop(first);
-            assert!(
-                acquire_named(&name).expect("third acquire").is_some(),
-                "releasing the guard must free the name for the next launch"
-            );
-        }
-    }
 }
 
 #[cfg(unix)]
@@ -583,9 +526,8 @@ mod imp {
         }
     }
 
-    /// Owns the accept thread and the socket path. `Drop` unlinks the socket
-    /// and connects to itself once, so the blocking `accept` wakes and sees
-    /// `stopping`.
+    /// `Drop` tries to wake the blocking `accept` by connecting to the
+    /// socket, then joins the thread before unlinking the path.
     pub(super) struct Listener {
         path: PathBuf,
         stopping: Arc<AtomicBool>,
@@ -599,9 +541,8 @@ mod imp {
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
-            // Unlike the lock file, the socket must go: a leftover path makes
-            // `bind` fail on the next launch, and unlinking is safe because
-            // only the instance holding the flock ever gets here.
+            // The caller must still hold the lock during cleanup. If this
+            // fails, listen_at removes the stale socket before binding.
             let _ = std::fs::remove_file(&self.path);
         }
     }

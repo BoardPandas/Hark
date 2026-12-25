@@ -1,11 +1,9 @@
-//! Renders a meeting as Markdown or plain text for the Share menu (plan
-//! §4.10): "Copy notes", "Copy transcript" and "Export notes + transcript…"
-//! all go through [`to_markdown`] or [`to_text`] over an [`ExportMeeting`].
+//! Markdown and plain text for the Share menu and the transcript saved with
+//! an audio excerpt. Subtitle rendering lives in `subtitles`.
 //!
 //! Pure by construction: no clock, no filesystem, no clipboard. The caller
 //! (`hark-app`) resolves speaker labels through a [`crate::Roster`], formats
-//! `started` in the user's local time, and does the actual file write or
-//! clipboard set on a worker thread.
+//! `started` in the user's local time, and writes the file or clipboard.
 //!
 //! Markdown output escapes user text (see [`escape_markdown`]) so a
 //! transcript line can never turn into a heading, list item or link by
@@ -17,8 +15,7 @@ pub use subtitles::{excerpt, to_srt, to_vtt};
 /// One meeting, ready to render. Built by the caller from the database.
 pub struct ExportMeeting {
     pub title: String,
-    /// Preformatted by the caller in the user's local time, e.g. "Sat 27 Sep
-    /// 2026, 14:30".
+    /// In the user's local time, e.g. "July 16, 2026, 2:34 PM".
     pub started: String,
     pub duration_ms: u64,
     pub lines: Vec<ExportLine>,
@@ -50,9 +47,8 @@ pub struct ExportAction {
     pub done: bool,
 }
 
-/// Which parts of the meeting to render. All `true` by default: the caller
-/// turns parts off for "Copy notes" (transcript off) or "Copy transcript"
-/// (notes off).
+/// All sections and timestamps are enabled by default. The transcript
+/// saved with an audio excerpt excludes meeting-wide notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExportOptions {
     pub notes: bool,
@@ -70,9 +66,14 @@ impl Default for ExportOptions {
     }
 }
 
+fn lines<T>(items: &[T], line: impl Fn(&T) -> String) -> String {
+    items.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
 /// Renders the meeting as Markdown: `# Title`, a `started · duration` line,
 /// then `## Summary`, `## Key points`, `## Decisions`, `## Action items` and
-/// `## Transcript`, each omitted entirely when it would be empty.
+/// `## Transcript`. Empty notes sections are omitted. An empty transcript
+/// reads "No transcript." when enabled.
 pub fn to_markdown(m: &ExportMeeting, opts: ExportOptions) -> String {
     let mut sections: Vec<String> = Vec::new();
 
@@ -89,30 +90,15 @@ pub fn to_markdown(m: &ExportMeeting, opts: ExportOptions) -> String {
                 sections.push(format!("## Summary\n\n{}", escape_markdown(&notes.summary)));
             }
             if !notes.key_points.is_empty() {
-                let bullets = notes
-                    .key_points
-                    .iter()
-                    .map(|p| format!("- {}", escape_markdown(p)))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let bullets = lines(&notes.key_points, |p| format!("- {}", escape_markdown(p)));
                 sections.push(format!("## Key points\n\n{bullets}"));
             }
             if !notes.decisions.is_empty() {
-                let bullets = notes
-                    .decisions
-                    .iter()
-                    .map(|d| format!("- {}", escape_markdown(d)))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let bullets = lines(&notes.decisions, |d| format!("- {}", escape_markdown(d)));
                 sections.push(format!("## Decisions\n\n{bullets}"));
             }
             if !notes.action_items.is_empty() {
-                let items = notes
-                    .action_items
-                    .iter()
-                    .map(markdown_action_line)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let items = lines(&notes.action_items, markdown_action_line);
                 sections.push(format!("## Action items\n\n{items}"));
             }
         }
@@ -122,11 +108,7 @@ pub fn to_markdown(m: &ExportMeeting, opts: ExportOptions) -> String {
         let body = if m.lines.is_empty() {
             "No transcript.".to_string()
         } else {
-            m.lines
-                .iter()
-                .map(|l| markdown_transcript_line(l, opts.timestamps))
-                .collect::<Vec<_>>()
-                .join("\n")
+            lines(&m.lines, |l| markdown_transcript_line(l, opts.timestamps))
         };
         sections.push(format!("## Transcript\n\n{body}"));
     }
@@ -173,30 +155,15 @@ pub fn to_text(m: &ExportMeeting, opts: ExportOptions) -> String {
                 sections.push(format!("SUMMARY\n\n{}", notes.summary));
             }
             if !notes.key_points.is_empty() {
-                let bullets = notes
-                    .key_points
-                    .iter()
-                    .map(|p| format!("- {p}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let bullets = lines(&notes.key_points, |p| format!("- {p}"));
                 sections.push(format!("KEY POINTS\n\n{bullets}"));
             }
             if !notes.decisions.is_empty() {
-                let bullets = notes
-                    .decisions
-                    .iter()
-                    .map(|d| format!("- {d}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let bullets = lines(&notes.decisions, |d| format!("- {d}"));
                 sections.push(format!("DECISIONS\n\n{bullets}"));
             }
             if !notes.action_items.is_empty() {
-                let items = notes
-                    .action_items
-                    .iter()
-                    .map(text_action_line)
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let items = lines(&notes.action_items, text_action_line);
                 sections.push(format!("ACTION ITEMS\n\n{items}"));
             }
         }
@@ -206,11 +173,7 @@ pub fn to_text(m: &ExportMeeting, opts: ExportOptions) -> String {
         let body = if m.lines.is_empty() {
             "No transcript.".to_string()
         } else {
-            m.lines
-                .iter()
-                .map(|l| text_transcript_line(l, opts.timestamps))
-                .collect::<Vec<_>>()
-                .join("\n")
+            lines(&m.lines, |l| text_transcript_line(l, opts.timestamps))
         };
         sections.push(format!("TRANSCRIPT\n\n{body}"));
     }
@@ -323,8 +286,8 @@ fn is_reserved_device_name(stem: &str) -> bool {
 }
 
 /// A Windows-safe `"<title>.<ext>"`: strips `<>:"/\|?*` and control
-/// characters, collapses whitespace, trims trailing dots/spaces, caps the
-/// stem at 80 characters on a char boundary (re-trimming any dot/space the
+/// characters, collapses whitespace, trims dots and spaces at both ends,
+/// caps the stem at 80 characters (re-trimming any dot/space the
 /// cut exposes), falls back to `"Meeting"` when nothing is left, and appends
 /// `"_"` if the result collides with a reserved device name.
 pub fn safe_file_name(title: &str, ext: &str) -> String {
@@ -335,8 +298,6 @@ pub fn safe_file_name(title: &str, ext: &str) -> String {
         .filter(|c| !c.is_control() && !ILLEGAL.contains(c))
         .collect();
 
-    // split_whitespace both collapses whitespace runs to one space and drops
-    // leading/trailing whitespace for free.
     let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = collapsed.trim_matches(['.', ' ']);
 
@@ -474,9 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn no_notes_omits_every_notes_section() {
-        let mut m = fixture();
-        m.notes = None;
+    fn absent_or_empty_notes_omit_every_notes_section() {
         let expected = [
             "# Weekly Sync",
             "",
@@ -490,32 +449,16 @@ mod tests {
         ]
         .join("\n");
 
-        assert_eq!(to_markdown(&m, ExportOptions::default()), expected);
-    }
-
-    #[test]
-    fn empty_notes_subsections_are_each_omitted() {
-        let mut m = fixture();
-        m.notes = Some(ExportNotes {
+        let empty = ExportNotes {
             summary: "   ".to_string(),
             key_points: vec![],
             decisions: vec![],
             action_items: vec![],
-        });
-        let expected = [
-            "# Weekly Sync",
-            "",
-            "Sat 27 Sep 2026, 14:30 · 1 h 5 min",
-            "",
-            "## Transcript",
-            "",
-            "**[00:00] Me:** Let's get started.",
-            "**[00:12] Dana:** Sounds good.",
-            "",
-        ]
-        .join("\n");
-
-        assert_eq!(to_markdown(&m, ExportOptions::default()), expected);
+        };
+        for notes in [None, Some(empty)] {
+            let m = ExportMeeting { notes, ..fixture() };
+            assert_eq!(to_markdown(&m, ExportOptions::default()), expected);
+        }
     }
 
     #[test]
@@ -713,7 +656,6 @@ mod tests {
         let name = safe_file_name(&title, "md");
         let stem = name.strip_suffix(".md").expect("has the extension");
         assert_eq!(stem.chars().count(), 80);
-        // The cut must land on a char boundary: this would panic otherwise.
         assert_eq!(stem, "é".repeat(80));
     }
 

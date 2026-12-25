@@ -1,8 +1,8 @@
 //! Application-layer AES-256-GCM encryption for `hark.db` content columns.
 //!
-//! Every transcript, title, note, invocation trigger, and speaker display name
-//! is encrypted with a per-value HKDF-SHA512 derived 256-bit AES-256-GCM key
-//! bound via AAD to its exact table, column, and owning record.
+//! Associated data identifies the column. Meeting fields also include the
+//! meeting ID, and speaker names include the speaker key. Dictation fields
+//! use the same column label across entries.
 //!
 //! Opening a legacy plaintext database with [`ensure_encrypted`] atomically
 //! drops plaintext FTS5 shadow tables, clears frozen legacy `meeting_speakers`,
@@ -42,10 +42,7 @@ pub(crate) fn aad_speaker_name(meeting_id: &str, speaker_key: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-/// Optional field cipher held by `Store`. Production connections always hold
-/// `Some(KeyRing)`; legacy unit tests using `Store::open` / `open_in_memory`
-/// may hold `None`.
-#[derive(Clone, Default)]
+/// Production connections hold a key ring. In-memory tests can omit it.
 pub(crate) struct StoreCipher {
     ring: Option<KeyRing>,
 }
@@ -100,17 +97,19 @@ impl StoreCipher {
     }
 }
 
+fn read_meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM store_meta WHERE key = ?1",
+        params![key],
+        |r| r.get(0),
+    )
+    .optional()
+}
+
 /// Reject an unkeyed `Store::open` on a database that has already been
 /// encrypted at rest.
 pub(crate) fn ensure_unencrypted_open_allowed(conn: &Connection) -> Result<(), StoreError> {
-    let ver: Option<String> = conn
-        .query_row(
-            "SELECT value FROM store_meta WHERE key = ?1",
-            params![META_ENCRYPTION_VERSION],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if ver.is_some() {
+    if read_meta(conn, META_ENCRYPTION_VERSION)?.is_some() {
         return Err(StoreError::EncryptedWithoutKey);
     }
     Ok(())
@@ -125,24 +124,9 @@ pub(crate) fn ensure_encrypted(
     ring: &KeyRing,
     file_backed: bool,
 ) -> Result<(), StoreError> {
-    let ver: Option<String> = conn
-        .query_row(
-            "SELECT value FROM store_meta WHERE key = ?1",
-            params![META_ENCRYPTION_VERSION],
-            |r| r.get(0),
-        )
-        .optional()?;
-
-    match ver.as_deref() {
+    match read_meta(conn, META_ENCRYPTION_VERSION)?.as_deref() {
         Some(ENCRYPTION_VERSION_V1) => {
-            let sentinel: Option<String> = conn
-                .query_row(
-                    "SELECT value FROM store_meta WHERE key = ?1",
-                    params![META_KEY_VERIFY],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let sentinel = sentinel.ok_or_else(|| {
+            let sentinel = read_meta(conn, META_KEY_VERIFY)?.ok_or_else(|| {
                 StoreError::Crypto(hark_crypto::CryptoError::InvalidFormat(
                     "missing store key verification sentinel",
                 ))
@@ -309,7 +293,7 @@ fn has_unencrypted_rows(conn: &Connection) -> Result<bool, StoreError> {
 /// Encrypt any stray unprefixed plaintext cells in an already-encrypted
 /// database (for example, rows written by a pre-0.73 Hark build that opened a
 /// `user_version = 9` database before upgrading). Already-prefixed envelopes are
-/// never touched, so tampered or swapped ciphertexts still fail closed.
+/// left intact for the normal authenticated read path.
 ///
 /// Returns `Ok(true)` if any rows or legacy tables were cleaned up.
 fn encrypt_unencrypted_rows(conn: &mut Connection, ring: &KeyRing) -> Result<bool, StoreError> {

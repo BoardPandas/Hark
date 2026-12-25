@@ -39,7 +39,6 @@ const FILE_KEY_INFO: &[u8] = b"hark-audio-file-v1";
 
 #[derive(Clone, Copy, Debug)]
 struct Header {
-    version: u8,
     key_id: u8,
     chunk_size: u32,
     plaintext_len: u64,
@@ -50,7 +49,7 @@ impl Header {
     fn encode(&self) -> [u8; HEADER_LEN as usize] {
         let mut out = [0u8; HEADER_LEN as usize];
         out[0..8].copy_from_slice(&MAGIC);
-        out[8] = self.version;
+        out[8] = FORMAT_VERSION;
         out[9] = self.key_id;
         out[10..14].copy_from_slice(&self.chunk_size.to_le_bytes());
         out[14..16].copy_from_slice(&[0, 0]);
@@ -63,8 +62,7 @@ impl Header {
         if bytes[0..8] != MAGIC {
             return Err(CryptoError::InvalidFormat("missing HARKENC1 magic"));
         }
-        let version = bytes[8];
-        if version != FORMAT_VERSION {
+        if bytes[8] != FORMAT_VERSION {
             return Err(CryptoError::InvalidFormat("unsupported HARKENC1 version"));
         }
         let key_id = bytes[9];
@@ -79,7 +77,6 @@ impl Header {
         let mut salt = [0u8; SALT_LEN];
         salt.copy_from_slice(&bytes[24..48]);
         Ok(Self {
-            version,
             key_id,
             chunk_size,
             plaintext_len,
@@ -115,7 +112,7 @@ fn chunk_nonce(chunk_index: u64, is_final: bool) -> Nonce {
 fn chunk_aad(header: &Header, chunk_index: u64, is_final: bool, pt_len: u32) -> [u8; 27] {
     let mut aad = [0u8; 27];
     aad[0..8].copy_from_slice(&MAGIC);
-    aad[8] = header.version;
+    aad[8] = FORMAT_VERSION;
     aad[9] = header.key_id;
     aad[10..14].copy_from_slice(&header.chunk_size.to_le_bytes());
     aad[14..22].copy_from_slice(&chunk_index.to_le_bytes());
@@ -186,7 +183,6 @@ impl ChunkedEncryptWriter {
         let mut file = opts.open(path)?;
         let salt = random_bytes::<SALT_LEN>()?;
         let header = Header {
-            version: FORMAT_VERSION,
             key_id: audio_key.key_id(),
             chunk_size: chunk_size as u32,
             plaintext_len: OPEN_SENTINEL,
@@ -660,8 +656,7 @@ mod tests {
         let path = dir.path().join("me.wav");
         let k = key();
 
-        // Simulate a crash after 2 full chunks + 100 bytes of a torn 3rd chunk:
-        // write header with OPEN_SENTINEL + 2 valid chunks + 100 junk bytes.
+        // Simulate a crash after two full chunks and 100 bytes of a torn third chunk.
         let data: Vec<u8> = (0..2048).map(|i| (i & 0xff) as u8).collect();
         let mut w = ChunkedEncryptWriter::create(&path, &k, 1024, true).unwrap();
         w.write_plaintext(&data).unwrap();

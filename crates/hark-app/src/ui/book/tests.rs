@@ -1,6 +1,5 @@
 use super::*;
 use egui::{Event, Pos2, RawInput};
-use std::collections::HashMap as StringMap;
 
 /// Entries that paint exactly `paint` tall but guess `guess`.
 struct Fixed {
@@ -126,7 +125,6 @@ fn a_focused_page_turn_button_does_not_block_the_keys() {
     // must still turn while it is a button, not a text field.
     ctx.memory_mut(|m| m.request_focus(Id::unique("some-button")));
     frame(&ctx, vec![key(Key::PageDown)], |ui| {
-        ui.add(egui::Button::new("x")).surrender_focus();
         book.show(ui, "Spellbook", &mut entries);
     });
     assert!(book.anchor > 0);
@@ -175,22 +173,6 @@ fn the_turn_row_names_the_open_pages() {
     assert_eq!(pages_label(0, 2, 1), "Page 1 of 1");
 }
 
-#[derive(Default)]
-struct MemoryStorage(StringMap<String, String>);
-
-impl eframe::Storage for MemoryStorage {
-    fn get_string(&self, key: &str) -> Option<String> {
-        self.0.get(key).cloned()
-    }
-    fn set_string(&mut self, key: &str, value: String) {
-        self.0.insert(key.to_owned(), value);
-    }
-    fn remove_string(&mut self, key: &str) {
-        self.0.remove(key);
-    }
-    fn flush(&mut self) {}
-}
-
 #[test]
 fn the_view_defaults_to_list_and_persists_per_page() {
     let (spells, invocations) = (Id::unique("spells-view"), Id::unique("invocations-view"));
@@ -204,11 +186,7 @@ fn the_view_defaults_to_list_and_persists_per_page() {
         "pages are independent"
     );
 
-    let mut storage = MemoryStorage::default();
-    ctx.memory(|memory| eframe::set_value(&mut storage, "egui", memory));
-    let restored = Context::default();
-    let memory = eframe::get_value(&storage, "egui").expect("serialized egui memory");
-    restored.memory_mut(|current| *current = memory);
+    let restored = crate::theme::restart(&ctx);
     assert_eq!(view(&restored, spells), BookView::Book);
     assert_eq!(view(&restored, invocations), BookView::List);
 

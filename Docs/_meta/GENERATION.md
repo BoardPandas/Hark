@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Local data protection and cleanup (0.74.59, 2026-12-25)
+
+- Reviewed the working tree over `c474b9b` and updated 17 mapped pages. The global baseline remains `784272c`.
+- Updated the source map for keyboard input and clipboard handling. Revised the recording, recovery, settings and injection descriptions against the implementations and regression tests.
+
 ## Optional faster build machines (0.74.58, 2026-12-24)
 
 - Reviewed over `eafed92`: the `runs-on` expressions in `ci.yml` and `release.yml`, the Ubuntu version check in `linux-build`, and `RELEASING.md`.

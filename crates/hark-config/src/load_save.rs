@@ -1,7 +1,15 @@
 use crate::{
     groq_migration, meeting, ConfigError, Migrations, Settings, CONFIG_VERSION, GROQ_RETIRED_IN,
 };
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+// Hark has one process. Serialize its saves (including migration rewrites)
+// and remember a failed startup read even if permissions recover before Save.
+static FAILED_LOADS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 impl Settings {
     /// Parse settings from TOML text. Unknown keys are tolerated (forward
@@ -33,8 +41,6 @@ impl Settings {
         // model, and `version` is stamped to current so a later save cannot
         // re-trigger the migration.
         settings.spellbook.migrate();
-        // Also before validation: an absurd cap is a typo, not a reason to
-        // refuse to start, so it is clamped in place rather than rejected.
         meeting::clamp(&mut settings.meeting);
         // Reads the file's own stamp, so it must run before the bump below.
         meeting::migrate(&mut settings.meeting, settings.version);
@@ -51,8 +57,7 @@ impl Settings {
 
     /// Load settings from a file, migrating an older schema in place.
     ///
-    /// A missing file is not an error: it yields the defaults (first-run
-    /// onboarding is Phase 4).
+    /// A missing file yields the first-run defaults.
     ///
     /// When the file predates [`CONFIG_VERSION`], the on-disk copy is backed
     /// up and rewritten in the new shape before this returns, so the migration
@@ -74,23 +79,44 @@ impl Settings {
     /// returned settings are migrated either way, so this session needs the
     /// follow-up either way.
     pub fn load_with_migrations(path: &Path) -> Result<(Settings, Migrations), ConfigError> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => {
-                let from_version = Settings::version_of(&text);
-                let (settings, migrations) = Settings::parse(&text)?;
-                if from_version < CONFIG_VERSION {
-                    settings.persist_migration(path, &text, from_version);
-                }
-                Ok((settings, migrations))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Ok((Settings::default(), Migrations::default()))
-            }
-            Err(e) => Err(ConfigError::Io {
-                path: path.display().to_string(),
-                source: e,
-            }),
+        let mut failed = FAILED_LOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let result = Self::load_file(path);
+        if result.is_err() {
+            failed.insert(path.to_owned());
+        } else {
+            failed.remove(path);
         }
+        result
+    }
+
+    fn load_file(path: &Path) -> Result<(Settings, Migrations), ConfigError> {
+        let Some(bytes) = read_existing(path)? else {
+            return Ok((Settings::default(), Migrations::default()));
+        };
+        let text = std::str::from_utf8(&bytes).map_err(|e| ConfigError::Io {
+            path: path.display().to_string(),
+            source: io::Error::new(io::ErrorKind::InvalidData, e),
+        })?;
+        let (settings, migrations) = Settings::parse(text).map_err(|error| {
+            // TOML's error keeps the entire input, and even its message
+            // can quote private values. Keep the location for the footer.
+            let ConfigError::Parse(source) = error else {
+                return error;
+            };
+            let location = source
+                .span()
+                .and_then(|span| text.get(..span.start))
+                .map(|prefix| format!(" on line {}", prefix.matches('\n').count() + 1))
+                .unwrap_or_default();
+            ConfigError::Parse(serde::de::Error::custom(format!(
+                "check TOML syntax and setting values{location}"
+            )))
+        })?;
+        let from_version = Settings::version_of(text);
+        if from_version < CONFIG_VERSION {
+            settings.persist_migration(path, text, from_version);
+        }
+        Ok((settings, migrations))
     }
 
     /// The `version` stamp as written, before defaulting. Read from the raw
@@ -106,15 +132,16 @@ impl Settings {
     fn persist_migration(&self, path: &Path, original: &str, from_version: u32) {
         // Version-stamped so repeated migrations never overwrite each other's
         // backups, unlike a single `.bak`.
-        let backup = path.with_extension(format!("toml.v{from_version}.bak"));
-        if let Err(e) = std::fs::write(&backup, original) {
+        if let Err(e) = backup(path, &format!("v{from_version}"), original.as_bytes()) {
             log::warn!(
                 "config schema v{from_version} -> v{CONFIG_VERSION}: backup failed ({e}); \
                  leaving the file as-is and migrating in memory only"
             );
             return;
         }
-        match self.save(path) {
+        // The loader already holds the save lock, validated this file and
+        // backed it up. Do not re-enter the public save path.
+        match self.to_toml().and_then(|text| replace(path, &text)) {
             Ok(()) => log::info!(
                 "config migrated from schema v{from_version} to v{CONFIG_VERSION}; \
                  previous file kept alongside it"
@@ -132,26 +159,107 @@ impl Settings {
     /// Validate, then write to `path`: parent dirs created, content written
     /// to a sibling temp file and renamed into place, so a crash mid-save
     /// can never leave a truncated config behind.
+    /// If startup failed or the file has since become invalid, preserve
+    /// the original bytes in a new sibling backup before replacing it.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
         self.validate()?;
         let text = self.to_toml()?;
+        let mut failed = FAILED_LOADS.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| ConfigError::Write {
+            fs::create_dir_all(dir).map_err(|e| ConfigError::Write {
                 path: dir.display().to_string(),
                 source: e,
             })?;
         }
-        let tmp = path.with_extension("toml.tmp");
-        let write_err = |source: std::io::Error| ConfigError::Write {
+        if let Some(original) = read_existing(path)? {
+            // Parse in memory only. Loading here could migrate the file.
+            // Parser errors can quote private settings, so never log them.
+            let current = std::str::from_utf8(&original).ok();
+            if failed.contains(path) || current.is_none_or(|s| Self::from_toml(s).is_err()) {
+                let saved = backup(path, "invalid", &original)?;
+                log::warn!("config recovery copy saved to {}", saved.display());
+            } else if let Some(version) = current
+                .map(Self::version_of)
+                .filter(|v| *v < CONFIG_VERSION)
+            {
+                // A previous migration may only have succeeded in memory.
+                backup(path, &format!("v{version}"), &original)?;
+            }
+        }
+        replace(path, &text)?;
+        failed.remove(path);
+        Ok(())
+    }
+}
+
+fn read_existing(path: &Path) -> Result<Option<Vec<u8>>, ConfigError> {
+    let read_err = |source| ConfigError::Io {
+        path: path.display().to_string(),
+        source,
+    };
+    // Only an absent directory entry is first run. In particular a broken
+    // symlink also returns NotFound when read and must not be replaced.
+    let meta = match path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(read_err(e)),
+        Ok(meta) if meta.is_symlink() => path.metadata().map_err(read_err)?,
+        Ok(meta) => meta,
+    };
+    if !meta.is_file() {
+        return Err(read_err(io::Error::other("expected a regular file")));
+    }
+    fs::read(path).map(Some).map_err(read_err)
+}
+
+fn backup(path: &Path, label: &str, original: &[u8]) -> Result<PathBuf, ConfigError> {
+    write_new(&path.with_added_extension(label), "bak", original).map_err(|source| {
+        ConfigError::Write {
             path: path.display().to_string(),
-            source,
+            source: io::Error::new(source.kind(), format!(
+                "backup failed ({source}). The original is unchanged. Check disk space and folder permissions, then retry."
+            )),
+        }
+    })
+}
+
+fn replace(path: &Path, text: &str) -> Result<(), ConfigError> {
+    let write_err = |source| ConfigError::Write {
+        path: path.display().to_string(),
+        source,
+    };
+    let tmp = write_new(path, "tmp", text.as_bytes()).map_err(write_err)?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        write_err(e)
+    })
+}
+
+// Claim the name atomically. Never truncate a previous backup or a temp
+// file belonging to another writer.
+fn write_new(base: &Path, extension: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+
+    let mut path = base.with_added_extension(extension);
+    let mut n = 0;
+    loop {
+        let mut file = match options.open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_file() => {
+                n += 1;
+                path = base.with_added_extension(format!("{n}.{extension}"));
+                continue;
+            }
+            Err(e) => return Err(e),
         };
-        std::fs::write(&tmp, text).map_err(write_err)?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            // Best-effort cleanup; the temp file is harmless if it stays.
-            let _ = std::fs::remove_file(&tmp);
-            write_err(e)
-        })
+        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(e);
+        }
+        return Ok(path);
     }
 }
 
@@ -268,10 +376,7 @@ mod tests {
     #[test]
     fn version_defaults_to_current_and_explicit_value_parses() {
         let s = Settings::from_toml("").expect("empty TOML parses");
-        assert_eq!(
-            s.version, CONFIG_VERSION,
-            "pre-stamp files are current-generation files"
-        );
+        assert_eq!(s.version, CONFIG_VERSION);
 
         // An older stamp is migrated up: after `from_toml` the in-memory model
         // really is current-generation.
@@ -371,6 +476,179 @@ mod tests {
 
         let loaded = Settings::load(&path).expect("loads");
         assert_eq!(loaded.hotkey.ptt_key, "LAlt");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn saving_after_a_failed_load_keeps_the_original_bytes_and_prior_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let prior = dir.path().join("config.toml.invalid.bak");
+        std::fs::write(&prior, b"previous recovery").unwrap();
+        let original = b"# hand-edited\r\n[provider]\r\nkind = 'unknown'\r\n";
+        std::fs::write(&path, original).unwrap();
+
+        assert!(Settings::load_with_migrations(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let mut draft = Settings::default();
+        draft.voice.default = VoiceName::Professional;
+        draft.save(&path).unwrap();
+
+        assert_eq!(std::fs::read(prior).unwrap(), b"previous recovery");
+        assert_eq!(
+            std::fs::read(dir.path().join("config.toml.invalid.1.bak"))
+                .expect("the failed load must remain recoverable"),
+            original
+        );
+        assert_eq!(Settings::load(&path).unwrap(), draft);
+    }
+
+    #[test]
+    fn save_rechecks_for_invalid_edits_even_after_a_successful_load() {
+        for original in [
+            b"[provider\nkind = ".as_slice(),
+            b"[history]\nmax_entries = 0\n",
+            b"\xff\xfe\x00\x80",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            Settings::default().save(&path).unwrap();
+            let settings = Settings::load(&path).unwrap();
+            fs::write(&path, original).unwrap();
+            settings.save(&path).unwrap();
+            assert_eq!(
+                fs::read(path.with_added_extension("invalid.bak")).unwrap(),
+                original
+            );
+            assert_eq!(Settings::load(&path).unwrap(), settings);
+        }
+    }
+
+    #[test]
+    fn read_failure_blocks_saving_and_recovery_still_backs_up_the_first_readable_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::create_dir(&path).unwrap();
+        assert!(matches!(Settings::load(&path), Err(ConfigError::Io { .. })));
+        let settings = Settings::default();
+        assert!(matches!(settings.save(&path), Err(ConfigError::Io { .. })));
+        assert!(path.is_dir());
+        fs::remove_dir(&path).unwrap();
+        let recovered = format!("version = {CONFIG_VERSION}\n[history]\ncapture = false\n");
+        fs::write(&path, &recovered).unwrap();
+        settings.save(&path).unwrap();
+        settings.save(&path).unwrap();
+        assert_eq!(
+            fs::read_to_string(path.with_added_extension("invalid.bak")).unwrap(),
+            recovered
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn failed_backup_leaves_original_in_place_and_does_not_disclose_its_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = b"[provider]\nkind = 'private-marker'\n";
+        fs::write(&path, original).unwrap();
+        fs::create_dir(path.with_added_extension("invalid.bak")).unwrap();
+        let err = Settings::default().save(&path).unwrap_err();
+        assert!(matches!(err, ConfigError::Write { .. }));
+        assert!(err.to_string().contains("backup failed"));
+        assert!(!err.to_string().contains("private-marker"));
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn startup_errors_point_to_the_bad_line_without_quoting_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "[provider]\nkind = 'private-marker'\n").unwrap();
+        let error = Settings::load(&path).unwrap_err();
+        assert!(error.to_string().contains("line 2"));
+        assert!(!format!("{error} {error:?}").contains("private-marker"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_is_not_a_missing_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::os::unix::fs::symlink(dir.path().join("missing"), &path).unwrap();
+        assert!(Settings::load(&path).is_err());
+        assert!(Settings::default().save(&path).is_err());
+        assert!(path.is_symlink());
+    }
+
+    #[test]
+    fn concurrent_saves_leave_one_recovery_copy_and_a_complete_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = b"[invalid";
+        fs::write(&path, original).unwrap();
+        let stale = path.with_added_extension("tmp");
+        fs::write(&stale, b"unrelated temp file").unwrap();
+        let mut first = Settings::default();
+        first.history.capture = false;
+        let mut second = Settings::default();
+        second.hotkey.ptt_key = "RCtrl".into();
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for settings in [&first, &second] {
+                let (barrier, path) = (&barrier, &path);
+                scope.spawn(move || {
+                    barrier.wait();
+                    settings.save(path).unwrap();
+                });
+            }
+        });
+        let saved = Settings::load(&path).unwrap();
+        assert!(saved == first || saved == second);
+        assert_eq!(
+            fs::read(path.with_added_extension("invalid.bak")).unwrap(),
+            original
+        );
+        assert_eq!(fs::read(stale).unwrap(), b"unrelated temp file");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn migration_never_replaces_a_previous_backup_of_the_same_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let prior = path.with_added_extension("v1.bak");
+        fs::write(&prior, "earlier backup").unwrap();
+        fs::write(&path, "version = 1").unwrap();
+        Settings::load(&path).unwrap();
+        assert_eq!(fs::read_to_string(prior).unwrap(), "earlier backup");
+        assert_eq!(
+            fs::read_to_string(path.with_added_extension("v1.1.bak")).unwrap(),
+            "version = 1"
+        );
+        assert_eq!(
+            Settings::version_of(&fs::read_to_string(path).unwrap()),
+            CONFIG_VERSION
+        );
+    }
+
+    #[test]
+    fn save_after_an_in_memory_migration_still_requires_the_versioned_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let blocked = path.with_added_extension("v1.bak");
+        fs::create_dir(&blocked).unwrap();
+        fs::write(&path, "version = 1").unwrap();
+        let migrated = Settings::load(&path).unwrap();
+        assert_eq!(migrated.version, CONFIG_VERSION);
+        assert!(matches!(
+            migrated.save(&path),
+            Err(ConfigError::Write { .. })
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "version = 1");
+        fs::remove_dir(&blocked).unwrap();
+        migrated.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(blocked).unwrap(), "version = 1");
+        assert_eq!(Settings::load(&path).unwrap(), migrated);
     }
 
     #[test]

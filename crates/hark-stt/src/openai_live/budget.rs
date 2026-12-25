@@ -24,12 +24,10 @@ pub const STREAM_FINALIZE_TIMEOUT_MS: u64 = 3_000;
 
 /// The finalise ceiling no stream of frames can push back. A per-frame bound
 /// alone is renewed by every delta, so a server that keeps talking without
-/// completing would hold the worker thread forever. Matches the batch
-/// adapters' total budget, so no dictation waits longer here than there.
-pub const FINALIZE_TOTAL_MS: u64 = 15_000;
+/// completing would hold the worker thread forever.
+pub const FINALIZE_TOTAL_MS: u64 = crate::TOTAL_TIMEOUT_MS;
 
 const _: () = assert!(FINALIZE_TOTAL_MS > FINALIZE_TIMEOUT_MS);
-const _: () = assert!(FINALIZE_TOTAL_MS == crate::TOTAL_TIMEOUT_MS);
 const _: () = assert!(STREAM_FINALIZE_TIMEOUT_MS < FINALIZE_TIMEOUT_MS);
 
 /// How long a session waits for the server to finish the turn.

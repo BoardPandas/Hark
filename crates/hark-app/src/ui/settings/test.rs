@@ -67,14 +67,12 @@ impl TestConnection {
                 .is_some_and(|s| s.provider == draft.provider)
     }
 
-    pub fn poll(&mut self) -> bool {
+    pub fn poll(&mut self) {
         if let State::Running(rx) = &self.state {
             if let Ok(report) = rx.try_recv() {
                 self.state = State::Done(report);
-                return true;
             }
         }
-        false
     }
 
     /// Rendering does not consume completion; SettingsPage polls from App::logic.
@@ -119,12 +117,7 @@ fn show_report(ui: &mut Ui, report: &TestReport) {
                 .weak(),
             );
         }
-        Err(detail) => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::icon_text(theme::icons::X).color(theme::danger(ui.visuals())));
-                ui.label(detail);
-            });
-        }
+        Err(detail) => super::form::error_row(ui, detail),
     }
     match &report.cleanup {
         Some(Ok(pass)) => {
@@ -134,12 +127,7 @@ fn show_report(ui: &mut Ui, report: &TestReport) {
                 ui.label(RichText::new(format!("{} ms", pass.ms)).monospace().weak());
             });
         }
-        Some(Err(detail)) => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::icon_text(theme::icons::X).color(theme::danger(ui.visuals())));
-                ui.label(format!("Cleanup: {detail}"));
-            });
-        }
+        Some(Err(detail)) => super::form::error_row(ui, &format!("Cleanup: {detail}")),
         None => {}
     }
 }
@@ -166,11 +154,11 @@ fn execute(settings: &Settings) -> TestReport {
     let model = hark_pipeline::stt_route(&settings.provider).1;
 
     let key = hark_keychain::resolve_key(&provider);
-    let stt_key = key.as_ref().ok().cloned();
     let stt = key
+        .as_deref()
         .map_err(|e| e.to_string())
-        .and_then(|k| stt_test(settings, k));
-    let cleanup = cleanup_test(settings, stt_key.as_deref(), settings.voice.default);
+        .and_then(|k| stt_test(settings, k.to_owned()));
+    let cleanup = cleanup_test(settings, key.as_deref(), settings.voice.default);
 
     TestReport {
         provider,
@@ -203,7 +191,7 @@ fn stt_test(settings: &Settings, api_key: String) -> Result<SttPass, String> {
 /// while the saved default voice is Verbatim (which runs no cleanup at all).
 pub(super) fn cleanup_test(
     settings: &Settings,
-    stt_key: Option<&str>,
+    stt_key: Result<&str, &hark_keychain::KeyError>,
     voice: hark_config::VoiceName,
 ) -> Option<Result<CleanupPass, String>> {
     use hark_config::{CleanupKeySource, CleanupResolution};
@@ -218,29 +206,13 @@ pub(super) fn cleanup_test(
 
     let run = || -> Result<CleanupPass, String> {
         let api_key = match &resolved.key_source {
-            CleanupKeySource::ReuseSttKey => stt_key
-                .ok_or_else(|| "no STT key available to reuse for cleanup".to_string())?
-                .to_string(),
+            CleanupKeySource::ReuseSttKey => stt_key.map_err(|e| e.to_string())?.to_owned(),
             CleanupKeySource::Account(account) => {
                 hark_keychain::resolve_key_for(hark_keychain::CLEANUP_ENV_OVERRIDE, account)
                     .map_err(|e| e.to_string())?
             }
         };
-        let voice: hark_voice::Voice = voice
-            .label()
-            .parse()
-            .map_err(|e: hark_voice::UnknownVoice| e.to_string())?;
-        let config = hark_voice::openai_compatible::CleanupConfig {
-            label: resolved.kind.label().to_string(),
-            base_url: resolved.base_url.clone(),
-            model: resolved.model.clone(),
-            api_key,
-            temperature: resolved.temperature,
-            reasoning_effort: resolved.reasoning_effort.clone(),
-            voice,
-            custom_prompt: settings.voice.custom_prompt.clone(),
-            spellbook_terms: settings.spellbook.terms(),
-        };
+        let config = hark_pipeline::cleanup_config(settings, &resolved, voice, api_key);
         let client = hark_stt::shared_client().map_err(|e| e.to_string())?;
         use hark_voice::CleanupProvider as _;
         let chat = hark_voice::openai_compatible::OpenAiCompatibleChat::new(&config, client)
@@ -286,15 +258,24 @@ mod tests {
         );
     }
 
-    // Only the resolution gate is testable without network or keychain:
-    // both no-cleanup outcomes must return None before any key lookup.
+    #[test]
+    fn cleanup_reusing_the_speech_key_reports_the_keychain_failure() {
+        let mut settings = Settings::default();
+        settings.provider.kind = hark_config::ProviderKind::Openai;
+        let error = hark_keychain::KeyError::Backend {
+            account: "openai".into(),
+            detail: "locked".into(),
+        };
+        let result = cleanup_test(&settings, Err(&error), hark_config::VoiceName::Clean);
+        assert_eq!(result.unwrap().err(), Some(error.to_string()));
+    }
 
     #[test]
     fn verbatim_voice_runs_no_cleanup_test() {
         let settings =
             Settings::from_toml("[provider]\nkind = \"openai\"\n[voice]\ndefault = \"verbatim\"")
                 .unwrap();
-        assert!(cleanup_test(&settings, Some("k"), settings.voice.default).is_none());
+        assert!(cleanup_test(&settings, Ok("k"), settings.voice.default).is_none());
     }
 
     #[test]
@@ -302,6 +283,6 @@ mod tests {
         // Deepgram has no chat product; resolution degrades with a warning
         // and the test section stays honest by showing nothing.
         let settings = Settings::default();
-        assert!(cleanup_test(&settings, Some("k"), settings.voice.default).is_none());
+        assert!(cleanup_test(&settings, Ok("k"), settings.voice.default).is_none());
     }
 }

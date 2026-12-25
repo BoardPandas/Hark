@@ -1,6 +1,6 @@
 //! Metric cards and contextual panels. Missing historical inputs stay unknown.
 use crate::theme;
-use crate::ui::format;
+use crate::ui::{format, widgets};
 use egui::{RichText, Ui};
 use hark_config::Settings;
 use hark_store::{InsightSummary, Insights, Stats};
@@ -14,7 +14,6 @@ struct Metric {
     note: String,
 }
 
-/// The tile's label line: its icon in the tile's hue, then the label, weak.
 fn metric_label(ui: &Ui, metric: &Metric) -> egui::text::LayoutJob {
     use egui::text::{LayoutJob, TextFormat};
     let small = egui::TextStyle::Small.resolve(ui.style());
@@ -51,7 +50,7 @@ fn metrics(ui: &mut Ui, values: &[Metric]) {
                     ui.add_space(theme::ROW_GAP);
                     ui.label(RichText::new(&metric.value).size(theme::STAT_SIZE));
                     ui.add_space(theme::GAP);
-                    ui.label(RichText::new(&metric.note).small().weak());
+                    widgets::caption(ui, &metric.note);
                 });
             }
         });
@@ -114,11 +113,7 @@ pub fn overview_metrics(ui: &mut Ui, s: &InsightSummary) {
 
 pub fn apps(ui: &mut Ui, data: &Insights, settings: &Settings) -> bool {
     ui.label(RichText::new("Where you find your words").text_style(theme::subheading()));
-    ui.label(
-        RichText::new("Dictations by app · selected period")
-            .small()
-            .weak(),
-    );
+    widgets::caption(ui, "Dictations by app · selected period");
     ui.add_space(theme::ROW_GAP);
     if data.apps.is_empty() {
         ui.label(if settings.insights.track_apps { "No app labels have been recorded yet. Detection may be unavailable on your desktop." }
@@ -141,33 +136,27 @@ pub fn apps(ui: &mut Ui, data: &Insights, settings: &Settings) -> bool {
             ui.add_space(theme::GAP);
         }
         if data.apps.len() > 5 {
-            ui.label(
-                RichText::new(format!("{} other recorded apps", data.apps.len() - 5))
-                    .small()
-                    .weak(),
-            );
+            widgets::caption(ui, format!("{} other recorded apps", data.apps.len() - 5));
         }
     }
     if data.unknown_app_dictations > 0 {
-        ui.label(
-            RichText::new(format!(
+        widgets::caption(
+            ui,
+            format!(
                 "{} dictations have no app label.",
                 data.unknown_app_dictations
-            ))
-            .small()
-            .weak(),
+            ),
         );
     }
     if !settings.insights.track_apps && !data.apps.is_empty() {
-        ui.label(RichText::new("Collection is off. Previously recorded labels remain until stats are reset or expire.").small().weak());
+        widgets::caption(
+            ui,
+            "Collection is off. Previously recorded labels remain until stats are reset or expire.",
+        );
     }
     #[cfg(target_os = "linux")]
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        ui.label(
-            RichText::new("App detection is unavailable on Wayland.")
-                .small()
-                .weak(),
-        );
+        widgets::caption(ui, "App detection is unavailable on Wayland.");
     }
     ui.add_space(theme::GAP);
     ui.button("Privacy settings").clicked()
@@ -176,7 +165,7 @@ pub fn apps(ui: &mut Ui, data: &Insights, settings: &Settings) -> bool {
 pub fn voice(ui: &mut Ui, data: &Insights, settings: &Settings) -> bool {
     let s = &data.period;
     theme::card(ui, |ui| {
-        ui.label(RichText::new("YOUR RHYTHM").small().weak());
+        widgets::caption(ui, "YOUR RHYTHM");
         ui.label(
             RichText::new(data.peak_hour.map_or_else(
                 || "Your next idea starts here.".into(),
@@ -184,12 +173,9 @@ pub fn voice(ui: &mut Ui, data: &Insights, settings: &Settings) -> bool {
             ))
             .font(theme::hero_font()),
         );
-        ui.label(
-            RichText::new(
-                "Based on recorded dictation times in the selected period, in your local timezone.",
-            )
-            .small()
-            .weak(),
+        widgets::caption(
+            ui,
+            "Based on recorded dictation times in the selected period, in your local timezone.",
         );
     });
     ui.add_space(theme::ROW_GAP);
@@ -248,22 +234,17 @@ pub fn voice(ui: &mut Ui, data: &Insights, settings: &Settings) -> bool {
                 ui.add_space(theme::ROW_GAP);
                 if let Some(phrase) = patterns.phrases.first() {
                     ui.label(RichText::new(format!("“{}”", phrase.text)).font(theme::hero_font()));
-                    ui.label(
-                        RichText::new(format!("{} uses in analyzed history", phrase.count))
-                            .small()
-                            .weak(),
-                    );
+                    widgets::caption(ui, format!("{} uses in analyzed history", phrase.count));
                 } else {
                     ui.label("No repeated phrase in the analyzed history yet.");
                 }
             }
             ui.add_space(theme::ROW_GAP);
-            ui.label(RichText::new(format!("{} of {} retained dictations analyzed locally. Common words and invocation expansions are excluded.", patterns.sampled_dictations, patterns.matching_dictations)).small().weak());
+            widgets::caption(ui, format!("{} of {} retained dictations analyzed locally. Common words and invocation expansions are excluded.", patterns.sampled_dictations, patterns.matching_dictations));
             if patterns.truncated {
-                ui.label(
-                    RichText::new("Analysis is limited to recent history to keep Hark responsive.")
-                        .small()
-                        .weak(),
+                widgets::caption(
+                    ui,
+                    "Analysis is limited to recent history to keep Hark responsive.",
                 );
             }
         } else {
@@ -318,7 +299,7 @@ pub fn performance(ui: &mut Ui, data: &Insights) {
         ui.label(
             RichText::new("From key release to your next sentence").text_style(theme::subheading()),
         );
-        ui.label(RichText::new("Latency is the wait after you release the shortcut until text is delivered. These are completed dictations, not a success-rate measure.").small().weak());
+        widgets::caption(ui, "Latency is the wait after you release the shortcut until text is delivered. These are completed dictations, not a success-rate measure.");
         ui.add_space(theme::ROW_GAP);
         if data.providers.is_empty() {
             ui.label("No recorded completions in this period.");

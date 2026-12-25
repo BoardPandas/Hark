@@ -48,9 +48,7 @@ fn samples_from_wav(bytes: &[u8]) -> Vec<f32> {
 #[test]
 #[ignore = "needs the ~670 MB model on disk and --features engine"]
 fn transcribes_the_bundled_fixture_clip() {
-    let Some(dir) = model_dir() else {
-        panic!("no model directory; set HARK_LOCAL_MODEL_DIR");
-    };
+    let dir = model_dir().expect("no model directory; set HARK_LOCAL_MODEL_DIR");
     assert_eq!(
         PARAKEET_V3_INT8.status_in(&dir),
         ModelStatus::Ready,
@@ -59,18 +57,12 @@ fn transcribes_the_bundled_fixture_clip() {
     );
 
     let load_started = std::time::Instant::now();
-    let engine = match LocalEngine::load(&PARAKEET_V3_INT8, &dir, 2) {
-        Ok(e) => e,
-        Err(e) => panic!("engine load failed: {e}"),
-    };
+    let engine = LocalEngine::load(&PARAKEET_V3_INT8, &dir, 2).expect("engine load failed");
     println!("model load: {} ms", load_started.elapsed().as_millis());
 
     let samples = samples_from_wav(hark_stt_fixture());
     let audio_ms = samples.len() * 1000 / 16_000;
-    let transcript = match engine.transcribe(&samples) {
-        Ok(t) => t,
-        Err(e) => panic!("transcription failed: {e}"),
-    };
+    let transcript = engine.transcribe(&samples).expect("transcription failed");
     println!(
         "decoded {audio_ms} ms of audio in {} ms -> {} chars",
         transcript.request_ms,

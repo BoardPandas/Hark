@@ -100,10 +100,36 @@ fn offline(dir: &std::path::Path) -> (Coordinator, Receiver<MeetingEvent>) {
         protected: Arc::new(Mutex::new(Vec::new())),
         retries: Retries::disabled(),
         refreshes: Refreshes::default(),
-        probe_failed: false,
         probe_failing: false,
     };
     (coordinator, rx)
+}
+
+#[test]
+fn failed_archive_recovery_preserves_both_markers_and_prevents_eviction() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = "20260927-101500";
+    let meeting = dir.path().join(id);
+    let wav = meeting.join(hark_audio::spool::THEM_FILE);
+    let mut spool = hark_audio::spool::SpoolWriter::create(&wav).unwrap();
+    spool.append(&[42; 4096]).unwrap();
+    spool.close().unwrap();
+    let archive = meeting.join(hark_audio::mp3::ARCHIVE_FILE);
+    std::fs::write(&archive, b"truncated archive").unwrap();
+    let finishing = meeting.join(FINISHING_MARKER);
+    let pending = meeting.join(crate::meeting::pending::MARKER);
+    std::fs::write(&finishing, b"256").unwrap();
+    std::fs::write(&pending, b"pending").unwrap();
+    let (coordinator, rx) = offline(dir.path());
+    coordinator.recover();
+    drop(coordinator);
+    let events = rx.into_iter().collect::<Vec<_>>();
+    assert!(
+        matches!(&events[..], [MeetingEvent::EnforceAudioCap { protected }] if protected == &[id])
+    );
+    assert!(wav.is_file() && archive.is_file());
+    assert_eq!(std::fs::read(finishing).unwrap(), b"256");
+    assert_eq!(std::fs::read(pending).unwrap(), b"pending");
 }
 
 #[test]
@@ -121,21 +147,21 @@ fn an_interrupted_finish_is_completed_at_startup() {
 
     let (coordinator, rx) = offline(dir.path());
     coordinator.recover();
+    // Only the finishers still own event senders. Wait for them all, so a
+    // second, unmarked meeting cannot finish unnoticed.
+    drop(coordinator);
     let mut finished = Vec::new();
-    while let Ok(event) = rx.recv_timeout(Duration::from_secs(10)) {
-        if let MeetingEvent::Finished { id, audio_bytes } = event {
-            finished.push((id, audio_bytes));
-            break;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(MeetingEvent::Finished { id, audio_bytes }) => finished.push((id, audio_bytes)),
+            Ok(_) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Timeout) => panic!("meeting recovery did not finish"),
         }
     }
     assert_eq!(finished.len(), 1, "exactly the marked meeting is finished");
     assert_eq!(finished[0].0, "20260927-101500");
     assert!(finished[0].1 >= 32_000, "the spool is still its audio");
-    // The marker goes once the results are sent.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while meeting.join(FINISHING_MARKER).exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
     assert!(!meeting.join(FINISHING_MARKER).exists());
 }
 

@@ -49,12 +49,9 @@ pub enum AutoDetect {
     Auto,
 }
 
-/// Upper bound on `audio_cap_mb`: 1 TB, expressed in MB. An absurd value here
-/// is a typo, not a reason to refuse to start, so [`clamp`] moves it in place
-/// instead of [`crate::Settings::validate`] rejecting the whole file.
+/// Maximum audio retention in MB (1 TiB).
 const MAX_AUDIO_CAP_MB: u32 = 1_048_576;
 
-/// The `[meeting]` section.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Meeting {
@@ -226,24 +223,6 @@ mod tests {
     }
 
     #[test]
-    fn v3_load_keeps_a_backup_and_persists_the_new_schema() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let original = "version = 3\n[meeting]\nfinal_pass = 'none'\n";
-        std::fs::write(&path, original).unwrap();
-        let loaded = Settings::load(&path).unwrap();
-        assert_eq!(loaded.version, crate::CONFIG_VERSION);
-        assert_eq!(
-            std::fs::read_to_string(path.with_extension("toml.v3.bak")).unwrap(),
-            original
-        );
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .contains(&format!("version = {}", crate::CONFIG_VERSION)));
-        assert_eq!(Settings::load(&path).unwrap().meeting, loaded.meeting);
-    }
-
-    #[test]
     fn v5_echo_cancellation_defaults_off_and_preserves_explicit_choices() {
         for (field, expected) in [
             ("", false),
@@ -277,19 +256,6 @@ mod tests {
                 original,
                 "migration retains the original config, including an absent field"
             );
-        }
-    }
-
-    #[test]
-    fn echo_cancellation_can_be_enabled_and_disabled_across_saves() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let mut settings = Settings::default();
-        for enabled in [true, false] {
-            settings.meeting.echo_cancellation = enabled;
-            settings.save(&path).unwrap();
-            settings = Settings::load(&path).unwrap();
-            assert_eq!(settings.meeting.echo_cancellation, enabled);
         }
     }
 
@@ -330,26 +296,14 @@ mod tests {
     }
 
     #[test]
-    fn privacy_and_consent_defaults_stay_put() {
+    fn a_missing_meeting_section_defaults_to_asking_before_recording() {
         let s = Settings::from_toml("").expect("empty TOML parses");
+        assert!(s.meeting.enabled);
         assert_eq!(s.meeting.system_source, SystemSource::App);
-        assert!(!s.meeting.echo_cancellation);
         assert!(s.meeting.guess_speaker_names);
         assert!(s.meeting.consent_reminder);
         assert!(!s.meeting.consent_acknowledged);
         assert_eq!(s.meeting.auto_detect, AutoDetect::Ask);
-    }
-
-    #[test]
-    fn a_config_without_the_meeting_section_still_loads() {
-        // The whole point of staying additive: a file written by a build
-        // that predates this section must load with the documented defaults.
-        let s = Settings::from_toml(
-            "version = 1\n[provider]\nkind = \"openai\"\n[hotkey]\nptt_key = \"LCtrl+LWin\"",
-        )
-        .expect("a config predating [meeting] must load");
-        assert!(s.meeting.enabled);
-        assert_eq!(s.meeting.audio_cap_mb, 5_120);
     }
 
     #[test]

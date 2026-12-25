@@ -51,7 +51,6 @@ impl Hotkey {
 impl Default for Hotkey {
     fn default() -> Self {
         Hotkey {
-            // Confirmed with the user 2026-07-16: chord, not a single key.
             ptt_key: "LCtrl+LWin".to_string(),
             swallow_lock_keys: true,
             paste_last_key: None,

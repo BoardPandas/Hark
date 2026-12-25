@@ -23,11 +23,11 @@ pub(crate) struct ShortcutTracker {
     ptt: ChordTracker,
     meeting: Option<ChordTracker>,
     paste_last: Option<ChordTracker>,
-    /// True from the moment `paste_last` engages until every key in
-    /// `paste_last` has been released (at which point `PasteLast` fires).
+    /// An engaged paste chord is always pending. Pending continues after
+    /// the first key comes up until all members release or the hold is reset.
     paste_pending: bool,
-    /// True while a push-to-talk hold has been superseded by `paste_last`,
-    /// suppressing the trailing `PttEvent::Up` (or same-edge `Down`).
+    /// Suppression implies push-to-talk is still engaged. Its first release
+    /// clears suppression without sending a trailing `PttEvent::Up`.
     ptt_suppressed: bool,
 }
 
@@ -100,20 +100,9 @@ impl ShortcutTracker {
 
         // Drop trailing PTT release for a hold superseded by paste-last, and
         // clear suppression once PTT has disengaged so the next hold works.
-        if self.ptt_suppressed {
-            match ptt_event {
-                Some(PttEvent::Up | PttEvent::UpMissed) => {
-                    ptt_event = None;
-                    self.ptt_suppressed = false;
-                }
-                Some(PttEvent::Down) => {
-                    ptt_event = None;
-                }
-                _ if !self.ptt.is_engaged() => {
-                    self.ptt_suppressed = false;
-                }
-                _ => {}
-            }
+        if self.ptt_suppressed && ptt_event == Some(PttEvent::Up) {
+            ptt_event = None;
+            self.ptt_suppressed = false;
         }
 
         [
@@ -160,7 +149,7 @@ impl ShortcutTracker {
         now: Instant,
     ) -> Option<ShortcutEvent> {
         let mut ptt = self.ptt.resync_released(&mut physical, now);
-        if self.ptt_suppressed && (ptt.is_some() || !self.ptt.is_engaged()) {
+        if self.ptt_suppressed && ptt.is_some() {
             ptt = None;
             self.ptt_suppressed = false;
         }
@@ -168,9 +157,7 @@ impl ShortcutTracker {
             meeting.resync_released(&mut physical, now);
         }
         if let Some(paste) = &mut self.paste_last {
-            if (self.paste_pending || paste.is_engaged())
-                && paste.resync_held_members(physical, now)
-            {
+            if self.paste_pending && paste.resync_held_members(physical, now) {
                 self.paste_pending = false;
             }
         }
@@ -190,8 +177,6 @@ impl ShortcutTracker {
                 ptt_out = ptt;
             }
         }
-        self.ptt_suppressed = false;
-        self.paste_pending = false;
         ptt_out
     }
 
@@ -199,10 +184,6 @@ impl ShortcutTracker {
         self.ptt.is_engaged()
             || self.meeting.as_ref().is_some_and(ChordTracker::is_engaged)
             || self.paste_pending
-            || self
-                .paste_last
-                .as_ref()
-                .is_some_and(ChordTracker::is_engaged)
     }
 
     // Windows-only: the Linux hook cannot swallow a key without grabbing the
@@ -530,5 +511,15 @@ mod tests {
         );
         assert_eq!(t.release_all(Instant::now()), None);
         assert!(!t.engaged());
+        // A fresh hold must emit both edges after clearing the superseded one.
+        press(&mut t, K::LCtrl, true);
+        assert_eq!(
+            press(&mut t, K::LWin, true),
+            [ShortcutEvent::Dictation(PttEvent::Down)]
+        );
+        assert_eq!(
+            press(&mut t, K::LCtrl, false),
+            [ShortcutEvent::Dictation(PttEvent::Up)]
+        );
     }
 }

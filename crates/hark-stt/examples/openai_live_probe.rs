@@ -13,9 +13,8 @@
 //! - the shortest clip a commit accepts
 //! - what a 16 kHz rate and a bad key are told
 //!
-//! Then it runs the same fixture through the real adapter, both ways the app
-//! does: replayed through `hark_stt::build` (Test connection, and the fallback
-//! when streaming drops), and streamed at real time through
+//! Then it runs the same fixture through the real adapter, replayed through
+//! `hark_stt::build` (Test connection) and streamed at real time through
 //! `hark_stt::build_live` the way the pump feeds it during a hold.
 //!
 //! ```sh
@@ -86,8 +85,11 @@ struct Probe {
 }
 
 /// What one turn did, for the summary table.
+#[derive(Default)]
 struct Turn {
     label: String,
+    committed_at: Option<Instant>,
+    item_id: Option<String>,
     text_frames: usize,
     binary_frames: usize,
     deltas_before_commit: usize,
@@ -97,23 +99,6 @@ struct Turn {
     transcript: Option<String>,
     usage: Option<String>,
     failure: Option<String>,
-}
-
-impl Turn {
-    fn new(label: impl Into<String>) -> Self {
-        Self {
-            label: label.into(),
-            text_frames: 0,
-            binary_frames: 0,
-            deltas_before_commit: 0,
-            deltas_after_commit: 0,
-            first_delta_ms: None,
-            final_ms: None,
-            transcript: None,
-            usage: None,
-            failure: None,
-        }
-    }
 }
 
 enum Next {
@@ -257,8 +242,7 @@ fn adapter_config(key: &str) -> ProviderConfig {
     }
 }
 
-/// The fixture replayed through `hark_stt::build`: what Test connection and
-/// the fallback after a dropped stream do. Returns the summary line.
+/// Replay the fixture through `hark_stt::build` as Test connection does.
 fn through_the_adapter(key: &str, wav_bytes: &[u8]) -> String {
     println!("\n=== through the real adapter (replay) ===");
     let client = hark_stt::shared_client().expect("client");
@@ -348,7 +332,10 @@ async fn run_turn(
     realtime: bool,
     verbose: bool,
 ) -> Turn {
-    let mut turn = Turn::new(label);
+    let mut turn = Turn {
+        label: label.into(),
+        ..Turn::default()
+    };
     println!("\n=== {} ===", turn.label);
     let t0 = Instant::now();
     let mut socket = match connect(&probe.key).await {
@@ -378,9 +365,7 @@ async fn run_turn(
         loop {
             match next(&mut socket, SETUP_TIMEOUT).await {
                 Next::Json(kind, value, raw) => {
-                    let event = observe(
-                        &mut turn, kind, &value, &raw, None, &None, &t0, verbose, probe,
-                    );
+                    let event = observe(&mut turn, kind, &value, &raw, &t0, verbose, probe);
                     if event == "session.updated" {
                         break;
                     }
@@ -412,10 +397,7 @@ async fn run_turn(
         loop {
             match next(&mut socket, Duration::ZERO).await {
                 Next::Json(kind, value, raw) => {
-                    if observe(
-                        &mut turn, kind, &value, &raw, None, &None, &t0, verbose, probe,
-                    ) == "error"
-                    {
+                    if observe(&mut turn, kind, &value, &raw, &t0, verbose, probe) == "error" {
                         return close(socket, turn).await;
                     }
                 }
@@ -434,27 +416,16 @@ async fn run_turn(
         turn.failure = Some(format!("commit: {e}"));
         return turn;
     }
-    let committed_at = Instant::now();
+    turn.committed_at = Some(Instant::now());
     println!("{} -> input_audio_buffer.commit", at(&t0));
 
-    let mut item_id: Option<String> = None;
     loop {
         match next(&mut socket, FINAL_TIMEOUT).await {
             Next::Json(kind, value, raw) => {
-                let event = observe(
-                    &mut turn,
-                    kind,
-                    &value,
-                    &raw,
-                    Some(committed_at),
-                    &item_id,
-                    &t0,
-                    verbose,
-                    probe,
-                );
+                let event = observe(&mut turn, kind, &value, &raw, &t0, verbose, probe);
                 match event.as_str() {
                     "input_audio_buffer.committed" => {
-                        item_id = value["item_id"].as_str().map(str::to_owned);
+                        turn.item_id = value["item_id"].as_str().map(str::to_owned);
                     }
                     "error" | "conversation.item.input_audio_transcription.failed" => break,
                     "conversation.item.input_audio_transcription.completed"
@@ -475,14 +446,11 @@ async fn run_turn(
 }
 
 /// Record one server event on the turn and return its `type`.
-#[allow(clippy::too_many_arguments)]
 fn observe(
     turn: &mut Turn,
     kind: &'static str,
     value: &Value,
     raw: &str,
-    committed_at: Option<Instant>,
-    item_id: &Option<String>,
     t0: &Instant,
     verbose: bool,
     probe: &Probe,
@@ -496,7 +464,7 @@ fn observe(
         println!("{} <- [{kind}] {}", at(t0), clip(&scrub(raw, &probe.key)));
     }
     match event.as_str() {
-        "conversation.item.input_audio_transcription.delta" => match committed_at {
+        "conversation.item.input_audio_transcription.delta" => match turn.committed_at {
             None => turn.deltas_before_commit += 1,
             Some(c) => {
                 turn.deltas_after_commit += 1;
@@ -507,7 +475,7 @@ fn observe(
             // Completions can arrive out of order across turns; only the one
             // for our committed item counts. Before `committed` arrives there
             // is nothing to match, so take it and say so.
-            let matches = match item_id {
+            let matches = match turn.item_id.as_deref() {
                 Some(id) => value["item_id"].as_str() == Some(id),
                 None => {
                     println!("{} !! completed before committed", at(t0));
@@ -517,7 +485,7 @@ fn observe(
             if matches {
                 turn.transcript = value["transcript"].as_str().map(str::to_owned);
                 turn.usage = Some(value["usage"].to_string());
-                turn.final_ms = committed_at.map(|c| c.elapsed().as_millis());
+                turn.final_ms = turn.committed_at.map(|c| c.elapsed().as_millis());
             }
         }
         "conversation.item.input_audio_transcription.failed" => {
@@ -693,13 +661,8 @@ fn batch_baseline(key: &str, wav_bytes: &[u8]) -> Option<(u128, String)> {
     println!("\n=== gpt-transcribe batch (baseline) ===");
     let config = ProviderConfig {
         kind: ProviderKind::OpenAiTranscribe,
-        label: "openai".into(),
-        base_url: "https://api.openai.com/v1".into(),
         model: "gpt-transcribe".into(),
-        api_key: key.to_string(),
-        bias_terms: BIAS_TERMS.iter().map(|t| t.to_string()).collect(),
-        cleanup_instruction: None,
-        live_mode: TranscribeMode::Verbatim,
+        ..adapter_config(key)
     };
     let client = hark_stt::shared_client().expect("client");
     let adapter = hark_stt::build(&config, client).expect("adapter builds");

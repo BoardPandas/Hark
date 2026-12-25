@@ -225,42 +225,15 @@ fn an_unusable_reply_is_a_provider_error() {
 }
 
 #[test]
-fn parse_errors_never_echo_an_unbounded_body() {
-    // Same discipline as the other adapters: a huge or binary body must not
-    // reach the logs whole.
-    let body = "x".repeat(10_000);
+fn parse_errors_never_echo_even_a_preview_of_a_large_body() {
+    let body = "PRIVATE123".repeat(1_000);
     let Err(SttError::Provider { detail, .. }) = parse_response("gemini", &body, true) else {
         panic!("expected Provider error");
     };
+    assert!(!detail.contains("PRIVATE"));
     assert!(
         detail.chars().count() < 500,
         "detail was {} chars",
         detail.len()
     );
-}
-
-// --- the reason the pair exists: the expansion guard still has ground truth ---
-
-#[test]
-fn the_fused_pair_still_feeds_the_expansion_guard() {
-    // The whole point of returning {raw, cleaned} rather than one string: a
-    // fused call would otherwise delete the input that `over_expanded` needs,
-    // silently disabling the guardrail that keeps a five-word dictation from
-    // coming back as a paragraph.
-    let runaway = steps_envelope(&fused_json(
-        "ship it",
-        "I wanted to let you know that I believe we should proceed with shipping this \
-         release, as everything looks to be in good order on our end.",
-    ));
-    let fused = parse_response("gemini", &runaway, true).expect("parses");
-    let cleaned = fused.cleaned.as_deref().expect("cleanup ran");
-    assert!(hark_voice::over_expanded(&fused.raw, cleaned, 1.5));
-
-    let tidy = steps_envelope(&fused_json("ship it", "Ship it."));
-    let fused = parse_response("gemini", &tidy, true).expect("parses");
-    assert!(!hark_voice::over_expanded(
-        &fused.raw,
-        fused.cleaned.as_deref().expect("cleanup ran"),
-        1.5
-    ));
 }

@@ -1,7 +1,7 @@
 //! PipeWire system-audio loopback for meeting mode, the Linux "Them" channel.
 //! Glue verifiable only against a live session manager; exercised by hand
-//! with `examples/loopback_smoke.rs` (a private `PIPEWIRE_RUNTIME_DIR` stack
-//! with a null sink is enough — see `packaging/LINUX.md`).
+//! with `examples/loopback_smoke.rs`. Its header describes a private
+//! `PIPEWIRE_RUNTIME_DIR` stack with a null sink for headless checks.
 //! Discovery-failure tests use private socket peers without an audio server.
 //!
 //! One dedicated thread owns the entire `pipewire-rs` stack (loop, context,
@@ -55,11 +55,12 @@ use mix::{Mixer, PacketClock};
 /// bookkeeping. Same shape as the Windows thread's 100 ms wait timeout.
 const TICK: Duration = Duration::from_millis(100);
 
-/// Samples pushed per `Producer::push` batch: small enough for the stack.
+/// Samples converted per `Mixer::push` batch, small enough for the stack.
 const PUSH_BATCH: usize = 480;
 
 /// State shared with the handle, all atomics: the capture thread never holds
 /// a lock the app side could contend on.
+#[derive(Clone, Default)]
 struct Shared {
     shutdown: Arc<AtomicBool>,
     stream_error: Arc<AtomicBool>,
@@ -69,7 +70,6 @@ struct Shared {
 }
 
 /// One `target.object` a substream captures.
-#[derive(Clone)]
 enum Source {
     /// `object.serial` of a `Stream/Output/Audio` node: that app stream.
     StreamNode(String),
@@ -108,9 +108,8 @@ impl Routing {
     }
 }
 
-/// Everything the capture thread owns. Every pw callback receives the whole
-/// thing behind `Rc<RefCell<..>>`; they all run on this thread, so the
-/// borrows never overlap.
+/// Callbacks and `tick` share this state on one thread. Keep borrows short
+/// because callbacks fired inside `open_substream` can re-enter it.
 struct Thread {
     core: pw::core::CoreRc,
     mixer: Rc<RefCell<Mixer>>,
@@ -154,20 +153,8 @@ pub(super) fn start(
     target: LoopbackTarget,
     ring_seconds: u32,
 ) -> Result<(LoopbackHandle, Consumer), LoopbackError> {
-    let shared = Shared {
-        shutdown: Arc::new(AtomicBool::new(false)),
-        stream_error: Arc::new(AtomicBool::new(false)),
-        discontinuities: Arc::new(AtomicU64::new(0)),
-        start_ns: Arc::new(AtomicU64::new(0)),
-        captured_frames: Arc::new(AtomicU64::new(0)),
-    };
-    let handle_parts = (
-        shared.shutdown.clone(),
-        shared.stream_error.clone(),
-        shared.discontinuities.clone(),
-        shared.start_ns.clone(),
-        shared.captured_frames.clone(),
-    );
+    let shared = Shared::default();
+    let handle = shared.clone();
     let (producer, consumer) = ring(ring_seconds as usize * LOOPBACK_RATE as usize);
     let (result_tx, result_rx) = mpsc::sync_channel::<Result<(), LoopbackError>>(1);
     let thread = std::thread::Builder::new()
@@ -175,15 +162,14 @@ pub(super) fn start(
         .spawn(move || capture_thread(target, producer, shared, result_tx))
         .map_err(|e| LoopbackError::Start(format!("spawning the capture thread: {e}")))?;
 
-    let (shutdown, stream_error, discontinuities, start_ns, captured_frames) = handle_parts;
     match result_rx.recv() {
         Ok(Ok(())) => Ok((
             LoopbackHandle {
-                shutdown,
-                stream_error,
-                discontinuities,
-                start_qpc_ns: start_ns,
-                captured_frames,
+                shutdown: handle.shutdown,
+                stream_error: handle.stream_error,
+                discontinuities: handle.discontinuities,
+                start_qpc_ns: handle.start_ns,
+                captured_frames: handle.captured_frames,
                 thread: Some(thread),
             },
             consumer,
@@ -218,32 +204,30 @@ fn capture_thread(
     shared: Shared,
     result_tx: mpsc::SyncSender<Result<(), LoopbackError>>,
 ) {
+    if let Err(error) = capture(target, producer, shared, &result_tx) {
+        let _ = result_tx.send(Err(error));
+    }
+}
+
+/// Return errors only during startup. After sending `Ok(())`, report any
+/// runtime failure through `stream_error` on the live handle.
+fn capture(
+    target: LoopbackTarget,
+    producer: Producer,
+    shared: Shared,
+    result_tx: &mpsc::SyncSender<Result<(), LoopbackError>>,
+) -> Result<(), LoopbackError> {
     pw::init();
     let failed = |what: &str, e: pw::Error| LoopbackError::Start(format!("{what}: {e}"));
-    let mainloop = match pw::main_loop::MainLoopRc::new(None) {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = result_tx.send(Err(failed("cannot create the PipeWire loop", e)));
-            return;
-        }
-    };
-    let context = match pw::context::ContextRc::new(&mainloop, Some(context_props())) {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = result_tx.send(Err(failed("cannot create the PipeWire context", e)));
-            return;
-        }
-    };
-    let core = match context.connect_rc(None) {
-        Ok(c) => c,
-        Err(e) => {
-            // The common failure: no session manager (a bare `pipewire`
-            // daemon, an SSH session without a desktop). The recorder keeps
-            // the microphone and the caller shows its notice.
-            let _ = result_tx.send(Err(failed("cannot connect to PipeWire", e)));
-            return;
-        }
-    };
+    let mainloop = pw::main_loop::MainLoopRc::new(None)
+        .map_err(|e| failed("cannot create the PipeWire loop", e))?;
+    let context = pw::context::ContextRc::new(&mainloop, Some(context_props()))
+        .map_err(|e| failed("cannot create the PipeWire context", e))?;
+    // An SSH session without a desktop may have no PipeWire daemon.
+    // The recorder keeps the microphone and the caller shows its notice.
+    let core = context
+        .connect_rc(None)
+        .map_err(|e| failed("cannot connect to PipeWire", e))?;
 
     let origin_ns = monotonic_ns();
     shared.start_ns.store(origin_ns, Ordering::Release);
@@ -280,13 +264,9 @@ fn capture_thread(
     // Registry (nodes + sinks) and metadata (the default sink) listeners.
     // Their registrations outlive the enumeration below: they stay in this
     // scope until the thread ends.
-    let registry = match core.get_registry_rc() {
-        Ok(r) => r,
-        Err(e) => {
-            let _ = result_tx.send(Err(failed("cannot get the PipeWire registry", e)));
-            return;
-        }
-    };
+    let registry = core
+        .get_registry_rc()
+        .map_err(|e| failed("cannot get the PipeWire registry", e))?;
     let registry_weak = registry.downgrade();
     let held: HeldObjects = Rc::new(RefCell::new(Vec::new()));
 
@@ -385,10 +365,7 @@ fn capture_thread(
                             if changed && s.route.monitor_wanted {
                                 // Rebuild a LIVE monitor on the next tick; the
                                 // swap's gap is one discontinuity, like a
-                                // device change. On the first arrival there is
-                                // nothing to drop — and a dead entry would
-                                // otherwise retire the substream this very
-                                // tick opens.
+                                // device change. An initial monitor has no gap.
                                 if s.substreams.contains_key("monitor:default") {
                                     s.shared.discontinuities.fetch_add(1, Ordering::Relaxed);
                                     s.dead.push("monitor:default".into());
@@ -422,13 +399,9 @@ fn capture_thread(
     // Two roundtrips: the first drains the registry enumeration, the second
     // flushes the metadata property events the binds above queued (measured:
     // one roundtrip is not enough for those).
-    if let Err(e) = roundtrip(&mainloop, &core, Duration::from_secs(1)) {
-        let _ = result_tx.send(Err(LoopbackError::Start(e.to_string())));
-        return;
-    }
-    if let Err(e) = roundtrip(&mainloop, &core, Duration::from_secs(1)) {
-        let _ = result_tx.send(Err(LoopbackError::Start(e.to_string())));
-        return;
+    for _ in 0..2 {
+        roundtrip(&mainloop, &core, Duration::from_secs(1))
+            .map_err(|e| LoopbackError::Start(e.to_string()))?;
     }
     state.borrow_mut().enumerated = true;
 
@@ -446,14 +419,12 @@ fn capture_thread(
     {
         let mut s = state.borrow_mut();
         if let Some(detail) = s.fatal.take() {
-            let _ = result_tx.send(Err(LoopbackError::Start(detail)));
-            return;
+            return Err(LoopbackError::Start(detail));
         }
         if !s.ever_streamed {
-            let _ = result_tx.send(Err(LoopbackError::Start(
+            return Err(LoopbackError::Start(
                 "shut down before any audio streamed".into(),
-            )));
-            return;
+            ));
         }
         s.running = true;
     }
@@ -468,9 +439,11 @@ fn capture_thread(
         s.shared.stream_error.store(true, Ordering::Relaxed);
         log::error!("loopback stream error: {detail}");
     }
+    Ok(())
 }
 
-fn roundtrip(
+/// Run one bounded PipeWire discovery pass for loopback or microphone detection.
+pub fn roundtrip(
     mainloop: &pw::main_loop::MainLoopRc,
     core: &pw::core::CoreRc,
     timeout: Duration,
@@ -503,8 +476,8 @@ fn roundtrip(
             }
         })
         .register();
-    // Arm this before either discovery pass; the stream startup timer below
-    // cannot help while registry enumeration is still waiting for its reply.
+    // A peer disconnect does not stop the loop. Each discovery pass needs
+    // its own timeout because the stream startup timer starts later.
     let expired = outcome.clone();
     let timeout_loop = mainloop.clone();
     let timer = mainloop.loop_().add_timer(move |_| {
@@ -562,38 +535,33 @@ fn tick(state: &Rc<RefCell<Thread>>) -> bool {
             }
         }
     }
-    // No metadata (very old session managers): monitor any sink we saw.
+    // Prefer the default from metadata. Otherwise use the lowest registry id.
     {
-        let mut s = state.borrow_mut();
+        let s = &mut *state.borrow_mut();
+        let sink = s.default_sink.as_deref().or_else(|| {
+            s.sinks
+                .iter()
+                .min_by_key(|(id, _)| *id)
+                .map(|(_, name)| name.as_str())
+        });
         if s.route.monitor_wanted
             && s.default_sink.is_none()
             && s.enumerated
             && !s.substreams.contains_key("monitor:default")
-            && !s.sinks.is_empty()
             && !s.add.iter().any(|(k, _)| k == "monitor:default")
         {
-            let name = s
-                .sinks
-                .iter()
-                .min_by_key(|(id, _)| *id)
-                .map(|(_, n)| n.clone())
-                .expect("checked non-empty");
-            s.add
-                .push(("monitor:default".into(), Source::SinkMonitor(name)));
+            if let Some(name) = sink {
+                s.add.push((
+                    "monitor:default".into(),
+                    Source::SinkMonitor(name.to_owned()),
+                ));
+            }
         }
         // The Include fallback: the app's tree had no audio, capture the sink.
-        let enumerated = s.enumerated;
-        let ever_streamed = s.ever_streamed;
         let no_sources = s.substreams.is_empty() && s.add.is_empty();
-        let sink = s.default_sink.clone().or_else(|| {
-            s.sinks
-                .iter()
-                .min_by_key(|(id, _)| *id)
-                .map(|(_, name)| name.clone())
-        });
-        if let Some(source) =
-            s.route
-                .fallback(enumerated, ever_streamed, no_sources, sink.as_deref())
+        if let Some(source) = s
+            .route
+            .fallback(s.enumerated, s.ever_streamed, no_sources, sink)
         {
             s.add.push(("monitor:default".into(), source));
         }
@@ -882,14 +850,13 @@ fn is_descendant(pid: u32, root: u32) -> bool {
 /// outlive the capture, and they die together.
 type HeldObjects = Rc<RefCell<Vec<(Box<dyn pw::proxy::ProxyT>, Box<dyn pw::proxy::Listener>)>>>;
 
-/// The `default.audio.sink` metadata value: PipeWire < 0.3.77 stores the
-/// bare node name, newer stores `{"name":"alsa_output...","device":...}`.
-pub(super) fn default_sink_name(value: &str) -> Option<&str> {
+/// Accept either a bare node name or a `{"name":"..."}` metadata object.
+fn default_sink_name(value: &str) -> Option<&str> {
     let value = value.trim();
     if !value.starts_with('{') {
         return (!value.is_empty()).then_some(value);
     }
-    // The one field needed from JSON PipeWire itself wrote; node names
+    // The one field needed from the session manager's JSON. Node names
     // cannot contain quotes or escapes, so a targeted scan beats a parser.
     let key = value.find("\"name\"")?;
     let rest = &value[key + 6..];
@@ -956,13 +923,13 @@ mod tests {
     }
 
     #[test]
-    fn the_default_sink_name_survives_both_metadata_shapes() {
+    fn default_sink_metadata_requires_a_nonempty_name() {
         assert_eq!(
-            default_sink_name(r#"{"name":"alsa_output.pci-0000_00_1f.3","device":42}"#),
-            Some("alsa_output.pci-0000_00_1f.3")
+            default_sink_name("  alsa_output.pci-1  "),
+            Some("alsa_output.pci-1")
         );
         assert_eq!(
-            default_sink_name("alsa_output.pci-0000_00_1f.3"),
+            default_sink_name(r#"{"name":"alsa_output.pci-0000_00_1f.3","device":42}"#),
             Some("alsa_output.pci-0000_00_1f.3")
         );
         assert_eq!(default_sink_name(""), None);

@@ -24,7 +24,7 @@ pub(super) fn paint(
     let shown = egui::Id::unique("hark_overlay_shown");
     if state == State::Hidden {
         #[cfg(target_os = "macos")]
-        crate::macos::overlay_visible("Hark recording", false);
+        crate::macos::overlay_visible(super::TITLE, false);
         // Once per showing: a viewport command also asks for another pass, so
         // sending it on every hidden pass never let the pill sleep.
         if ctx
@@ -41,7 +41,7 @@ pub(super) fn paint(
     ctx.request_repaint_after_for(Duration::from_millis(100), egui::ViewportId::ROOT);
     super::place(ctx, monitor);
     #[cfg(target_os = "macos")]
-    crate::macos::overlay_visible("Hark recording", true);
+    crate::macos::overlay_visible(super::TITLE, true);
     #[cfg(not(target_os = "macos"))]
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     let animated = ui.style().animation_time > 0.0;
@@ -158,22 +158,33 @@ fn raise_due(ctx: &egui::Context, state: State, now: std::time::Instant) -> bool
 
 #[cfg(windows)]
 fn keep_on_top(ctx: &egui::Context, state: State) {
-    use windows::core::{w, PCWSTR};
+    if raise_due(ctx, state, std::time::Instant::now()) {
+        raise(&super::WIN_TITLE, "recording overlay");
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn find_window(
+    title: &windows::core::HSTRING,
+) -> Option<windows::Win32::Foundation::HWND> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+
+    // SAFETY: the title is null-terminated and lives through the call.
+    // windows-rs returns an error for an invalid handle.
+    unsafe { FindWindowW(PCWSTR::null(), title) }.ok()
+}
+
+/// Winit caches the always-on-top flag, so repeating the same WindowLevel
+/// command cannot restore the z-order after another topmost window opens.
+#[cfg(windows)]
+pub(crate) fn raise(title: &windows::core::HSTRING, label: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-        SWP_NOSIZE,
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     };
 
-    if !raise_due(ctx, state, std::time::Instant::now()) {
+    let Some(hwnd) = find_window(title) else {
         return;
-    }
-    // The builder's always-on-top flag is cached by winit, so resending the
-    // same WindowLevel command cannot repair native z-order changes. Match
-    // the meeting prompt's direct Win32 raise, without activating the pill.
-    // SAFETY: the persistent pill has a unique title in our single instance.
-    let hwnd = match unsafe { FindWindowW(PCWSTR::null(), w!("Hark recording")) } {
-        Ok(hwnd) if !hwnd.is_invalid() => hwnd,
-        _ => return,
     };
     // SAFETY: a validated window handle, with geometry and keyboard focus
     // preserved. No egui data guard is held: SetWindowPos sends synchronous
@@ -189,7 +200,7 @@ fn keep_on_top(ctx: &egui::Context, state: State) {
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
         )
     } {
-        log::warn!("recording overlay: could not be kept on top ({error})");
+        log::warn!("{label}: could not be kept on top ({error})");
     }
 }
 

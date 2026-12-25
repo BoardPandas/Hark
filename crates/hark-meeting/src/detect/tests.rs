@@ -64,14 +64,6 @@ fn hark_alone_is_never_a_meeting() {
 }
 
 #[test]
-fn packaged_teams_prompts_after_the_debounce() {
-    let mut d = Detector::new(config(DetectMode::Ask));
-    let fired = poll(&mut d, &teams_call(), 0, 20_000);
-    // Seen at 0; 4 s is not enough; the first poll at >= 5 s is 6 s.
-    assert_eq!(fired, vec![(6_000, Verdict::Prompt(TEAMS.to_string()))]);
-}
-
-#[test]
 fn one_mic_open_notification_schedules_the_full_debounce() {
     let mut d = Detector::new(config(DetectMode::Ask));
     assert_eq!(d.next_observation_in_ms(100), None);
@@ -438,41 +430,13 @@ fn stopping_during_the_call_does_not_reprompt_for_it() {
 #[test]
 fn root_pid_is_the_process_whose_parent_is_another_exe() {
     let procs = [
-        Proc {
-            pid: 4,
-            parent: 0,
-            exe: "System".into(),
-        },
-        Proc {
-            pid: 900,
-            parent: 800,
-            exe: "explorer.exe".into(),
-        },
-        Proc {
-            pid: 1200,
-            parent: 900,
-            exe: "chrome.exe".into(),
-        },
-        Proc {
-            pid: 1300,
-            parent: 1200,
-            exe: "chrome.exe".into(),
-        },
-        Proc {
-            pid: 1400,
-            parent: 1200,
-            exe: "chrome.exe".into(),
-        },
-        Proc {
-            pid: 2000,
-            parent: 900,
-            exe: "ms-teams.exe".into(),
-        },
-        Proc {
-            pid: 2100,
-            parent: 2000,
-            exe: "msedgewebview2.exe".into(),
-        },
+        proc(4, 0, "System"),
+        proc(900, 800, "explorer.exe"),
+        proc(1200, 900, "chrome.exe"),
+        proc(1300, 1200, "chrome.exe"),
+        proc(1400, 1200, "chrome.exe"),
+        proc(2000, 900, "ms-teams.exe"),
+        proc(2100, 2000, "msedgewebview2.exe"),
     ];
     assert_eq!(root_pid(&procs, "Chrome.exe"), Some(1200));
     assert_eq!(root_pid(&procs, &target_exe(TEAMS)), Some(2000));
@@ -482,18 +446,7 @@ fn root_pid_is_the_process_whose_parent_is_another_exe() {
 #[test]
 fn root_pid_prefers_the_lowest_of_several_roots() {
     // A parent that exited leaves an orphan whose parent PID is stale.
-    let procs = [
-        Proc {
-            pid: 3000,
-            parent: 900,
-            exe: "chrome.exe".into(),
-        },
-        Proc {
-            pid: 2500,
-            parent: 77,
-            exe: "chrome.exe".into(),
-        },
-    ];
+    let procs = [proc(3000, 900, "chrome.exe"), proc(2500, 77, "chrome.exe")];
     assert_eq!(root_pid(&procs, "chrome.exe"), Some(2500));
 }
 

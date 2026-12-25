@@ -9,7 +9,7 @@
 //! cargo run -p hark-pipeline --features live --example meeting_chunk_probe
 //! ```
 //!
-//! Reads the provider and spellbook from `%APPDATA%\hark\config.toml` and the
+//! Reads the provider and spellbook from the app's own `config.toml` and the
 //! key the same way the app does (keychain, or the env override). Neither the
 //! key nor any transcript text is printed: only lengths, timings and errors.
 //! Knobs: `PROBE_SECONDS` (default "10,20,30"), `PROBE_RUNS` (default 2).
@@ -21,14 +21,11 @@ fn env(name: &str) -> Option<String> {
 }
 
 fn main() {
-    let config = std::path::Path::new(&std::env::var("APPDATA").expect("APPDATA"))
-        .join("hark")
-        .join("config.toml");
+    let config = hark_config::default_config_path().expect("a per-user config directory");
     let settings = hark_config::Settings::load(&config).expect("config.toml loads");
     let label = settings.provider.kind.label().to_string();
     let key = hark_keychain::resolve_key(&label).expect("provider key resolves");
-    let mut cfg = hark_pipeline::provider_config(&settings, key).expect("provider config");
-    cfg.live_mode = hark_stt::gemini_live::TranscribeMode::Verbatim;
+    let cfg = hark_pipeline::meeting_chunk_config(&settings, key).expect("meeting chunk config");
     let client = hark_stt::shared_client().expect("client");
     let provider = hark_stt::build_meeting_chunks(&cfg, client).expect("adapter");
 

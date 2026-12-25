@@ -49,7 +49,7 @@ pub(super) fn font_definitions(lettering: Lettering) -> FontDefinitions {
             .insert(name.to_string(), Arc::new(FontData::from_static(bytes)));
     }
     // One variable file, registered once per weight with its instance pinned
-    // (assets/README.md, "Weights"; the spike test proves the pin holds).
+    // (see assets/README.md and `wizard_text_roles_render_at_three_weights`).
     for (name, weight) in [
         ("Alegreya", 400.0),
         ("AlegreyaMedium", 500.0),
@@ -62,11 +62,7 @@ pub(super) fn font_definitions(lettering: Lettering) -> FontDefinitions {
         fonts.font_data.insert(name.to_string(), Arc::new(data));
     }
 
-    let fallback = fonts
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
     // [lead, Phosphor, coverage..., egui defaults]. Phosphor stays second in
     // every text family so an icon string that slips into one still resolves.
     let with_fallback = |lead: &str, coverage: &[&str]| {
@@ -76,14 +72,10 @@ pub(super) fn font_definitions(lettering: Lettering) -> FontDefinitions {
         list
     };
 
-    // Icons get a family that leads with Phosphor, and it is not optional.
-    // Inter ships 745 Private-Use-Area glyphs of its own, five of which sit on
-    // codepoints Phosphor uses (ARROW_UP, BOOK_OPEN, CHART_BAR, GEAR, KEY), so
-    // in any family where Inter comes first egui resolves those five to
-    // Inter's glyph and never reaches Phosphor: the Settings tab rendered a
-    // stray letter instead of a gear. Phosphor cannot simply lead the shared
-    // families in return — it maps a..z and would swallow ordinary lowercase
-    // text — so icons need their own family and `icon_text` to reach it.
+    // Inter has private-use glyphs on Phosphor codepoints, including GEAR,
+    // HOME and the carets. With Inter first, egui drew a stray letter in
+    // place of the Settings gear. Phosphor also maps a..z, so it can only
+    // lead the separate family used by `icon_text`.
     let mut icons = vec!["Phosphor".to_string(), "Inter".to_string()];
     icons.extend(fallback.iter().cloned());
     fonts.families.insert(icon(), icons);
@@ -123,9 +115,7 @@ pub(super) fn font_definitions(lettering: Lettering) -> FontDefinitions {
     fonts.families.extend(text_families);
     let mut mono = with_fallback("JetBrainsMono", &[]);
     // Keep egui's default monospace fonts reachable after ours.
-    if let Some(default_mono) = fonts.families.get(&FontFamily::Monospace) {
-        mono.extend(default_mono.iter().cloned());
-    }
+    mono.extend(fonts.families[&FontFamily::Monospace].iter().cloned());
     fonts.families.insert(FontFamily::Monospace, mono);
     fonts
 }

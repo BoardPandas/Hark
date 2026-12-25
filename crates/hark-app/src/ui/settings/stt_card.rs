@@ -125,7 +125,7 @@ pub(super) fn callout_visible(engine_available: bool, key: &KeyStatus, mode: Loc
 /// [`use_on_device`]. A normal button, not the primary one, so on-device is
 /// offered without being promoted over the cloud default (spec A2).
 pub(super) fn no_key_callout(ui: &mut Ui, size: &str) -> bool {
-    theme::tip(ui, theme::icons::WAVEFORM, |ui| {
+    theme::tip(ui, |ui| {
         ui.label("No paid AI key? Use on-device.");
         ui.label(
             RichText::new(format!(
@@ -204,7 +204,7 @@ fn seconds(ms: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hark_config::{ProviderKind, VoiceProvider};
+    use hark_config::ProviderKind;
 
     const MODES: [LocalMode; 3] = [LocalMode::Off, LocalMode::Fallback, LocalMode::Primary];
 
@@ -254,14 +254,9 @@ mod tests {
         let mut draft = Settings::default();
         draft.provider.kind = ProviderKind::Deepgram;
         draft.voice.default = VoiceName::Professional;
-        draft.voice.provider = Some(VoiceProvider {
-            kind: ProviderKind::Openai,
-            base_url: None,
-            model: None,
-            temperature: None,
-            reasoning_effort: None,
-            key_account: None,
-        });
+        draft.voice.provider = Some(super::super::cleanup::default_provider(
+            ProviderKind::Openai,
+        ));
         let before = draft.clone();
         use_on_device(&mut draft);
         assert_eq!(draft.local_stt.mode, LocalMode::Primary);

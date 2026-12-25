@@ -245,25 +245,21 @@ fn main() {
     // --- Checkpoint 4: failure drills ---
     if env_nonempty("SPIKE_SKIP_DRILLS").is_none() {
         r.say("\n--- failure drills ---");
-        let template = configs
-            .iter()
-            .find(|c| c.kind == ProviderKind::OpenAiCompatible)
-            .cloned()
-            .unwrap_or_else(|| ProviderConfig {
-                kind: ProviderKind::OpenAiCompatible,
-                label: "drill".into(),
-                base_url: "https://api.openai.com/v1".into(),
-                model: "whisper-1".into(),
-                api_key: String::new(),
-                bias_terms: vec![],
-                cleanup_instruction: None,
-                live_mode: hark_stt::gemini_live::TranscribeMode::Verbatim,
-            });
+        let template = ProviderConfig {
+            kind: ProviderKind::OpenAiCompatible,
+            label: "drill".into(),
+            base_url: "https://api.openai.com/v1".into(),
+            model: "whisper-1".into(),
+            api_key: String::new(),
+            bias_terms: vec![],
+            cleanup_instruction: None,
+            live_mode: hark_stt::gemini_live::TranscribeMode::Verbatim,
+        };
         let drills = [
             (
                 "bad key -> Auth",
                 ProviderConfig {
-                    label: format!("{}-badkey", template.label),
+                    label: "drill-badkey".into(),
                     api_key: "sk-invalid-spike-drill".into(),
                     ..template.clone()
                 },
@@ -281,7 +277,7 @@ fn main() {
                 ProviderConfig {
                     label: "drill-blackhole".into(),
                     base_url: "https://10.255.255.1/v1".into(),
-                    ..template.clone()
+                    ..template
                 },
             ),
         ];

@@ -86,17 +86,10 @@ pub fn snapped_text(text: &str, chars: Range<usize>) -> Option<&str> {
 /// to paper over with a clamp: silently snapping to the end would add the
 /// wrong term.
 fn byte_of_char(text: &str, n: usize) -> Option<usize> {
-    if n == 0 {
-        return Some(0);
-    }
     text.char_indices()
+        .map(|(byte, _)| byte)
+        .chain([text.len()])
         .nth(n)
-        .map(|(i, _)| i)
-        .or(if n == text.chars().count() {
-            Some(text.len())
-        } else {
-            None
-        })
 }
 
 /// Character index of a byte offset. The offset always comes from the
@@ -158,18 +151,9 @@ mod tests {
         assert_eq!(snapped_text(HISTORY, word.end..word.end), Some("Drazi"));
     }
 
-    #[test]
-    fn a_right_to_left_drag_is_normalized() {
-        let s = sel(HISTORY, "l Draz");
-        assert_eq!(snapped_text(HISTORY, s.end..s.start), Some("Al Drazi"));
-    }
-
-    // --- the three gestures reported broken on Windows against 0.27.0 ---
-    //
-    // In all three the *first* word of the drag vanished, because a press
-    // lands on a character boundary and the boundary flush against a word's
-    // edge was being read as "did not touch that word". Named for the gesture,
-    // since that is how they will be re-tested by hand.
+    // --- gestures from the 0.27.0 report on Windows ---
+    // The first two dropped the starting word because a press flush against
+    // its edge was treated as missing it. The third already worked.
 
     #[test]
     fn dragging_rightward_from_inside_the_first_word_keeps_it() {

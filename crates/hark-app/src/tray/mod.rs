@@ -1,9 +1,7 @@
-//! The system tray (spec §3.8): a menu with the voice radio group, Open
-//! Settings, and Quit; a state icon + tooltip mapped 1:1 from
-//! `PipelineStatus`. Created lazily on the first `App` callback: main
-//! thread with the event loop already running, which is the macOS hard
-//! requirement (invisible on a Windows-only dev loop; right by
-//! construction).
+//! System tray with voice selection, meeting controls, Open Hark, Settings
+//! and Quit. The icon and tooltip reflect dictation and meeting state.
+//! The first `App::logic` pass starts the tray on the main thread after
+//! the event loop starts. Only macOS enforces this timing.
 //!
 //! **Where the OS objects live is the platform seam.** This module owns the
 //! menu layout, the id-to-action mapping and the change detection — all pure,
@@ -17,7 +15,7 @@
 //! Event delivery while the window is hidden: `MenuEvent::receiver()` and
 //! `TrayIconEvent::receiver()` are global static channels, and a hidden,
 //! idle window paints no frames to drain them. Same pattern as the
-//! pipeline pump (CP2): one thread per receiver `recv()`s, forwards onto a
+//! pipeline pump: one thread per receiver `recv()`s, forwards onto a
 //! UI-side channel, and wakes the event loop per event. The global
 //! channels never disconnect, so the pumps park in `recv` holding only a
 //! `Context` clone and a sender, and die with the process.
@@ -36,13 +34,12 @@ use crate::ui::settings::form::{voice_display, VOICES};
 use hark_config::VoiceName;
 use std::sync::mpsc::{self, Receiver};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::TrayIconEvent;
+use tray_icon::{TrayIcon, TrayIconEvent};
 
 const OPEN_SETTINGS_ID: &str = "open-settings";
 const QUIT_ID: &str = "quit";
 const VOICE_ID_PREFIX: &str = "voice:";
-/// Start and stop meeting notes. Only built where meetings exist (Windows for
-/// now): a menu entry that can never work is worse than none.
+/// Start and stop meeting notes where native capture is supported.
 ///
 /// **Two entries, never one toggle.** A Windows tray menu does not repaint
 /// while it is open, so one entry whose label flips can be clicked under a
@@ -52,13 +49,9 @@ const VOICE_ID_PREFIX: &str = "voice:";
 /// once nothing records), and a stale "Start" can only start.
 const MEETING_START_ID: &str = "meeting-start";
 const MEETING_STOP_ID: &str = "meeting-stop";
-/// Linux only, and not a gratuitous difference: libappindicator exposes no
-/// click or double-click event at all, so [`TrayAction::ShowWindow`] — which
-/// Windows and macOS raise from a double-click on the icon — is unreachable
-/// there. Without this item, a hidden window could only be recovered through
-/// "Open Settings", which also switches the page out from under the user. The
-/// id is still decoded on every platform so [`action_for_id`] stays pure and
-/// its tests do not fork.
+/// Open Hark on the current page on every platform. Linux's libappindicator
+/// has no click events and macOS reports no double-click, so those platforms
+/// need a menu item to bring Hark back without switching to Settings.
 const SHOW_WINDOW_ID: &str = "show-window";
 
 /// What a tray interaction asks of the app.
@@ -66,7 +59,7 @@ const SHOW_WINDOW_ID: &str = "show-window";
 pub enum TrayAction {
     SelectVoice(VoiceName),
     OpenSettings,
-    /// Double-click on the icon: bring the window back, current page.
+    /// Open Hark or double-click the Windows icon to restore the current page.
     ShowWindow,
     /// "Start meeting notes".
     StartMeeting,
@@ -123,6 +116,8 @@ pub(crate) enum TrayUpdate {
     },
 }
 
+type VoiceItems = Vec<(VoiceName, CheckMenuItem)>;
+
 /// The two meeting entries (see [`MEETING_START_ID`]).
 pub(crate) struct MeetingItems {
     pub start: MenuItem,
@@ -141,9 +136,8 @@ pub struct Tray {
 }
 
 impl Tray {
-    /// Build the menu + icon and start the event pumps. Called at most once
-    /// per process (the pumps drain global channels; a second set would
-    /// double-deliver every event).
+    /// Create the tray at most once per process. A second set of pumps
+    /// would split events from the global channels with the first.
     pub fn create(
         ctx: &egui::Context,
         status: &PipelineStatus,
@@ -236,14 +230,10 @@ fn with_meeting(
 /// ids are what [`action_for_id`] decodes, so they must not diverge by
 /// platform.
 /// Also hands back the meeting entries where meetings exist.
-#[allow(clippy::type_complexity)]
-fn build_menu(
-    voice: VoiceName,
-) -> Result<(Menu, Vec<(VoiceName, CheckMenuItem)>, Option<MeetingItems>), String> {
-    let err = |e: &dyn std::fmt::Display| e.to_string();
+fn build_menu(voice: VoiceName) -> Result<(Menu, VoiceItems, Option<MeetingItems>), String> {
     let menu = Menu::new();
     menu.append(&MenuItem::new("Voice", false, None))
-        .map_err(|e| err(&e))?;
+        .map_err(|e| e.to_string())?;
     let mut voices = Vec::new();
     for v in VOICES {
         let item = CheckMenuItem::with_id(
@@ -253,11 +243,11 @@ fn build_menu(
             v == voice,
             None,
         );
-        menu.append(&item).map_err(|e| err(&e))?;
+        menu.append(&item).map_err(|e| e.to_string())?;
         voices.push((v, item));
     }
     menu.append(&PredefinedMenuItem::separator())
-        .map_err(|e| err(&e))?;
+        .map_err(|e| e.to_string())?;
     let meeting = if hark_pipeline::meeting::meetings_supported() {
         let items = MeetingItems {
             start: MenuItem::with_id(MEETING_START_ID, START_MEETING_LABEL, false, None),
@@ -268,28 +258,66 @@ fn build_menu(
                 None,
             ),
         };
-        menu.append(&items.start).map_err(|e| err(&e))?;
-        menu.append(&items.stop).map_err(|e| err(&e))?;
+        menu.append(&items.start).map_err(|e| e.to_string())?;
+        menu.append(&items.stop).map_err(|e| e.to_string())?;
         menu.append(&PredefinedMenuItem::separator())
-            .map_err(|e| err(&e))?;
+            .map_err(|e| e.to_string())?;
         Some(items)
     } else {
         None
     };
     menu.append(&MenuItem::with_id(SHOW_WINDOW_ID, "Open Hark", true, None))
-        .map_err(|e| err(&e))?;
+        .map_err(|e| e.to_string())?;
     menu.append(&MenuItem::with_id(
         OPEN_SETTINGS_ID,
         "Settings…",
         true,
         None,
     ))
-    .map_err(|e| err(&e))?;
+    .map_err(|e| e.to_string())?;
     menu.append(&PredefinedMenuItem::separator())
-        .map_err(|e| err(&e))?;
+        .map_err(|e| e.to_string())?;
     menu.append(&MenuItem::with_id(QUIT_ID, "Quit Hark", true, None))
-        .map_err(|e| err(&e))?;
+        .map_err(|e| e.to_string())?;
     Ok((menu, voices, meeting))
+}
+
+/// Run on the thread that created the tray and its menu items.
+fn apply_update(
+    tray: &TrayIcon,
+    voices: &[(VoiceName, CheckMenuItem)],
+    meeting: Option<&MeetingItems>,
+    update: TrayUpdate,
+) {
+    match update {
+        TrayUpdate::Icon(state) => {
+            if let Err(e) = tray.set_icon(Some(icon::build(state))) {
+                log::warn!("tray icon update failed: {e}");
+            }
+        }
+        TrayUpdate::Tooltip(tooltip) => {
+            // libappindicator has no tooltips, so this is a no-op on Linux.
+            if let Err(e) = tray.set_tooltip(Some(&tooltip)) {
+                log::warn!("tray tooltip update failed: {e}");
+            }
+        }
+        TrayUpdate::Voice(voice) => {
+            for (v, item) in voices {
+                item.set_checked(*v == voice);
+            }
+        }
+        TrayUpdate::Meeting {
+            start_enabled,
+            stop_label,
+            stop_enabled,
+        } => {
+            if let Some(items) = meeting {
+                items.start.set_enabled(start_enabled);
+                items.stop.set_text(stop_label);
+                items.stop.set_enabled(stop_enabled);
+            }
+        }
+    }
 }
 
 /// One pump thread per global receiver (module docs). Menu clicks arrive
@@ -379,7 +407,6 @@ mod tests {
             Some(TrayAction::StartMeeting)
         );
         assert_eq!(action_for_id("meeting-stop"), Some(TrayAction::StopMeeting));
-        assert_eq!(action_for_id("meeting-toggle"), None);
     }
 
     #[test]

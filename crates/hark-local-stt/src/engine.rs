@@ -1,8 +1,7 @@
 //! The on-device recognizer: sherpa-onnx offline transducer over Parakeet.
 //!
-//! Only compiled with the `engine` feature. Without it, [`LocalEngine::load`]
-//! is still callable and returns [`LocalSttError::EngineUnavailable`], so
-//! every caller can be written once against the same signature.
+//! The recognizer needs the `engine` feature. Without it, the same load and
+//! transcribe functions return errors so callers can use one API in both builds.
 //!
 //! **Decoding is always `greedy_search`.** `modified_beam_search` with
 //! hotwords is the open sherpa-onnx #3267 hallucination bug; we never need it
@@ -14,9 +13,7 @@ use crate::model::ModelSpec;
 use std::path::Path;
 use std::time::Instant;
 
-/// One on-device transcription. Mirrors `hark_stt::Transcript` so the worker
-/// can treat cloud and local results identically; `request_ms` here is
-/// decode wall time rather than an HTTP round trip.
+/// One on-device transcription. `request_ms` measures decode wall time.
 pub struct LocalTranscript {
     pub text: String,
     pub request_ms: u128,
@@ -27,7 +24,7 @@ pub struct LocalTranscript {
 ///
 /// `Send` (sherpa's recognizer is `Send + Sync`), which is what lets the
 /// pipeline load it on a helper thread at start and hand it to the worker.
-/// A test in `hark-pipeline` pins that.
+/// The pipeline's preload slot enforces this bound at compile time.
 pub struct LocalEngine {
     #[cfg(feature = "engine")]
     recognizer: sherpa_onnx::OfflineRecognizer,
@@ -150,22 +147,16 @@ mod tests {
     use super::*;
     use crate::model::PARAKEET_V3_INT8;
 
-    /// `LocalEngine` has no `Debug` impl (the native recognizer has none), so
-    /// `expect_err` is unavailable; unwrap the error by hand. Same workaround
-    /// `hark-stt` uses for `Transcript`.
-    fn expect_err(result: Result<LocalEngine, LocalSttError>) -> LocalSttError {
-        match result {
-            Err(e) => e,
-            Ok(engine) => panic!("expected an error, got an engine for {}", engine.model_id()),
-        }
-    }
-
     #[test]
     fn loading_a_missing_model_reports_the_directory_not_a_native_error() {
         // The presence check must run before sherpa-onnx sees the paths, so
         // the user gets "not downloaded" rather than an opaque init failure.
         let d = tempfile::tempdir().unwrap();
-        let err = expect_err(LocalEngine::load(&PARAKEET_V3_INT8, d.path(), 2));
-        assert!(matches!(err, LocalSttError::ModelMissing { .. }));
+        let err = LocalEngine::load(&PARAKEET_V3_INT8, d.path(), 2)
+            .err()
+            .expect("an empty directory must not load");
+        assert!(
+            matches!(err, LocalSttError::ModelMissing { dir } if dir == d.path().display().to_string())
+        );
     }
 }

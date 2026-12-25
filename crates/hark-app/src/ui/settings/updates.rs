@@ -5,7 +5,7 @@
 //! settings draft on Save.
 
 use crate::theme;
-use crate::update::{Phase, Updater};
+use crate::update::{Phase, Updater, CURRENT_VERSION};
 use egui::{RichText, Ui};
 use hark_config::Settings;
 
@@ -13,7 +13,7 @@ pub fn section(ui: &mut Ui, updater: &mut Updater, draft: &mut Settings) {
     ui.add_space(8.0);
     ui.label(RichText::new("Updates").text_style(theme::subheading()));
     ui.label(
-        RichText::new(format!("You're on Hark v{}", updater.current_version()))
+        RichText::new(format!("You're on Hark v{CURRENT_VERSION}"))
             .small()
             .weak(),
     );
@@ -50,68 +50,34 @@ pub fn section(ui: &mut Ui, updater: &mut Updater, draft: &mut Settings) {
     );
 }
 
-/// One flat description of the current phase, snapshotted (owned strings) so the
-/// action buttons below can borrow `updater` mutably without a borrow clash.
-enum Kind {
-    Idle,
-    Checking,
-    UpToDate,
-    Failed(String),
-    Available,
-    Installing,
-    Ready,
-}
-
 fn result(ui: &mut Ui, updater: &mut Updater) {
-    let (kind, version, notes, html_url, can_install) = {
-        let kind = match updater.phase() {
-            Phase::Idle => Kind::Idle,
-            Phase::Checking => Kind::Checking,
-            Phase::UpToDate => Kind::UpToDate,
-            Phase::Failed(m) => Kind::Failed(m.clone()),
-            Phase::Available(_) => Kind::Available,
-            Phase::Installing(_) => Kind::Installing,
-            Phase::Ready { .. } => Kind::Ready,
-        };
-        let release = updater.release();
-        (
-            kind,
-            release.map(|r| r.version.clone()).unwrap_or_default(),
-            release.map(|r| r.notes.clone()).unwrap_or_default(),
-            release.map(|r| r.html_url.clone()).unwrap_or_default(),
-            updater.can_self_install(),
-        )
-    };
-
-    match kind {
-        Kind::Idle | Kind::Checking => {}
-        Kind::UpToDate => status(
+    match updater.phase() {
+        Phase::Idle | Phase::Checking => {}
+        Phase::UpToDate => status(
             ui,
             theme::icons::CHECK,
             theme::success(ui.visuals()),
             "You're on the latest version.",
         ),
-        Kind::Failed(msg) => {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(theme::icon_text(theme::icons::X).color(theme::danger(ui.visuals())));
-                ui.label(&msg);
-            });
-        }
-        Kind::Installing => {
+        Phase::Failed(msg) => super::form::error_row(ui, msg),
+        Phase::Installing(release) => {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(16.0));
-                ui.label(format!("Downloading and verifying Hark {version}\u{2026}"));
+                ui.label(format!(
+                    "Downloading and verifying Hark {}\u{2026}",
+                    release.version
+                ));
             });
         }
-        Kind::Available => {
+        Phase::Available(release) => {
             status(
                 ui,
                 theme::icons::CIRCLE_NOTCH,
                 theme::accent(ui.visuals()),
-                &format!("Hark {version} is available."),
+                &format!("Hark {} is available.", release.version),
             );
-            notes_view(ui, &notes);
-            if can_install {
+            notes_view(ui, &release.notes);
+            if updater.can_self_install() {
                 if ui.add(accent_button(ui, "Download & install")).clicked() {
                     updater.start_install(ui.ctx());
                 }
@@ -126,18 +92,19 @@ fn result(ui: &mut Ui, updater: &mut Updater) {
                 #[cfg(target_os = "macos")]
                 ui.label("Self-updates require a signed Hark app installed in a writable Applications folder. Development builds can download releases below.");
                 if ui.button("View release").clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(html_url));
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(release.html_url.clone()));
                 }
             }
         }
-        Kind::Ready => {
+        Phase::Ready { release, .. } => {
             status(
                 ui,
                 theme::icons::CHECK,
                 theme::success(ui.visuals()),
-                &format!("Hark {version} downloaded and verified."),
+                &format!("Hark {} downloaded and verified.", release.version),
             );
-            notes_view(ui, &notes);
+            notes_view(ui, &release.notes);
             if ui.add(accent_button(ui, "Restart to finish")).clicked() {
                 updater.restart(ui.ctx());
             }

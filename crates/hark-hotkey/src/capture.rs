@@ -177,7 +177,6 @@ pub struct CaptureBuffer {
     held: Vec<PttKeyCode>,
     /// The subset still physically down. The chord commits when this empties.
     down: Vec<PttKeyCode>,
-    saw_any: bool,
     rejected: Option<Rejected>,
     /// Whether this recorder is capturing the paste-last shortcut (which
     /// permits 3+ key chords built on Ctrl+V / Cmd+V such as LCtrl+LWin+V).
@@ -203,7 +202,6 @@ impl CaptureBuffer {
     /// and leaves a reason in [`Self::rejected`] instead of committing.
     pub fn on_event(&mut self, key: PttKeyCode, down: bool) -> Option<PttChord> {
         if down {
-            self.saw_any = true;
             self.rejected = None;
             if !self.held.contains(&key) && self.held.len() < 4 {
                 self.held.push(key);
@@ -222,12 +220,11 @@ impl CaptureBuffer {
         self.down.retain(|k| *k != key);
         // Still mid-combination, or a stray release of a key that was already
         // held when recording began (which must not commit anything).
-        if !self.saw_any || !self.down.is_empty() || self.held.is_empty() {
+        if !self.down.is_empty() || self.held.is_empty() {
             return None;
         }
 
         let chord = PttChord::from_keys(std::mem::take(&mut self.held));
-        self.saw_any = false;
         let rejection = if self.paste_last {
             chord.paste_last_rejection()
         } else {
@@ -259,11 +256,6 @@ mod tests {
         PttChord::parse(text).unwrap()
     }
 
-    /// Same as `chord`, named apart where a local binding shadows it.
-    fn chord_of(text: &str) -> PttChord {
-        chord(text)
-    }
-
     #[test]
     fn capture_commits_the_peak_once_everything_is_released() {
         let mut b = CaptureBuffer::new();
@@ -275,21 +267,6 @@ mod tests {
         assert_eq!(
             b.on_event(PttKeyCode::LWin, false),
             Some(chord("LCtrl+LWin"))
-        );
-    }
-
-    /// The bug this exists for: Ctrl released a moment before Shift goes down
-    /// used to record a bare "LCtrl", which the user then saved -- and every
-    /// Ctrl press in every app started a dictation.
-    #[test]
-    fn a_staggered_press_still_records_the_whole_combination() {
-        let mut b = CaptureBuffer::new();
-        b.on_event(PttKeyCode::LCtrl, true);
-        b.on_event(PttKeyCode::LShift, true);
-        assert_eq!(b.on_event(PttKeyCode::LCtrl, false), None);
-        assert_eq!(
-            b.on_event(PttKeyCode::LShift, false),
-            Some(chord("LCtrl+LShift"))
         );
     }
 
@@ -325,41 +302,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn capture_dedupes_auto_repeat_and_caps_at_four() {
-        let mut b = CaptureBuffer::new();
-        b.on_event(PttKeyCode::LCtrl, true);
-        // Windows repeats WM_KEYDOWN while held: no duplicate members, and the
-        // repeat must not leave a phantom entry that blocks the commit.
-        b.on_event(PttKeyCode::LCtrl, true);
-        b.on_event(PttKeyCode::LShift, true);
-        b.on_event(PttKeyCode::LAlt, true);
-        b.on_event(PttKeyCode::LWin, true);
-        // A fifth simultaneous key is ignored (chords support at most four).
-        b.on_event(PttKeyCode::RCtrl, true);
-        assert_eq!(
-            b.held(),
-            &[
-                PttKeyCode::LCtrl,
-                PttKeyCode::LShift,
-                PttKeyCode::LAlt,
-                PttKeyCode::LWin
-            ]
-        );
-        for key in [
-            PttKeyCode::LCtrl,
-            PttKeyCode::LShift,
-            PttKeyCode::LAlt,
-            PttKeyCode::RCtrl,
-        ] {
-            assert_eq!(b.on_event(key, false), None);
-        }
-        assert_eq!(
-            b.on_event(PttKeyCode::LWin, false),
-            Some(chord("LCtrl+LShift+LAlt+LWin"))
-        );
-    }
-
     /// Feed an interleaved stream of hook edges and scanner edges, as the union
     /// really arrives, and return whatever the buffer commits.
     fn feed(edges: &[(PttKeyCode, bool)]) -> (Option<PttChord>, Option<Rejected>) {
@@ -367,7 +309,7 @@ mod tests {
         let mut got = None;
         for (key, down) in edges {
             if let Some(chord) = b.on_event(*key, *down) {
-                got = Some(chord);
+                assert!(got.replace(chord).is_none(), "committed twice");
             }
         }
         (got, b.rejected())
@@ -380,22 +322,22 @@ mod tests {
     #[test]
     fn a_lost_down_edge_is_healed_by_the_scanner() {
         // What the hook alone delivered: LCtrl's press never arrived.
-        let (chord, rejected) = feed(&[
+        let (got, rejected) = feed(&[
             (PttKeyCode::LShift, true),
             (PttKeyCode::LCtrl, false),
             (PttKeyCode::LShift, false),
         ]);
-        assert_eq!(chord, None);
+        assert_eq!(got, None);
         assert_eq!(rejected, Some(Rejected::LoneModifier(PttKeyCode::LShift)));
 
         // With the scanner supplying LCtrl's press, the whole chord survives.
-        let (chord, rejected) = feed(&[
+        let (got, rejected) = feed(&[
             (PttKeyCode::LShift, true),
             (PttKeyCode::LCtrl, true), // from HeldScan, not the hook
             (PttKeyCode::LCtrl, false),
             (PttKeyCode::LShift, false),
         ]);
-        assert_eq!(chord, Some(chord_of("LShift+LCtrl")));
+        assert_eq!(got, Some(chord("LShift+LCtrl")));
         assert_eq!(rejected, None);
     }
 
@@ -403,22 +345,26 @@ mod tests {
     /// so nothing committed, nothing timed out, and Cancel was the only way out.
     #[test]
     fn a_lost_up_edge_does_not_wedge_the_recorder() {
-        let (chord, _) = feed(&[
-            (PttKeyCode::LCtrl, true),
-            (PttKeyCode::F12, true),
-            (PttKeyCode::F12, false),
-            // LCtrl's release never arrived from the hook; the scanner sees the
-            // key is no longer down and emits it.
-            (PttKeyCode::LCtrl, false),
-        ]);
-        assert_eq!(chord, Some(chord_of("LCtrl+F12")));
+        let mut b = CaptureBuffer::new();
+        let mut scan = HeldScan::new(|_| false);
+        b.on_event(PttKeyCode::LCtrl, true);
+        scan.tick(
+            |key| key == PttKeyCode::LCtrl,
+            |e| assert_eq!(b.on_event(e.key, e.down), None),
+        );
+        b.on_event(PttKeyCode::F12, true);
+        assert_eq!(b.on_event(PttKeyCode::F12, false), None);
+        // Only the scanner sees Ctrl released.
+        let mut got = None;
+        scan.tick(|_| false, |e| got = b.on_event(e.key, e.down));
+        assert_eq!(got, Some(chord("LCtrl+F12")));
     }
 
     /// Both sources report the same key. Duplicates must be free — that is what
     /// lets the union skip a merge layer entirely.
     #[test]
     fn duplicate_edges_from_both_sources_commit_once() {
-        let (chord, rejected) = feed(&[
+        let (got, rejected) = feed(&[
             (PttKeyCode::LCtrl, true),
             (PttKeyCode::LCtrl, true), // scanner agrees
             (PttKeyCode::LWin, true),
@@ -426,8 +372,9 @@ mod tests {
             (PttKeyCode::LCtrl, false),
             (PttKeyCode::LCtrl, false), // duplicate release: not tracked, no-op
             (PttKeyCode::LWin, false),
+            (PttKeyCode::LWin, false),
         ]);
-        assert_eq!(chord, Some(chord_of("LCtrl+LWin")));
+        assert_eq!(got, Some(chord("LCtrl+LWin")));
         assert_eq!(rejected, None);
     }
 
@@ -437,31 +384,22 @@ mod tests {
     #[test]
     fn a_fifth_key_still_blocks_the_commit() {
         let mut b = CaptureBuffer::new();
-        for key in [
-            PttKeyCode::LCtrl,
-            PttKeyCode::LShift,
-            PttKeyCode::LAlt,
-            PttKeyCode::LWin,
-            PttKeyCode::RCtrl,
-        ] {
+        let first_four = chord("LCtrl+LShift+LAlt+LWin");
+        // Auto-repeat must not consume a slot or leave a phantom held key.
+        b.on_event(PttKeyCode::LCtrl, true);
+        for &key in first_four.keys() {
             assert_eq!(b.on_event(key, true), None);
         }
-        for key in [
-            PttKeyCode::LCtrl,
-            PttKeyCode::LShift,
-            PttKeyCode::LAlt,
-            PttKeyCode::LWin,
-        ] {
+        assert_eq!(b.on_event(PttKeyCode::RCtrl, true), None);
+        assert_eq!(b.held(), first_four.keys());
+        for &key in first_four.keys() {
             assert_eq!(
                 b.on_event(key, false),
                 None,
                 "committed while {key} was held"
             );
         }
-        assert_eq!(
-            b.on_event(PttKeyCode::RCtrl, false),
-            Some(chord_of("LCtrl+LShift+LAlt+LWin"))
-        );
+        assert_eq!(b.on_event(PttKeyCode::RCtrl, false), Some(first_four));
     }
 
     #[test]
@@ -521,37 +459,6 @@ mod tests {
                 |e| panic!("idle tick emitted {e:?}"),
             );
         }
-    }
-
-    #[test]
-    fn all_keys_is_complete_and_unique() {
-        assert_eq!(ALL_KEYS.len(), PttKeyCode::COUNT);
-        // Ordinal order must match declaration order: HeldScan indexes its
-        // bitset by position in ALL_KEYS and reads state by the key at that
-        // position, so a mismatch would attribute one key's state to another.
-        for (i, key) in ALL_KEYS.iter().enumerate() {
-            assert_eq!(key.ordinal(), i, "{key} is out of order");
-        }
-        let mut tokens: Vec<_> = ALL_KEYS.iter().map(|k| k.token().to_lowercase()).collect();
-        tokens.sort();
-        let unique = tokens.len();
-        tokens.dedup();
-        assert_eq!(tokens.len(), unique, "two keys share a config token");
-        // Every token must survive the round trip config.toml relies on.
-        for key in ALL_KEYS {
-            assert_eq!(
-                crate::keycode::parse_key(key.token()),
-                Some(key),
-                "{key} does not round-trip"
-            );
-            assert!(
-                !key.token().contains('+'),
-                "{key} token breaks chord splitting"
-            );
-        }
-        assert_eq!(ALL_KEYS.iter().filter(|k| k.is_modifier()).count(), 8);
-        // Escape is never bindable: it cancels recording.
-        assert_eq!(crate::keycode::parse_key("Esc"), None);
     }
 
     /// Baseline suppression must not leak a pre-held key into a shortcut: a

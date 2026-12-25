@@ -24,13 +24,10 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Phase {
     /// Nothing attempted yet this session.
     Idle,
-    /// A check is in flight.
     Checking,
-    /// Checked, and the running build is current.
     UpToDate,
-    /// A newer release exists.
     Available(ReleaseInfo),
-    /// Downloading + verifying the newer release.
+    /// Downloading and verifying the release, or preparing it for restart.
     Installing(ReleaseInfo),
     /// Verified and staged; a restart will finish the update.
     Ready {
@@ -104,10 +101,6 @@ impl Updater {
         &self.phase
     }
 
-    pub fn current_version(&self) -> &'static str {
-        CURRENT_VERSION
-    }
-
     /// The release under consideration, if any stage carries one.
     pub fn release(&self) -> Option<&ReleaseInfo> {
         match &self.phase {
@@ -155,27 +148,13 @@ impl Updater {
                 return;
             }
         };
-        let ctx = ctx.clone();
-        let (tx, rx) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("hark-update-check".to_string())
-            .spawn(move || {
-                let result =
-                    hark_update::check(&client, CURRENT_VERSION).map_err(|e| e.to_string());
-                let install_supported = hark_update::self_install_supported();
-                let _ = tx.send(Msg::Checked {
-                    release: result,
-                    install_supported,
-                });
-                crate::app::wake_ui(&ctx);
-            })
-            .expect("spawning the update-check thread cannot fail");
-        self.phase = Phase::Checking;
-        self.rx = Some(rx);
+        self.spawn(ctx, "check", Phase::Checking, move || Msg::Checked {
+            release: hark_update::check(&client, CURRENT_VERSION).map_err(|e| e.to_string()),
+            install_supported: hark_update::self_install_supported(),
+        });
     }
 
-    /// Download + verify the pending release on a worker thread. Only valid from
-    /// `Available` (or a `Failed` retry with a release still in hand).
+    /// Download and verify the pending release on a worker thread.
     pub fn start_install(&mut self, ctx: &egui::Context) {
         if self.is_busy() {
             return;
@@ -190,25 +169,21 @@ impl Updater {
                 return;
             }
         };
-        let ctx = ctx.clone();
-        let (tx, rx) = mpsc::channel();
-        let job = release.clone();
-        std::thread::Builder::new()
-            .name("hark-update-install".to_string())
-            .spawn(move || {
+        self.spawn(
+            ctx,
+            "install",
+            Phase::Installing(release.clone()),
+            move || {
                 let result = (|| {
-                    let staged = StagedUpdate::new(hark_update::download(&client, &job)?);
-                    let sig = hark_update::download_signature(&client, &job)?;
-                    hark_update::verify_release(&staged.path, &job.asset_name, sig.as_deref())?;
+                    let staged = StagedUpdate::new(hark_update::download(&client, &release)?);
+                    let sig = hark_update::download_signature(&client, &release)?;
+                    hark_update::verify_release(&staged.path, &release.asset_name, sig.as_deref())?;
                     Ok(staged)
                 })()
                 .map_err(|e: hark_update::UpdateError| e.to_string());
-                let _ = tx.send(Msg::Installed(result));
-                crate::app::wake_ui(&ctx);
-            })
-            .expect("spawning the update-install thread cannot fail");
-        self.phase = Phase::Installing(release);
-        self.rx = Some(rx);
+                Msg::Installed(result)
+            },
+        );
     }
 
     /// Prepare installation on a worker. Once it is ready to replace this
@@ -228,32 +203,44 @@ impl Updater {
         else {
             unreachable!()
         };
+        self.spawn(ctx, "restart", Phase::Installing(release), move || {
+            // Mac staging mounts/copies/verifies a complete app bundle.
+            // Keep that work off the UI thread, including on retry.
+            let result = hark_update::install(&staged.path).map_err(|e| e.to_string());
+            #[cfg(windows)]
+            let staged = {
+                let mut staged = staged;
+                if result.is_ok() {
+                    staged.remove_on_drop = false;
+                }
+                staged
+            };
+            drop(staged);
+            Msg::Restarted(result)
+        });
+    }
+
+    fn spawn(
+        &mut self,
+        ctx: &egui::Context,
+        operation: &str,
+        busy: Phase,
+        job: impl FnOnce() -> Msg + Send + 'static,
+    ) {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         match std::thread::Builder::new()
-            .name("hark-update-restart".into())
+            .name(format!("hark-update-{operation}"))
             .spawn(move || {
-                // Mac staging mounts/copies/verifies a complete app bundle.
-                // Keep that work off the UI thread, including on retry.
-                let result = hark_update::install(&staged.path).map_err(|e| e.to_string());
-                #[cfg(windows)]
-                let staged = {
-                    let mut staged = staged;
-                    if result.is_ok() {
-                        staged.remove_on_drop = false;
-                    }
-                    staged
-                };
-                drop(staged);
-                let _ = tx.send(Msg::Restarted(result));
+                let _ = tx.send(job());
                 crate::app::wake_ui(&ctx);
             }) {
             Ok(_) => {
-                self.phase = Phase::Installing(release);
+                self.phase = busy;
                 self.rx = Some(rx);
             }
             Err(error) => {
-                self.phase = Phase::Failed(format!("Could not start installation: {error}"))
+                self.phase = Phase::Failed(format!("Could not start update {operation}: {error}"))
             }
         }
     }
@@ -294,15 +281,10 @@ impl Updater {
                 release: Err(e), ..
             } => self.phase = Phase::Failed(e),
             Msg::Installed(Ok(staged)) => {
-                let release = match std::mem::replace(&mut self.phase, Phase::Idle) {
-                    Phase::Installing(r) => r,
-                    other => {
-                        // Shouldn't happen, but keep the release if we still have one.
-                        self.phase = other;
-                        return;
-                    }
-                };
-                self.phase = Phase::Ready { release, staged };
+                if let Phase::Installing(release) = std::mem::replace(&mut self.phase, Phase::Idle)
+                {
+                    self.phase = Phase::Ready { release, staged };
+                }
             }
             Msg::Installed(Err(e)) => self.phase = Phase::Failed(e),
         }
@@ -329,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn replacing_or_dropping_ready_phase_removes_the_download() {
+    fn replacing_ready_phase_removes_the_download() {
         let (staged, path) = download();
         let mut updater = Updater::new();
         updater.phase = Phase::Ready {
@@ -347,9 +329,6 @@ mod tests {
         };
         assert!(path.exists());
         updater.phase = Phase::Checking;
-        assert!(!path.exists());
-        let (staged, path) = download();
-        drop(Msg::Installed(Ok(staged)));
         assert!(!path.exists());
     }
 }

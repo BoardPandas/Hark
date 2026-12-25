@@ -12,7 +12,7 @@
 //! PipeWire on Linux, Core Audio on macOS, each verified by hand with
 //! `examples/loopback_smoke.rs`), `stereo` (streams a
 //! spool pair as one stereo WAV for the Deepgram final pass), and `mp3`
-//! (the D8 share export and the D9 archive, both pure `std`/`symphonia`
+//! (the mono share export and the stereo archive, both pure `std`/`symphonia`
 //! decode + `mp3lame-encoder` encode, so they build and test on any OS).
 //! `mp3` is behind the default-on `mp3` feature: it is the only code that
 //! links LAME (LGPL) and symphonia (MPL-2.0), and a dictation-only user of
@@ -129,7 +129,6 @@ pub fn assemble_window(
 
     let (start, end) = window::window_bounds(down_abs, up_abs, source_rate, params);
 
-    // Wait for the tail to be produced.
     let budget = Duration::from_millis(params.tail_ms as u64 + 1_000);
     let began = Instant::now();
     while consumer.total_written() < end {
@@ -143,9 +142,9 @@ pub fn assemble_window(
         std::thread::sleep(Duration::from_millis(2));
     }
 
-    // Clamp the pre-roll to what the ring still holds (startup edge: the ring
-    // is sized so a maximal window fits, but a press within the first
-    // pre-roll milliseconds after launch reaches before sample zero).
+    // The ring has at least one second of slack past a maximal window.
+    // If the worker reaches this release later, the producer may already
+    // have overwritten the oldest samples.
     let start = start.max(consumer.oldest_available());
     let device_samples = match consumer.read_range(start, end) {
         Ok(s) => s,
@@ -285,10 +284,8 @@ mod tests {
 
     #[test]
     fn stalled_stream_is_a_hard_error() {
-        // Ring has 1 s of audio but the window needs the tail past it and the
-        // producer is dead. Shrink the wait budget by using a tiny tail so
-        // the test stays fast... the budget is tail + 1 s, so this test costs
-        // ~1 s of wall time. Acceptable: it guards the cpal #970 failure mode.
+        // The tail extends past the ring's 1 s of audio and the producer has
+        // stalled (cpal #970), so this uses the full wait budget of tail + 1 s.
         let (_p, c) = tone_ring(RATE as u64);
         let down = 0;
         let up = RATE as u64; // tail extends past everything produced

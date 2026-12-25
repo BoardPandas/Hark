@@ -46,9 +46,6 @@ struct Admission {
 
 impl Admission {
     fn observe(&mut self, event: PttEvent, at_abs: u64, run: &RunControl) -> Option<Edge> {
-        if run.is_cancelled() {
-            return None;
-        }
         let accepted = match event {
             PttEvent::Down => {
                 if self.held.is_some() {

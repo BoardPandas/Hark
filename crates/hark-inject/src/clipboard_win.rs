@@ -157,11 +157,9 @@ mod native {
     use windows::Win32::System::Memory::{
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
-    use windows::Win32::System::Ole::CF_UNICODETEXT;
 
     /// Snapshot of all captured HGLOBAL formats, in their original enumeration
     /// order so apps see the same preferred format ordering after restore.
-    #[derive(Debug, Clone)]
     pub(crate) struct WinSnapshot {
         formats: Vec<(u32, Vec<u8>)>,
     }
@@ -240,9 +238,6 @@ mod native {
         // SAFETY: clipboard is open via `_lock`. Handle belongs to the OS; we
         // copy immediately and never free or leave it locked.
         let handle = unsafe { GetClipboardData(fmt) }.ok()?;
-        if handle.is_invalid() || handle.0.is_null() {
-            return None;
-        }
         let hglobal = HGLOBAL(handle.0);
         let size = unsafe { GlobalSize(hglobal) };
         if size == 0 || size > budget {
@@ -355,7 +350,7 @@ mod native {
             let bytes: Vec<u8> = utf16.iter().flat_map(|u| u.to_le_bytes()).collect();
             // Intentionally omit CanIncludeInClipboardHistory = 0 here so
             // dictated pastes remain available in Windows `Win+V` history.
-            write_format_bytes(&lock, u32::from(CF_UNICODETEXT.0), &bytes)?;
+            write_format_bytes(&lock, FMT_UNICODETEXT, &bytes)?;
 
             // Close the clipboard BEFORE reading GetClipboardSequenceNumber():
             // on Windows, CloseClipboard() itself commits the session and can
@@ -367,10 +362,8 @@ mod native {
 
         fn get_text(&mut self) -> Result<String, BackendError> {
             let _lock = ClipboardLock::open()?;
-            let handle = match unsafe { GetClipboardData(u32::from(CF_UNICODETEXT.0)) } {
-                Ok(h) if !h.is_invalid() && !h.0.is_null() => h,
-                _ => return Err(BackendError::ContentNotAvailable),
-            };
+            let handle = unsafe { GetClipboardData(FMT_UNICODETEXT) }
+                .map_err(|_| BackendError::ContentNotAvailable)?;
             let hglobal = HGLOBAL(handle.0);
             let byte_len = unsafe { GlobalSize(hglobal) };
             if byte_len < 2 {
@@ -412,7 +405,7 @@ mod native {
                     Err(e) => log::warn!("could not restore clipboard format {fmt}: {e}"),
                 }
             }
-            if restored == 0 && !snapshot.formats.is_empty() {
+            if restored == 0 {
                 return Err(BackendError::Other(
                     "none of the stashed clipboard formats could be restored".into(),
                 ));

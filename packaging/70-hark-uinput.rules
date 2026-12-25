@@ -12,8 +12,6 @@
 # can open. This rule hands it to the same `input` group, so one group
 # membership covers both directions.
 #
-# OPTIONS+="static_node=uinput" makes the ownership and mode apply to the
-# device node systemd-udevd creates ahead of the module being loaded. Without
-# it the permissions only land after something has already opened the device
-# as root, which on a desktop is never.
+# static_node also applies the permissions to the placeholder that
+# systemd-tmpfiles can create before the module loads.
 KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"

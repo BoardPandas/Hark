@@ -9,6 +9,7 @@ use crate::theme;
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{PopupCloseBehavior, Rect, RichText, Sense, TextEdit, Ui, Vec2};
 use hark_meeting::export::format_timestamp;
+use hark_meeting::speakers::NAME_MAX_CHARS;
 use hark_meeting::{Person, Roster, SpeakerKey};
 use hark_store::MeetingDetail;
 
@@ -27,6 +28,7 @@ pub(super) enum Reassign {
     },
 }
 
+#[derive(Default)]
 pub(super) struct TranscriptView {
     /// The open "New speaker…" field: its line and buffer.
     naming: Option<(i64, String)>,
@@ -40,14 +42,6 @@ pub(super) struct TranscriptView {
 }
 
 impl TranscriptView {
-    pub fn new() -> Self {
-        TranscriptView {
-            naming: None,
-            heights: Vec::new(),
-            width: 0.0,
-        }
-    }
-
     pub fn reset(&mut self) {
         self.naming = None;
         self.heights.clear();
@@ -178,7 +172,7 @@ impl TranscriptView {
                         let r = ui.add(
                             TextEdit::singleline(buf)
                                 .hint_text("Name (optional)")
-                                .char_limit(super::speakers::NAME_MAX_CHARS)
+                                .char_limit(NAME_MAX_CHARS)
                                 .desired_width(160.0),
                         );
                         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));

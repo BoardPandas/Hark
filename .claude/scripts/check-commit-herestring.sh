@@ -12,8 +12,7 @@
 #
 # Correct approach: write the message to a file OUTSIDE .git/ -- e.g. the
 # session scratchpad -- then run: git commit -F <that file>
-# Not .git/CLAUDE_COMMIT_MSG.txt, which this used to advise: in a worktree
-# .git is a FILE, so no path under it can be created.
+# In a worktree .git is a file, so it cannot hold a message file.
 # With no scratchpad, use a self-ignoring .agent-scratch/ at the repo root. Not
 # a mktemp path: outside the working tree, Write is refused in acceptEdits and
 # non-interactive runs, as it is under .claude/ (a protected path).

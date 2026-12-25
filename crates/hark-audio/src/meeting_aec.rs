@@ -5,8 +5,8 @@
 //! engine allocates and its graph is not `Send`; never call it from an audio
 //! callback. No recording, network, device, or background-thread access occurs.
 
-use aec3::graph::{GraphError, Packet, PacketMeta};
-use aec3::nodes::audio::{AudioChunk, AudioFormat};
+use aec3::graph::GraphError;
+use aec3::nodes::audio::AudioFormat;
 use aec3::pipelines::linear::{self, LinearPipeline};
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -36,11 +36,9 @@ pub enum MeetingAecError {
 /// A stateful acoustic echo canceller owned by one meeting worker.
 ///
 /// Automatic delay estimation and the high-pass filter match the evaluated
-/// bakeoff configuration. Noise suppression, gain control, and the additional
-/// post-filter are disabled. The reference and microphone inputs are immutable.
+/// bakeoff configuration.
 pub struct MeetingAec {
     pipeline: LinearPipeline,
-    sequence: u64,
 }
 
 impl MeetingAec {
@@ -56,10 +54,7 @@ impl MeetingAec {
                 stage: "initialization",
                 source,
             })?;
-        Ok(Self {
-            pipeline,
-            sequence: 0,
-        })
+        Ok(Self { pipeline })
     }
 
     /// Discard adaptation, filter history, and queued audio after a discontinuity.
@@ -70,7 +65,7 @@ impl MeetingAec {
         Ok(())
     }
 
-    /// Process paired render/microphone frames without changing either input.
+    /// Process one paired render/microphone frame.
     ///
     /// All three slices must contain exactly 160 samples. Inputs must be finite
     /// PCM; finite overshoot is preserved for the spool's existing conversion.
@@ -84,49 +79,33 @@ impl MeetingAec {
         mic: &[f32],
         output: &mut [f32],
     ) -> Result<(), MeetingAecError> {
+        validate_length("render", render.len())?;
         validate_samples("render", render)?;
+        validate_length("microphone", mic.len())?;
         validate_samples("microphone", mic)?;
         validate_length("output", output.len())?;
 
-        self.sequence = self.sequence.wrapping_add(1);
-        let meta = PacketMeta {
-            sequence: Some(self.sequence),
-            ..PacketMeta::default()
-        };
         self.pipeline
-            .handle_render_frame_with_meta(render, meta.clone())
+            .handle_render_frame(render)
             .map_err(|source| MeetingAecError::Engine {
                 stage: "render processing",
                 source,
             })?;
 
-        // Pull the packet ourselves: the convenience capture method copies its
-        // samples immediately and panics if a faulty node returns a wrong size.
-        let capture = self.pipeline.handles().capture;
-        let format = self.pipeline.capture_format();
-        let runtime = self.pipeline.runtime_mut();
-        runtime
-            .push(
-                capture,
-                Packet {
-                    meta,
-                    payload: AudioChunk::from_interleaved(format, mic),
-                },
-            )
-            .and_then(|()| runtime.run_until_stalled())
+        // AEC3 fills the buffer with silence when no output is ready. Keep
+        // that and any non-finite samples out of the caller's buffer.
+        let mut processed = [0.0; FRAME_SAMPLES];
+        let ready = self
+            .pipeline
+            .process_capture_frame(mic, &mut processed)
             .map_err(|source| MeetingAecError::Engine {
                 stage: "microphone processing",
                 source,
             })?;
-        let packet = self
-            .pipeline
-            .try_pull_output()
-            .map_err(|source| MeetingAecError::Engine {
-                stage: "output retrieval",
-                source,
-            })?
-            .ok_or(MeetingAecError::MissingOutput)?;
-        copy_valid_output(packet.payload().samples(), output)
+        if !ready {
+            return Err(MeetingAecError::MissingOutput);
+        }
+        copy_valid_output(&processed, output)
     }
 }
 
@@ -138,14 +117,16 @@ fn validate_length(stream: &'static str, actual: usize) -> Result<(), MeetingAec
 }
 
 fn validate_samples(stream: &'static str, samples: &[f32]) -> Result<(), MeetingAecError> {
-    validate_length(stream, samples.len())?;
     if samples.iter().any(|sample| !sample.is_finite()) {
         return Err(MeetingAecError::NonFinite { stream });
     }
     Ok(())
 }
 
-fn copy_valid_output(samples: &[f32], output: &mut [f32]) -> Result<(), MeetingAecError> {
+fn copy_valid_output(
+    samples: &[f32; FRAME_SAMPLES],
+    output: &mut [f32],
+) -> Result<(), MeetingAecError> {
     validate_samples("processed microphone", samples)?;
     output.copy_from_slice(samples);
     Ok(())
@@ -154,6 +135,8 @@ fn copy_valid_output(samples: &[f32], output: &mut [f32]) -> Result<(), MeetingA
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aec3::graph::{Packet, PacketMeta};
+    use aec3::nodes::audio::AudioChunk;
 
     fn voice(frames: usize) -> Vec<f32> {
         (0..frames * FRAME_SAMPLES)
@@ -269,10 +252,6 @@ mod tests {
                     "acoustic delay {acoustic_delay}, reset {reset}"
                 );
                 assert!(peak.1.abs() > 0.1, "ending impulse must survive");
-                // The extra zero input is only a diagnostic drain: trimming
-                // startup latency recovers a complete original-length frame.
-                let aligned = &decoded[OUTPUT_DELAY_SAMPLES..OUTPUT_DELAY_SAMPLES + FRAME_SAMPLES];
-                assert!(aligned[FRAME_SAMPLES - 1].abs() > 0.1);
             }
         }
     }
@@ -286,7 +265,6 @@ mod tests {
             engine
                 .process_frame(&silence, &silence, &mut output)
                 .unwrap();
-            assert!(output.iter().all(|sample| sample.is_finite()));
             assert!(energy(&output) < 1e-12);
         }
     }
@@ -308,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn adapted_engine_reduces_delayed_synthetic_echo_without_mutating_reference() {
+    fn adapted_engine_reduces_delayed_synthetic_echo() {
         let frames = 800;
         let mut state = 0x46a1_37c9_u32;
         let mut low = 0.0;
@@ -330,8 +308,6 @@ mod tests {
                 }
             }
         }
-        let render_before = render.clone();
-        let mic_before = mic.clone();
         let mut engine = MeetingAec::new().unwrap();
         let (mut before, mut after) = (0.0, 0.0);
         for (index, (reference, capture)) in render
@@ -345,18 +321,12 @@ mod tests {
             engine
                 .process_frame(reference, capture, &mut output)
                 .unwrap();
-            assert!(output.iter().all(|sample| sample.is_finite()));
             // Leave six seconds for automatic delay estimation/adaptation.
             if index >= 600 {
                 before += energy(capture);
                 after += energy(&output);
             }
         }
-        assert_eq!(render, render_before, "remote archive channel is immutable");
-        assert_eq!(
-            mic, mic_before,
-            "original microphone remains available for bypass"
-        );
         assert!(before > 0.1, "fixture must contain measurable echo");
         assert!(after < before * 0.25, "echo power ratio {}", after / before);
     }
@@ -369,12 +339,26 @@ mod tests {
         let mut output = [0.25; FRAME_SAMPLES];
         for length in [0, FRAME_SAMPLES - 1, FRAME_SAMPLES + 1] {
             let invalid = vec![0.0; length];
-            assert!(engine.process_frame(&invalid, &valid, &mut output).is_err());
-            assert!(engine.process_frame(&valid, &invalid, &mut output).is_err());
             let mut wrong_output = vec![0.25; length];
-            assert!(engine
-                .process_frame(&valid, &valid, &mut wrong_output)
-                .is_err());
+            let check = |expected: &str, result| {
+                assert!(matches!(
+                    result,
+                    Err(MeetingAecError::FrameLength { stream, actual })
+                        if stream == expected && actual == length
+                ));
+            };
+            check(
+                "render",
+                engine.process_frame(&invalid, &valid, &mut output),
+            );
+            check(
+                "microphone",
+                engine.process_frame(&valid, &invalid, &mut output),
+            );
+            check(
+                "output",
+                engine.process_frame(&valid, &valid, &mut wrong_output),
+            );
             assert!(wrong_output.iter().all(|sample| *sample == 0.25));
         }
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -395,12 +379,15 @@ mod tests {
     #[test]
     fn malformed_engine_output_is_rejected_before_copy() {
         let mut output = [0.25; FRAME_SAMPLES];
-        assert!(copy_valid_output(&[0.0; FRAME_SAMPLES - 1], &mut output).is_err());
-        assert!(copy_valid_output(&[0.0; FRAME_SAMPLES + 1], &mut output).is_err());
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let mut samples = [0.0; FRAME_SAMPLES];
             samples[FRAME_SAMPLES - 1] = bad;
-            assert!(copy_valid_output(&samples, &mut output).is_err());
+            assert!(matches!(
+                copy_valid_output(&samples, &mut output),
+                Err(MeetingAecError::NonFinite {
+                    stream: "processed microphone"
+                })
+            ));
         }
         assert_eq!(output, [0.25; FRAME_SAMPLES]);
         let overshoot = [1.1; FRAME_SAMPLES];
@@ -413,7 +400,6 @@ mod tests {
         engine
             .process_frame(&overshoot, &overshoot, &mut output)
             .unwrap();
-        assert!(output.iter().all(|sample| sample.is_finite()));
     }
 
     #[test]

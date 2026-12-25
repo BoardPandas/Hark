@@ -10,7 +10,7 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|t| t.to_string()).collect()
 }
 
-// --- Voice parsing (config and CLI share it) ---
+// --- Voice parsing ---
 
 #[test]
 fn every_listed_name_parses_and_round_trips() {
@@ -41,7 +41,7 @@ fn unknown_voice_error_lists_the_valid_names() {
 #[test]
 fn each_voice_template_carries_its_own_instruction() {
     let cases = [
-        (Voice::Clean, "filler words"),
+        (Voice::Clean, "repeated words"),
         (Voice::Professional, "professional"),
         (Voice::Casual, "casual"),
     ];
@@ -178,15 +178,14 @@ fn blank_terms_are_ignored() {
 
 #[test]
 fn budget_crossing_term_is_dropped_with_everything_after_it() {
-    // 400 tokens * 4 chars = 1600-char budget. First term fits; the second
-    // would cross; a later short term is dropped too (order is priority).
-    let big_a = "a".repeat(1598);
+    // The last term would fit the 1600-character budget if the oversized
+    // second term were skipped. Priority order requires stopping there.
+    let big_a = "a".repeat(1590);
     let big_b = "b".repeat(200);
     let terms = [big_a.as_str(), big_b.as_str(), "short"];
     let prompt = system_prompt(Voice::Clean, "", &terms).unwrap();
     assert!(prompt.contains(&big_a));
     assert!(!prompt.contains(&big_b));
-    assert!(!prompt.contains("short,"));
     assert!(!prompt.contains(", short"));
 }
 
@@ -256,8 +255,7 @@ fn a_short_remark_blown_into_a_paragraph_is_rejected() {
 
 #[test]
 fn a_legitimate_tidy_of_a_short_remark_survives() {
-    // 4 -> 5 words. Pure ratio would allow only 5.6 and this squeaks by, but
-    // the grace allowance is what makes short utterances reliably safe.
+    // Five words become six, within both the ratio (7) and grace allowance (8).
     assert!(!over_expanded(
         "yeah sounds good to me",
         "Yes, that sounds good to me.",

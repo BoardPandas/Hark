@@ -97,12 +97,10 @@ fn until_next_day(now: Timestamp, tz: &TimeZone) -> std::time::Duration {
         .tomorrow()
         .and_then(|date| date.at(0, 0, 0, 0).to_zoned_datetime(tz.clone()))
         .map(|next| {
-            std::time::Duration::from_secs_f64(
-                next.timestamp()
-                    .duration_since(now)
-                    .as_secs_f64()
-                    .max(0.001),
-            )
+            next.timestamp()
+                .duration_since(now)
+                .unsigned_abs()
+                .max(std::time::Duration::from_millis(1))
         })
         .unwrap_or(std::time::Duration::from_secs(3600))
 }

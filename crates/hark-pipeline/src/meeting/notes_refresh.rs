@@ -58,7 +58,6 @@ impl Slots {
             None
         } else {
             slot.running = true;
-            slot.discard = false;
             Some(request)
         }
     }

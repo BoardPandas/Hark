@@ -44,10 +44,6 @@ fn setup_closed(frame: Option<tokio_tungstenite::tungstenite::protocol::CloseFra
 }
 
 /// Send one JSON message, bounded by [`SEND_TIMEOUT_MS`].
-///
-/// Every write in this module goes through here. A bare `send().await` is
-/// unbounded, and these run on the pipeline worker thread inside
-/// `block_on` — see [`SEND_TIMEOUT_MS`].
 pub async fn send_json(socket: &mut Socket, value: Value, what: &str) -> Result<(), SttError> {
     tokio::time::timeout(
         Duration::from_millis(SEND_TIMEOUT_MS),
@@ -141,28 +137,13 @@ pub async fn send_audio(
 
 /// Take whatever the server has already sent, without waiting for more.
 ///
-/// **This is where most of a dictation arrives.** `inputTranscription` is
-/// finalised per pause and streams throughout the hold, so by the time the
-/// key comes up the server has usually already sent most of the utterance.
-/// An earlier version of this function read those frames and dropped them
-/// to stop the receive buffer backing up, which left only whatever landed
-/// after the turn was closed — the last few words — to be injected. Reading
-/// and keeping costs nothing extra; reading and discarding was the bug.
+/// The server finalises `inputTranscription` at each pause during the hold.
+/// Discarding these frames would leave only the last few words at release.
 ///
 /// Returns whether the turn completed while draining. Bounded at 64 frames
 /// so a chatty server cannot turn a drain into a stall.
 ///
-/// # Why not `timeout(Duration::ZERO, socket.next())`
-///
-/// That was the first version, and on Windows it cost about 15 ms a call.
-/// A zero deadline is still a timer: tokio rounds it up to the next 1 ms
-/// tick, so whenever nothing is buffered — the usual case — the runtime
-/// parks until that tick, and Windows' ~15.6 ms default timer resolution
-/// stretches the 1 ms to a whole scheduler quantum. This runs after every
-/// 100 ms chunk, so a 25 s meeting chunk lost about 3.9 s and a 10 s
-/// replay up to 1.5 s. [`turn_driver`] plus `now_or_never` never arms a
-/// timer; `an_empty_drain_never_waits_on_a_timer` and
-/// `a_drain_sees_frames_that_landed_outside_the_runtime` pin both halves.
+/// See [`turn_driver`] for why even a zero-duration timeout stalls a drain.
 pub async fn drain_into(socket: &mut Socket, segments: &mut Vec<String>) -> bool {
     turn_driver().await;
     for _ in 0..64 {

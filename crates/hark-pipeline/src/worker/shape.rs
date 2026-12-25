@@ -8,10 +8,7 @@ use hark_stt::Transcript;
 use hark_voice::{over_expanded, reads_as_reply, skips_cleanup, Voice};
 use std::time::Instant;
 
-/// The text steps between a transcript and injection: spellbook pass 1,
-/// invocations, optional cleanup, single-word period. Shared by a live
-/// dictation and a retry of a held clip so both go through exactly the same
-/// path.
+/// Shaping result shared by live dictation and retries from History.
 pub(super) struct Shaped {
     pub(super) cleaned: CleanupOutcome,
     pub(super) fired: Option<String>,
@@ -23,15 +20,6 @@ pub(super) struct Shaped {
 pub(super) fn shape_transcript(worker: &Worker, transcript: &Transcript) -> Option<Shaped> {
     let (text, pass_one_replacements) = corrected_text(&worker.corrector, &transcript.text);
     let expanded = expanded_text(&worker.expander, text);
-    // Canned text is authored, not spoken: it never reaches a cleanup model
-    // that would rewrite it, and never pays for the call. `None` here makes
-    // `cleaned_text` hit its passthrough on the first line, which is the
-    // whole protection -- see `expanded_text` for why it must be control
-    // flow and not a prompt clause.
-    // A fused provider (Gemini Live in SMART mode) already returned cleaned
-    // text. Running a voice on top would rewrite an already-rewritten utterance
-    // and bill a second model to do it, so the plan is dropped rather than the
-    // call being made and discarded.
     let provider_cleaned = transcript.cleaned.is_some();
     let plan = worker
         .cleanup

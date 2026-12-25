@@ -30,17 +30,6 @@ pub enum CaptureTarget {
     PasteLast,
 }
 
-/// What a render of the hotkey section asks the page to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HotkeyAction {
-    /// Nothing changed this frame.
-    None,
-    /// The user asked to record a shortcut; the page calls [`HotkeyCapture::begin`].
-    StartRequested(CaptureTarget),
-    /// Recording just finished, was cancelled, or died.
-    Ended,
-}
-
 /// Where the raw key edges are coming from.
 enum Source {
     /// The pipeline's own listener, tapped in place. Nothing was started and
@@ -118,10 +107,6 @@ pub struct HotkeyCapture {
 }
 
 impl HotkeyCapture {
-    pub fn new() -> HotkeyCapture {
-        HotkeyCapture::default()
-    }
-
     pub fn recording_target(&self) -> Option<CaptureTarget> {
         self.recording.as_ref().map(|r| r.target)
     }
@@ -163,13 +148,13 @@ impl HotkeyCapture {
 
     /// Start recording for `target`. Cancels any existing recording first.
     /// Taps the running listener when there is one; otherwise installs a
-    /// capture-only hook. Returns whether recording began.
+    /// capture-only hook.
     pub fn begin(
         &mut self,
         target: CaptureTarget,
         ctx: &Context,
         pipeline: &mut PipelineController,
-    ) -> bool {
+    ) {
         self.cancel(pipeline);
         let buffer = match target {
             CaptureTarget::PushToTalk => CaptureBuffer::new(),
@@ -183,7 +168,7 @@ impl HotkeyCapture {
                 buffer,
             });
             self.notice = None;
-            return true;
+            return;
         }
 
         log::info!(
@@ -205,37 +190,26 @@ impl HotkeyCapture {
                 // box repaints on a slow tick; a keypress with Hark focused
                 // also wakes winit, so this is a backstop, not the mechanism.
                 ctx.request_repaint();
-                true
             }
             Err(e) => {
                 self.notice = Some((target, format!("Can't record a shortcut here: {e}")));
                 self.set_typing(target, true);
-                false
             }
         }
     }
 
     /// Stop recording without setting a chord.
-    pub fn cancel(&mut self, pipeline: &mut PipelineController) -> HotkeyAction {
-        match self.recording.take() {
-            Some(rec) => {
-                self.release(rec, pipeline);
-                HotkeyAction::Ended
-            }
-            None => HotkeyAction::None,
+    pub fn cancel(&mut self, pipeline: &mut PipelineController) {
+        if let Some(rec) = self.recording.take() {
+            self.release(rec, pipeline);
         }
     }
 
-    /// Drain edges. When the user completes a chord, passes it to `apply` and
-    /// reports `Ended`. A hook that died on its own ends recording too, with
-    /// the reason on screen rather than a prompt that asks for keys forever.
-    pub fn poll_with(
-        &mut self,
-        pipeline: &mut PipelineController,
-        apply: impl FnOnce(String),
-    ) -> HotkeyAction {
+    /// Drain edges and pass a completed chord to `apply`. If the hook dies,
+    /// stop recording and display the reason.
+    pub fn poll_with(&mut self, pipeline: &mut PipelineController, apply: impl FnOnce(String)) {
         let Some(rec) = self.recording.as_mut() else {
-            return HotkeyAction::None;
+            return;
         };
         if let Some(chord) = rec.poll(pipeline) {
             let c = rec.counts();
@@ -247,7 +221,7 @@ impl HotkeyCapture {
             apply(chord);
             let rec = self.recording.take().expect("checked just above");
             self.release(rec, pipeline);
-            return HotkeyAction::Ended;
+            return;
         }
         if !rec.is_alive() {
             log::warn!("shortcut recording ended: the keyboard hook stopped on its own");
@@ -261,9 +235,7 @@ impl HotkeyCapture {
             self.set_typing(target, true);
             let rec = self.recording.take().expect("checked just above");
             self.release(rec, pipeline);
-            return HotkeyAction::Ended;
         }
-        HotkeyAction::None
     }
 
     /// Give the key stream back to the chord tracker; an owned hook just drops.

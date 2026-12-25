@@ -6,9 +6,6 @@
   "//disableAllHooks": "Kill switch for ALL hooks (commit checks, KB nudges, formatter, bell). Set true if the team hooks get in your way locally.",
   "disableAllHooks": false,
 
-  "//alwaysThinkingEnabled": "Force extended thinking every turn. Useful on gnarly codebases.",
-  "alwaysThinkingEnabled": false,
-
   "//language": "Preferred response language, e.g. 'en', 'ja', 'es'.",
   "language": "en",
 
@@ -16,7 +13,7 @@
   "//sandbox-example": {
     "enabled": true,
     "network": {
-      "allowUnixSockets": false,
+      "allowUnixSockets": [],
       "allowLocalBinding": false,
       "allowedDomains": [
         "registry.npmjs.org",

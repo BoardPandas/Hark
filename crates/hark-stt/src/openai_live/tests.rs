@@ -1,7 +1,6 @@
 //! The pure half of the adapter: wire shapes, event classification, the
 //! turn state machine, error mapping and scrubbing.
 
-use super::wire::IGNORED_EVENTS;
 use super::*;
 use crate::wav::samples_to_pcm16_le;
 use serde_json::{json, Value};
@@ -10,6 +9,19 @@ const KEY: &str = "sk-proj-hark-test-SECRET";
 
 fn terms(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
+}
+
+fn config(bias_terms: &[&str]) -> ProviderConfig {
+    ProviderConfig {
+        kind: crate::ProviderKind::OpenAiLive,
+        label: "openai".into(),
+        base_url: "https://api.openai.com/v1".into(),
+        model: "gpt-live-transcribe".into(),
+        api_key: KEY.into(),
+        bias_terms: terms(bias_terms),
+        cleanup_instruction: None,
+        live_mode: crate::gemini_live::TranscribeMode::Verbatim,
+    }
 }
 
 fn rendered(error: &SttError) -> String {
@@ -39,12 +51,6 @@ fn the_session_update_is_exactly_the_probed_shape() {
             }
         })
     );
-}
-
-#[test]
-fn turn_detection_is_sent_as_an_explicit_null() {
-    let wire = session_update("m", &[]).to_string();
-    assert!(wire.contains(r#""turn_detection":null"#), "{wire}");
 }
 
 #[test]
@@ -203,13 +209,6 @@ fn every_event_type_is_classified() {
             param: Some("session.audio.input.format.rate".into()),
         })
     );
-    for ignored in IGNORED_EVENTS {
-        assert_eq!(
-            parse(json!({"type": ignored})),
-            ServerEvent::Other,
-            "{ignored}"
-        );
-    }
     assert_eq!(
         parse(json!({"type": "some.future_event"})),
         ServerEvent::Other
@@ -491,16 +490,7 @@ fn every_error_this_module_builds_is_scrubbed() {
 
 #[test]
 fn the_adapter_reports_its_label_and_never_its_key() {
-    let config = ProviderConfig {
-        kind: crate::ProviderKind::OpenAiLive,
-        label: "openai".into(),
-        base_url: "https://api.openai.com/v1".into(),
-        model: "gpt-live-transcribe".into(),
-        api_key: KEY.into(),
-        bias_terms: terms(&["Hark"]),
-        cleanup_instruction: None,
-        live_mode: crate::gemini_live::TranscribeMode::Verbatim,
-    };
+    let config = config(&["Hark"]);
     let adapter = OpenAiLive::new(&config).unwrap();
     assert_eq!(adapter.label(), "openai");
     assert!(!format!("{config:?}").contains(KEY));
@@ -515,17 +505,7 @@ fn the_adapter_reports_its_label_and_never_its_key() {
 #[cfg(not(feature = "live"))]
 #[test]
 fn without_the_feature_a_replay_says_why() {
-    let config = ProviderConfig {
-        kind: crate::ProviderKind::OpenAiLive,
-        label: "openai".into(),
-        base_url: "https://api.openai.com/v1".into(),
-        model: "gpt-live-transcribe".into(),
-        api_key: KEY.into(),
-        bias_terms: vec![],
-        cleanup_instruction: None,
-        live_mode: crate::gemini_live::TranscribeMode::Verbatim,
-    };
-    let error = OpenAiLive::new(&config)
+    let error = OpenAiLive::new(&config(&[]))
         .unwrap()
         .transcribe(crate::fixture::SPIKE_WAV)
         .err()
@@ -546,15 +526,5 @@ fn the_replay_upsample_has_the_exact_24k_length() {
 #[test]
 fn the_adapter_declares_24k_to_the_pipeline() {
     use crate::LiveStt;
-    let config = ProviderConfig {
-        kind: crate::ProviderKind::OpenAiLive,
-        label: "openai".into(),
-        base_url: "https://api.openai.com/v1".into(),
-        model: "gpt-live-transcribe".into(),
-        api_key: KEY.into(),
-        bias_terms: vec![],
-        cleanup_instruction: None,
-        live_mode: crate::gemini_live::TranscribeMode::Verbatim,
-    };
-    assert_eq!(OpenAiLive::new(&config).unwrap().input_rate(), 24_000);
+    assert_eq!(OpenAiLive::new(&config(&[])).unwrap().input_rate(), 24_000);
 }

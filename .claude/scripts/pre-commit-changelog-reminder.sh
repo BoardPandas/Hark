@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Pre-commit hook: remind Claude to update CHANGELOG.md and bump version BEFORE committing
-# Fires before check-changelog-staged.sh so Claude gets the instructions first
-# Always exits 0 (advisory) -- check-changelog-staged.sh handles enforcement
-#
-# The reminder reaches Claude only as JSON additionalContext, via
-# _hook-context.sh. Plain PreToolUse stdout goes to the debug log, so the
-# echo-and-exit form this used to be never once reached the model: the first
-# Claude heard of the contract was the blocker's refusal.
+# PreToolUse advice runs alongside the independent check-changelog-staged.sh gate.
+# Send guidance as additionalContext because plain stdout goes to the debug log.
 # (LL-G kb/claude-code/advisory-tool-hook-plain-stdout-inert.md)
 
 . "$(dirname "$0")/_git-commit-filter.sh"
@@ -32,8 +26,8 @@ reminder_text() {
   cat <<EOF
 === CHANGELOG & VERSION UPDATE REQUIRED ===
 
-You are about to commit, but the changelog contract is not satisfied yet. The
-next hook will block this command. Before committing:
+The changelog gate blocks this commit until the version and changelog agree.
+Before committing, follow these steps.
 
 1. Review what you are shipping: git diff --cached --stat
 2. Add a new section at the TOP of CHANGELOG.md, in Keep a Changelog form:

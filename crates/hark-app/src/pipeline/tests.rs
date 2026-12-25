@@ -181,25 +181,6 @@ fn a_too_quiet_capture_hints_rather_than_erroring_or_vanishing() {
 }
 
 #[test]
-fn auth_failures_are_key_related_errors() {
-    let s = next_status(PipelineEvent::Failed {
-        stage: FailStage::Transcribe,
-        detail: "authentication rejected by deepgram: check your API key".to_string(),
-    })
-    .expect("moves the status");
-    match s {
-        PipelineStatus::Errored {
-            key_related,
-            detail,
-        } => {
-            assert!(key_related);
-            assert!(detail.contains("deepgram"));
-        }
-        _ => panic!("expected Errored"),
-    }
-}
-
-#[test]
 fn network_failures_are_errors_without_the_settings_jump() {
     let s = next_status(PipelineEvent::Failed {
         stage: FailStage::Transcribe,
@@ -218,7 +199,7 @@ fn network_failures_are_errors_without_the_settings_jump() {
 #[test]
 fn drain_counts_injections_and_stop_does_not_reset_the_count() {
     let (tx, rx) = mpsc::channel();
-    let mut controller = PipelineController::new(None);
+    let mut controller = PipelineController::with_last_text(None, None);
     controller.events = Some(rx);
     tx.send(PipelineEvent::Injected(record())).unwrap();
     tx.send(PipelineEvent::Recording).unwrap();
@@ -234,7 +215,7 @@ fn drain_counts_injections_and_stop_does_not_reset_the_count() {
 #[test]
 fn an_interception_report_persists_without_moving_the_status() {
     let (tx, rx) = mpsc::channel();
-    let mut controller = PipelineController::new(None);
+    let mut controller = PipelineController::with_last_text(None, None);
     controller.events = Some(rx);
     tx.send(PipelineEvent::Recording).unwrap();
     tx.send(PipelineEvent::ShortcutIntercepted {
@@ -361,6 +342,7 @@ fn a_failed_transcription_points_at_history_and_keeps_the_key_hint() {
             key_related,
         } => {
             assert!(key_related);
+            assert!(detail.contains("deepgram"));
             assert!(detail.ends_with("Try again from History."), "{detail}");
             assert!(!detail.contains(".."));
         }
@@ -382,39 +364,39 @@ fn held_clip_bookkeeping_leaves_the_footer_alone_and_a_recovery_ends_the_wait() 
 fn the_controller_keeps_the_banner_slot_in_step_and_drops_audio_on_stop() {
     use crate::ui::history::recovery::Undelivered;
     let (tx, rx) = mpsc::channel();
-    let mut controller = PipelineController::new(None);
+    let mut controller = PipelineController::with_last_text(None, None);
     controller.events = Some(rx);
 
     tx.send(not_pasted()).unwrap();
     controller.drain_events();
     assert!(matches!(
-        controller.recovery().snapshot(),
+        controller.recovery.snapshot(),
         Some(Undelivered::Text(t)) if t == "final"
     ));
 
     tx.send(PipelineEvent::ClipHeld { held: true }).unwrap();
     controller.drain_events();
     assert!(matches!(
-        controller.recovery().snapshot(),
+        controller.recovery.snapshot(),
         Some(Undelivered::Audio { retrying: false })
     ));
 
     // Restarting the pipeline (a settings save) frees the worker's clip.
     controller.stop();
-    assert!(controller.recovery().snapshot().is_none());
+    assert!(controller.recovery.snapshot().is_none());
 }
 
 #[test]
 fn a_banner_request_with_no_pipeline_clears_instead_of_waiting_forever() {
     let (tx, rx) = mpsc::channel();
-    let mut controller = PipelineController::new(None);
+    let mut controller = PipelineController::with_last_text(None, None);
     controller.events = Some(rx);
     tx.send(PipelineEvent::ClipHeld { held: true }).unwrap();
     controller.drain_events();
-    controller.recovery().retry();
+    controller.recovery.retry();
     controller.drain_events();
-    assert!(controller.recovery().snapshot().is_none());
-    assert_eq!(controller.recovery().take_request(), None);
+    assert!(controller.recovery.snapshot().is_none());
+    assert_eq!(controller.recovery.take_request(), None);
 }
 
 #[test]
@@ -428,13 +410,7 @@ fn pump_without_storage_still_forwards_events() {
 
 #[test]
 fn paste_last_and_cancel_return_to_idle_without_writing_history_or_stats() {
-    let policy = RecordPolicy {
-        capture: true,
-        retention: hark_store::Retention {
-            max_entries: 100,
-            max_age_days: 30,
-        },
-    };
+    let policy = policy(true);
     assert!(storage_command(&PipelineEvent::PastedLast, &policy).is_none());
     assert!(storage_command(&PipelineEvent::Cancelled, &policy).is_none());
     assert!(matches!(
@@ -447,7 +423,7 @@ fn paste_last_and_cancel_return_to_idle_without_writing_history_or_stats() {
     ));
 
     let (tx, rx) = mpsc::channel();
-    let mut controller = PipelineController::new(None);
+    let mut controller = PipelineController::with_last_text(None, None);
     controller.events = Some(rx);
     tx.send(PipelineEvent::Injected(record())).unwrap();
     controller.drain_events();

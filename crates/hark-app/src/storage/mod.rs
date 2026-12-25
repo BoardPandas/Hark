@@ -184,10 +184,7 @@ pub fn spawn(
     ctx: egui::Context,
 ) -> Result<StorageHandle, StoreError> {
     // Meeting audio lives beside the database: <data_dir>/meetings/<id>/.
-    let meetings_dir = db_path
-        .parent()
-        .map(|dir| dir.join("meetings"))
-        .unwrap_or_else(|| PathBuf::from("meetings"));
+    let meetings_dir = db_path.with_file_name("meetings");
     Ok(start(
         Store::open_encrypted(db_path, keys.store())?,
         Store::open_encrypted(db_path, keys.store())?,
@@ -391,6 +388,14 @@ mod tests {
         })
     }
 
+    fn record_cmd(capture: bool, retention: Retention) -> StorageCmd {
+        StorageCmd::Record {
+            record: record(),
+            capture,
+            retention,
+        }
+    }
+
     const KEEP_ALL: Retention = Retention {
         max_entries: 1_000,
         max_age_days: 90,
@@ -413,12 +418,7 @@ mod tests {
         let handle = handle_in_memory();
         let generations = Arc::clone(&handle.generations);
         let pump = handle.sender();
-        pump.send(StorageCmd::Record {
-            record: record(),
-            capture: true,
-            retention: KEEP_ALL,
-        })
-        .expect("queued");
+        pump.send(record_cmd(true, KEEP_ALL)).expect("queued");
         drop(pump);
         drop(handle);
         assert_eq!(generations.all.load(Ordering::Acquire), 1);
@@ -440,21 +440,13 @@ mod tests {
     #[test]
     fn record_command_persists_and_reports_a_change() {
         let mut store = Store::open_in_memory().expect("open");
-        let changed = apply(
-            &mut store,
-            no_meetings(),
-            StorageCmd::Record {
-                record: record(),
-                capture: true,
-                retention: KEEP_ALL,
-            },
-        )
-        .expect("apply");
+        let changed = apply(&mut store, no_meetings(), record_cmd(true, KEEP_ALL)).expect("apply");
         assert!(changed);
 
         let entries = store.entries(None, 10, 0).expect("entries");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].final_text, "three final words");
+        assert!(entries[0].delivered);
         assert!(entries[0].ts_ms > 0, "persist time stamps the entry");
         assert_eq!(store.stats().expect("stats").total_ms, 800);
     }
@@ -481,34 +473,9 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinary_record_is_marked_delivered() {
-        let mut store = Store::open_in_memory().expect("open");
-        apply(
-            &mut store,
-            no_meetings(),
-            StorageCmd::Record {
-                record: record(),
-                capture: true,
-                retention: KEEP_ALL,
-            },
-        )
-        .expect("apply");
-        assert!(store.entries(None, 1, 0).expect("entries")[0].delivered);
-    }
-
-    #[test]
     fn capture_off_records_no_content_but_still_reports_a_change() {
         let mut store = Store::open_in_memory().expect("open");
-        let changed = apply(
-            &mut store,
-            no_meetings(),
-            StorageCmd::Record {
-                record: record(),
-                capture: false,
-                retention: KEEP_ALL,
-            },
-        )
-        .expect("apply");
+        let changed = apply(&mut store, no_meetings(), record_cmd(false, KEEP_ALL)).expect("apply");
         assert!(changed, "the stats tick must still repaint the UI");
         assert_eq!(store.entry_count(None).expect("count"), 0);
         assert_eq!(store.stats().expect("stats").dictations, 1);
@@ -522,16 +489,7 @@ mod tests {
             max_age_days: 90,
         };
         for _ in 0..4 {
-            apply(
-                &mut store,
-                no_meetings(),
-                StorageCmd::Record {
-                    record: record(),
-                    capture: true,
-                    retention: tight,
-                },
-            )
-            .expect("apply");
+            apply(&mut store, no_meetings(), record_cmd(true, tight)).expect("apply");
         }
         assert_eq!(store.entry_count(None).expect("count"), 2);
         assert_eq!(store.stats().expect("stats").dictations, 4);
@@ -545,16 +503,7 @@ mod tests {
             "an empty prune must not repaint"
         );
         for _ in 0..3 {
-            apply(
-                &mut store,
-                no_meetings(),
-                StorageCmd::Record {
-                    record: record(),
-                    capture: true,
-                    retention: KEEP_ALL,
-                },
-            )
-            .expect("apply");
+            apply(&mut store, no_meetings(), record_cmd(true, KEEP_ALL)).expect("apply");
         }
         let tight = Retention {
             max_entries: 1,
@@ -568,16 +517,7 @@ mod tests {
     fn delete_and_clear_touch_entries_only_and_reset_touches_stats_only() {
         let mut store = Store::open_in_memory().expect("open");
         for _ in 0..2 {
-            apply(
-                &mut store,
-                no_meetings(),
-                StorageCmd::Record {
-                    record: record(),
-                    capture: true,
-                    retention: KEEP_ALL,
-                },
-            )
-            .expect("apply");
+            apply(&mut store, no_meetings(), record_cmd(true, KEEP_ALL)).expect("apply");
         }
         let id = store.entries(None, 1, 0).expect("entries")[0].id;
 

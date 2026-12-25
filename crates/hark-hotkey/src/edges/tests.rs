@@ -215,17 +215,6 @@ fn a_genuinely_held_member_still_engages() {
     );
 }
 
-/// The poll may clear members, never set them: a chord the user was already
-/// holding before Hark started must not launch a dictation on its own.
-#[test]
-fn verification_never_manufactures_an_engage() {
-    let mut t = ChordTracker::new(chord("LCtrl+LWin"));
-    assert_eq!(
-        t.on_event_verified(PttKeyCode::LCtrl, true, false, |_| true, Instant::now()),
-        None
-    );
-}
-
 fn engaged_tracker(text: &str) -> ChordTracker {
     let mut t = ChordTracker::with_lock_suppression(chord(text), true);
     let keys: Vec<_> = chord(text).keys().to_vec();

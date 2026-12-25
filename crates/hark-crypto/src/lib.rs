@@ -73,11 +73,7 @@ pub struct MasterKey {
 impl MasterKey {
     /// Generate a fresh 256-bit master key from the OS CSPRNG.
     pub fn generate() -> Result<Self, CryptoError> {
-        let mut bytes = [0u8; KEY_LEN];
-        SystemRandom::new()
-            .fill(&mut bytes)
-            .map_err(|_| CryptoError::Random)?;
-        Ok(Self { bytes })
+        Ok(Self::from_bytes(random_bytes()?))
     }
 
     /// Construct from raw 32-byte key material.

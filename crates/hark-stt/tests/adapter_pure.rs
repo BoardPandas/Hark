@@ -1,6 +1,5 @@
-//! Pure-logic tests for the spike (no network): multipart field assembly,
-//! Deepgram URL building, HTTP-status error mapping, percentile math, and the
-//! WAV encode helper (validated with `hound`).
+//! Offline tests for the batch adapters, HTTP error mapping, WAV encoding
+//! (checked with `hound`) and the spike programs' measurement helpers.
 
 use hark_stt::metrics::{contains_term, divergence_ratio, normalize_text, LatencyTally};
 use hark_stt::{deepgram, error_for_status, openai_compatible, wav, SttError};

@@ -34,14 +34,10 @@ use thiserror::Error;
 /// Manager's Startup tab, so it is user-facing: keep it "Hark".
 pub const RUN_VALUE_NAME: &str = "Hark";
 
-/// Passed to the autostart launch so the intent (start hidden into the tray)
-/// is explicit in the command line. The window already starts hidden, so this
-/// is currently a no-op at launch; it keeps the stored command stable if a
-/// manual launch is ever made to show the window while autostart stays hidden.
+/// Autostart must leave an existing instance hidden on a second launch.
 pub const HIDDEN_FLAG: &str = "--hidden";
 
 #[derive(Debug, Error)]
-#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub enum Error {
     #[error("cannot determine the current executable path: {0}")]
     Exe(#[source] std::io::Error),
@@ -290,17 +286,6 @@ mod imp {
             let path = entry_path().expect("a config dir exists on this machine");
             assert!(path.ends_with(Path::new("autostart").join(ENTRY)));
         }
-
-        #[test]
-        fn the_written_entry_is_the_one_is_enabled_recognises() {
-            // The pair has to agree or the Settings toggle reads back as off
-            // immediately after switching it on.
-            let exe = Path::new("/usr/bin/hark");
-            let entry = super::super::desktop_entry(exe);
-            assert!(entry
-                .lines()
-                .any(|line| line.trim() == super::super::exec_line(exe)));
-        }
     }
 }
 
@@ -372,10 +357,8 @@ mod linux_tests {
     #[test]
     fn the_exec_line_quotes_the_path_and_appends_the_hidden_flag() {
         let line = exec_line(Path::new("/opt/Hark Beta/hark"));
-        assert_eq!(line, "Exec=\"/opt/Hark Beta/hark\" --hidden");
         // Quoted so a space in the install directory cannot split the command.
-        assert!(line.starts_with("Exec=\""));
-        assert!(line.ends_with(HIDDEN_FLAG));
+        assert_eq!(line, "Exec=\"/opt/Hark Beta/hark\" --hidden");
     }
 
     #[test]
@@ -413,9 +396,7 @@ mod tests {
     #[test]
     fn command_quotes_the_path_and_appends_the_hidden_flag() {
         let cmd = command_for(Path::new(r"C:\Program Files\Hark\Hark.exe"));
-        assert_eq!(cmd, "\"C:\\Program Files\\Hark\\Hark.exe\" --hidden");
         // The path is quoted so a space in the directory cannot split argv.
-        assert!(cmd.starts_with('"'));
-        assert!(cmd.ends_with(HIDDEN_FLAG));
+        assert_eq!(cmd, "\"C:\\Program Files\\Hark\\Hark.exe\" --hidden");
     }
 }

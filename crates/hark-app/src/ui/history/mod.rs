@@ -4,11 +4,10 @@
 //!
 //! The list renders from a cached window of reader-connection queries keyed
 //! on (write generation, search, loaded pages); it re-queries only when that
-//! key moves, so idle frames never touch the database. Planning called for
-//! `ScrollArea::show_rows`, but that requires uniform row heights and this
-//! list is deliberately heterogeneous (day headers, expandable rows):
-//! windowed LIMIT queries plus a "Show more" sentinel bound the work
-//! instead, and the retention cap bounds the worst case.
+//! key changes, so idle frames never touch the database. Day headers and
+//! expandable rows have different heights, which rules out `ScrollArea::show_rows`.
+//! Windowed LIMIT queries and "Show more" bound the work, with the retention
+//! cap bounding the worst case.
 
 pub(crate) mod recovery;
 mod row;
@@ -278,17 +277,13 @@ impl HistoryPage {
                     let day = format::day_label(entry.ts_ms, now_ms, &self.tz);
                     if last_day.as_deref() != Some(day.as_str()) {
                         ui.add_space(if last_day.is_some() { 18.0 } else { 2.0 });
-                        // Uppercase micro-heading, muted (Nocturne day group).
                         ui.label(RichText::new(day.to_uppercase()).small().weak());
                         ui.add_space(2.0);
                         last_day = Some(day);
                     }
                     let expanded = self.expanded == Some(entry.id);
                     let copied = self.copied == Some(entry.id);
-                    // Snapped here rather than inside the row because the
-                    // action cluster is laid out above the transcript that
-                    // owns the selection. Owned, so the immutable borrow of
-                    // `self.selection` ends before the row takes it mutably.
+                    // Own the text so the row can borrow `self.selection` mutably.
                     let selected = selection::selected_text(entry, expanded, &self.selection);
                     let view = row::RowView {
                         expanded,
@@ -313,8 +308,7 @@ impl HistoryPage {
         self.apply(action, ui, storage)
     }
 
-    /// Returns the term the user asked to add, for the caller to hand to the
-    /// Spellbook page (this page owns neither settings nor navigation).
+    /// Returns the term the user asked to add, if any.
     fn apply(
         &mut self,
         action: Option<row::Action>,

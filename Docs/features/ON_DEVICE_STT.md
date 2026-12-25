@@ -14,17 +14,17 @@ output the same way it corrects cloud output).
 Cloud transcription has two failure modes a dictation app cannot hide: the
 network goes away, and the provider has a bad day. Either one costs the user the
 sentence they just spoke. On-device STT makes that recoverable, and for users who
-would rather not send audio to a provider at all, it removes the cloud entirely.
+would rather not send audio to a provider at all, it keeps dictation audio on the device.
 
 ## The three modes
 
 Set in Settings → Dictation → Speech to text, below the cloud provider: the **Use on-device transcription** toggle with **Primary** and **Backup**, under a chip naming the engine in the on-device hue History also uses ([ui/settings/local.rs:17-89](../../crates/hark-app/src/ui/settings/local.rs#L17-L89)), inside the card that also hides the cloud controls in Primary and suggests on-device when no cloud key is stored ([ui/settings/stt_card.rs:17-95](../../crates/hark-app/src/ui/settings/stt_card.rs#L17-L95)). Stored as `[local_stt] mode` ([hark-config/src/local.rs:14-30](../../crates/hark-config/src/local.rs#L14-L30)). Turning the toggle on picks Backup when a cloud key is stored and Primary when none is; the download still starts only from the model card's own button.
 
-| Mode | Behavior | API key needed |
+| Mode | Behavior | STT API key needed |
 |---|---|---|
 | `off` (default) | Never used. No download, no RAM, no behavior change. | Yes |
 | `fallback` | Cloud first. Any cloud failure — timeout, connection, 5xx, **or auth** — falls back to the local model. | Yes |
-| `primary` | Local only. No provider is ever contacted. | **No** |
+| `primary` | Local speech recognition only. A non-Verbatim voice can still send text to a cleanup provider ([stt_card.rs:158-172](../../crates/hark-app/src/ui/settings/stt_card.rs#L158-L172)). | **No** |
 
 Auth failures fall back deliberately: a user whose key has expired would rather
 have their words than a diagnostic. The dictation record still names which engine
@@ -36,18 +36,18 @@ first cloud attempt. In `fallback` mode with the model ready, the on-device
 engine then goes first and the cloud replay becomes the rescue: a stalled live
 turn means the provider is struggling right now, and replaying to it made a
 rescued dictation take 8 to 11 seconds
-([hark-pipeline/src/local.rs:241-286](../../crates/hark-pipeline/src/local.rs#L241-L286)).
+([hark-pipeline/src/local.rs:218-263](../../crates/hark-pipeline/src/local.rs#L218-L263)).
 
 `primary` is the only mode that lets the pipeline start without a resolvable API
 key — see `PipelineController::start_worker`, which skips the keychain failure
 path when `mode.uses_cloud()` is false
-([hark-app/src/pipeline.rs:183-198](../../crates/hark-app/src/pipeline.rs#L183-L198),
+([hark-app/src/pipeline.rs:186-206](../../crates/hark-app/src/pipeline.rs#L186-L206),
 [hark-config/src/local.rs:42](../../crates/hark-config/src/local.rs#L42)).
 
 ## The model
 
 **Parakeet TDT 0.6B v3, int8 ONNX** — NVIDIA, CC-BY-4.0, 25 languages
-([hark-local-stt/src/model.rs:119-150](../../crates/hark-local-stt/src/model.rs#L119-L150)).
+([hark-local-stt/src/model.rs:110-143](../../crates/hark-local-stt/src/model.rs#L110-L143)).
 
 | | |
 |---|---|
@@ -60,8 +60,8 @@ Weights are **not** bundled. They download on demand into
 `<data_dir>/models/<model-id>/` from an immutable commit-pinned Hugging Face URL
 (`2bda32ec70b097a55adaa07d9a7173915b43cc78`, no auth token), with `Range`-based
 resume, live progress, cancel, and a mandatory **SHA-512** (CNSA 2.0) integrity
-check on every file, including `tokens.txt` ([download.rs](../../crates/hark-local-stt/src/download.rs),
-[model.rs](../../crates/hark-local-stt/src/model.rs)). Pinning the commit hash
+check on every file, including `tokens.txt` ([download.rs:250-270](../../crates/hark-local-stt/src/download.rs#L250-L270),
+[model.rs:116-143](../../crates/hark-local-stt/src/model.rs#L116-L143)). Pinning the commit hash
 prevents upstream `main` weight changes from breaking fresh downloads while
 matching existing users' 2026-07-21 baseline weights byte for byte.
 
@@ -73,9 +73,9 @@ There is no limit on the whole transfer, so a slow link can take as long as it
 needs. Cancel is immediate while data is arriving. During a silence it takes
 effect when the 30 s run out, because the worker cannot see the flag while it
 waits for the network; the result is still reported as cancelled, not as a
-failure ([download.rs:235-257](../../crates/hark-local-stt/src/download.rs#L235-L257)).
+failure ([download.rs:227-248](../../crates/hark-local-stt/src/download.rs#L227-L248)).
 
-`greedy_search` is not a tuning choice ([engine.rs:83](../../crates/hark-local-stt/src/engine.rs#L83)). `modified_beam_search` with hotwords is
+`greedy_search` is not a tuning choice ([engine.rs:73](../../crates/hark-local-stt/src/engine.rs#L73)). `modified_beam_search` with hotwords is
 the open [sherpa-onnx #3267](https://github.com/k2-fsa/sherpa-onnx/issues/3267)
 hallucination bug; Hark never needs it because the spellbook's phonetic
 post-correction already handles term biasing, provider-agnostically.
@@ -85,28 +85,27 @@ of English accuracy against the English-only v2 in exchange for 24 more
 languages, and the English-only `parakeet-unified-en-0.6b` (2026-04) also exists.
 Keeping v3 was decided on 2026-10-29 without an A/B test. Switching back is a one-line
 config change once `parakeet-tdt-0.6b-v2-int8` is added to the catalog in
-[`hark-local-stt/src/model.rs:151`](../../crates/hark-local-stt/src/model.rs#L151).
+[`hark-local-stt/src/model.rs:145-146`](../../crates/hark-local-stt/src/model.rs#L145-L146).
 
 ## The fallback deadline
 
 This is the detail that makes fallback worth having.
 
-Without a fallback, a dictation's cloud request is allowed 6 s plus half the
+Without a fallback, an HTTP dictation request is allowed 6 s plus half the
 clip's length, capped at `hark_stt::TOTAL_TIMEOUT_MS`, which is 15 s
-([hark-stt/src/lib.rs:31-51](../../crates/hark-stt/src/lib.rs#L31-L51)). Waiting
+([hark-stt/src/lib.rs:28-48](../../crates/hark-stt/src/lib.rs#L28-L48)). Waiting
 out a long clip's bound and *then* spending ~2 s decoding locally produces a
 dictation slower than no fallback at all. So when `mode = "fallback"` **and the
-weights are actually on disk**, the pipeline holds every cloud request to
+weights are actually on disk**, the pipeline limits each batch HTTP request to
 `local_stt.fallback_after_ms` (default 6000, floor 500) instead, however long
 the clip is
-([hark-config/src/local.rs:69](../../crates/hark-config/src/local.rs#L69),
-[:106-108](../../crates/hark-config/src/local.rs#L106-L108),
-[hark-pipeline/src/plan.rs:198-222](../../crates/hark-pipeline/src/plan.rs#L198-L222)).
+([hark-config/src/local.rs:52-56](../../crates/hark-config/src/local.rs#L52-L56),
+[local.rs:105-109](../../crates/hark-config/src/local.rs#L105-L109),
+[hark-pipeline/src/plan.rs:208-232](../../crates/hark-pipeline/src/plan.rs#L208-L232)).
 
-The leash is set on each request: the adapter is built with
-`build_with_total_timeout(…, leash)`, and a request's own timeout replaces the
-client's
-([hark-stt/src/lib.rs:165-177](../../crates/hark-stt/src/lib.rs#L165-L177)).
+The adapter uses `build_with_total_timeout` to set the deadline on each
+request, overriding the client’s default
+([hark-stt/src/lib.rs:159-200](../../crates/hark-stt/src/lib.rs#L159-L200)).
 The adapter can therefore use the same shared HTTP client as everything else,
 which is what lets a Backup-mode dictation reuse the connection the warm-up
 opened. With no model downloaded, nothing changes and the clip-length bound
@@ -126,9 +125,9 @@ recording at once. The first dictation in Primary, or the first rescue in
 Backup, then finds the engine already loaded and skips the cold load, which the
 code puts at about 1.2 s. Off never loads anything, and a model that is not
 downloaded has nothing to load
-([local.rs:17-23](../../crates/hark-pipeline/src/local.rs#L17-L23),
-[local.rs:150-166](../../crates/hark-pipeline/src/local.rs#L150-L166),
-[worker.rs:132-153](../../crates/hark-pipeline/src/worker.rs#L132-L153)).
+([plan.rs:178-205](../../crates/hark-pipeline/src/plan.rs#L178-L205),
+[local.rs:128-143](../../crates/hark-pipeline/src/local.rs#L128-L143),
+[worker.rs:127-148](../../crates/hark-pipeline/src/worker.rs#L127-L148)).
 
 The slot that holds the engine has three states: empty, loading, and loaded. A
 dictation that needs the engine while the preload is still running waits for it
@@ -138,13 +137,13 @@ the slot goes back to empty and the engine loads on first use, exactly as it did
 before preloading existed. The helper thread is never joined. A pipeline retired
 before the thread gets going skips the load, and one retired mid-load lets the
 thread finish and drop the engine
-([local.rs:25-124](../../crates/hark-pipeline/src/local.rs#L25-L124),
-[local.rs:157-165](../../crates/hark-pipeline/src/local.rs#L157-L165)).
-`LocalEngine` is `Send`, which is what allows it to be built on the helper
-thread and handed to the worker; the build fails if it stops being `Send`,
-because the preload thread sends it back over a channel
-([engine.rs:25-30](../../crates/hark-local-stt/src/engine.rs#L25-L30),
-[local.rs:47-61](../../crates/hark-pipeline/src/local.rs#L47-L61)).
+([local.rs:13-102](../../crates/hark-pipeline/src/local.rs#L13-L102),
+[local.rs:135-142](../../crates/hark-pipeline/src/local.rs#L135-L142)).
+The `Slot<E>` implementation requires `E: Send + 'static` at compile time.
+That lets the helper send a loaded `LocalEngine` to the worker over a channel
+([engine.rs:22-31](../../crates/hark-local-stt/src/engine.rs#L22-L31),
+[local.rs:22-38](../../crates/hark-pipeline/src/local.rs#L22-L38),
+[local.rs:106-117](../../crates/hark-pipeline/src/local.rs#L106-L117)).
 
 The consequence is that in Backup or Primary, Hark holds the model in memory
 from the moment the pipeline starts, whether or not a dictation ever needs it.
@@ -162,9 +161,9 @@ load is next (`LocalPlan::needs_load_wait`). A preload that has already finished
 costs the dictation nothing, so the status bar never says "loading model" for
 it. When the wait is real, the event goes out before the worker blocks, so the
 app does not look frozen
-([events.rs:90-94](../../crates/hark-pipeline/src/events.rs#L90-L94),
+([events.rs:87-91](../../crates/hark-pipeline/src/events.rs#L87-L91),
 [worker/engines.rs:75-82](../../crates/hark-pipeline/src/worker/engines.rs#L75-L82),
-[local.rs:177-184](../../crates/hark-pipeline/src/local.rs#L177-L184)).
+[local.rs:154-161](../../crates/hark-pipeline/src/local.rs#L154-L161)).
 
 ## Build-time cost and the `local-engine` feature
 
@@ -184,12 +183,14 @@ Gemini and OpenAI's Live transcribe; add `--features live-stt` to keep them
 ([hark-app/Cargo.toml](../../crates/hark-app/Cargo.toml)).
 
 `hark-app/local-engine` → `hark-local-stt/engine` + `hark-pipeline/engine`
-([hark-app/Cargo.toml:199-200](../../crates/hark-app/Cargo.toml#L199-L200),
-[hark-local-stt/Cargo.toml:34-36](../../crates/hark-local-stt/Cargo.toml#L34-L36)).
+([hark-app/Cargo.toml:196-202](../../crates/hark-app/Cargo.toml#L196-L202),
+[hark-local-stt/Cargo.toml:33-34](../../crates/hark-local-stt/Cargo.toml#L33-L34)).
 
 Without the feature, the model-management half still compiles and tests
-normally, `LocalEngine::load` returns `EngineUnavailable`
-([engine.rs:100-107](../../crates/hark-local-stt/src/engine.rs#L100-L107)), and the Settings
+normally. `LocalEngine::load` first checks for missing or incomplete files
+([engine.rs:34-47](../../crates/hark-local-stt/src/engine.rs#L34-L47)). With the
+files in place, a build without the engine returns `EngineUnavailable`
+([engine.rs:86-89](../../crates/hark-local-stt/src/engine.rs#L86-L89)), and the Settings
 section says so plainly instead of offering a toggle that cannot work
 ([ui/settings/local.rs:91-105](../../crates/hark-app/src/ui/settings/local.rs#L91-L105)).
 
@@ -211,11 +212,11 @@ hark-app/
 ```
 
 The policy in `hark-pipeline/src/local.rs` is expressed over a `Transcriber`
-trait ([local.rs:222-230](../../crates/hark-pipeline/src/local.rs#L222-L230)) so it is unit-tested
+trait ([local.rs:199-207](../../crates/hark-pipeline/src/local.rs#L199-L207)) so it is unit-tested
 without a network or a 670 MB model on disk. The engine slot is generic over
 the engine type for the same reason: the wait-for-preload behaviour is tested
 with a stand-in instead of the real model
-([local.rs:25-36](../../crates/hark-pipeline/src/local.rs#L25-L36)).
+([local.rs:545-579](../../crates/hark-pipeline/src/local.rs#L545-L579)).
 
 ## Gotchas worth keeping
 
@@ -227,10 +228,10 @@ with a stand-in instead of the real model
   each read, so it is a limit on silence. A request-level timeout replaces it
   with one deadline for the whole body. A 2 h deadline here used to let a silent
   server block Cancel for up to 2 hours ([download.rs:8-12](../../crates/hark-local-stt/src/download.rs#L8-L12)).
-- **`Accept-Encoding: identity` on download requests** ([download.rs:140](../../crates/hark-local-stt/src/download.rs#L140)). A compressed transfer
+- **`Accept-Encoding: identity` on download requests** ([download.rs:133-140](../../crates/hark-local-stt/src/download.rs#L133-L140)). A compressed transfer
   makes `Content-Length` disagree with the bytes written, which silently breaks
   resume arithmetic.
-- **A `200` response to a `Range` request means the server ignored it** ([download.rs:155-163](../../crates/hark-local-stt/src/download.rs#L155-L163)). Append
+- **A `200` response to a `Range` request means the server ignored it** ([download.rs:152-166](../../crates/hark-local-stt/src/download.rs#L152-L166)). Append
   in that case and you corrupt the file; the downloader restarts from zero.
 - **`.part` suffixes must be additive, not `with_extension`.** `with_extension`
   would turn `encoder.int8.onnx` into `encoder.int8.part` and collide across
@@ -240,13 +241,13 @@ with a stand-in instead of the real model
   pinned hashes; always pin an immutable 40-character git commit SHA and verify
   mandatory SHA-512 digests on every catalog file (`model.rs`).
 - **A model id becomes a directory name**, so `hark-config` validates it as a
-  plain path segment — no separators, no `..` ([hark-config/src/local.rs:87-96](../../crates/hark-config/src/local.rs#L87-L96)).
+  plain path segment — no separators, no `..` ([hark-config/src/local.rs:86-99](../../crates/hark-config/src/local.rs#L86-L99)).
 
 ## Verifying on real hardware
 
 The engine cannot be meaningfully tested without the weights, so there is an
 opt-in integration test that reports load and decode wall times
-([tests/engine_real_model.rs:49](../../crates/hark-local-stt/tests/engine_real_model.rs#L49)):
+([tests/engine_real_model.rs:48-78](../../crates/hark-local-stt/tests/engine_real_model.rs#L48-L78)):
 
 ```bash
 HARK_LOCAL_MODEL_DIR=<model dir> \
@@ -257,5 +258,5 @@ HARK_LOCAL_MODEL_DIR=<model dir> \
 
 Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
 
-- `a_failed_live_stream_goes_on_device_without_a_cloud_replay` ([hark-pipeline/src/local.rs](../../crates/hark-pipeline/src/local.rs)): the backup engine rescues a stall straight away.
-- `after_a_failed_live_stream_the_cloud_replay_rescues_a_local_failure` ([hark-pipeline/src/local.rs](../../crates/hark-pipeline/src/local.rs)): the cloud is still tried if the backup fails.
+- `a_failed_live_stream_goes_on_device_without_a_cloud_replay` ([local.rs:498-509](../../crates/hark-pipeline/src/local.rs#L498-L509)): the backup engine rescues a stall straight away.
+- `after_a_failed_live_stream_the_cloud_replay_rescues_a_local_failure` ([local.rs:512-518](../../crates/hark-pipeline/src/local.rs#L512-L518)): the cloud is still tried if the backup fails.

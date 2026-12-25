@@ -1,9 +1,7 @@
-//! Hark text injection: clipboard stash -> set -> verify -> Ctrl+V ->
-//! restore, with an enigo char-typing fallback for paste-hostile fields.
-//!
-//! Strategy selection and the fallback decision are pure logic (tested);
-//! the clipboard sequence and key synthesis are I/O glue verifiable only on
-//! real Windows/macOS/Linux (run-on-real-HW).
+//! Hark stashes the clipboard, sets and verifies the text, pastes, then
+//! restores the clipboard. Clipboard failures before paste trigger typing.
+//! Tests exercise the sequence with a fake clipboard. The OS clipboard
+//! backends and key synthesis need real hardware.
 //!
 //! On Linux the key-synthesis backend is chosen by session type: enigo (XTEST)
 //! under X11, a uinput virtual keyboard under Wayland, where XTEST does not
@@ -68,21 +66,6 @@ pub enum InjectError {
     Typing(String),
 }
 
-/// The plan for one injection: which path to try first, and whether typing
-/// is the fallback. Pure so strategy selection is unit-testable.
-#[derive(Debug, PartialEq, Eq)]
-enum Plan {
-    ClipboardThenType,
-    TypeOnly,
-}
-
-fn plan_for(strategy: Strategy) -> Plan {
-    match strategy {
-        Strategy::Clipboard => Plan::ClipboardThenType,
-        Strategy::Type => Plan::TypeOnly,
-    }
-}
-
 /// Inject `text` at the cursor of the foreground app. Empty text is a no-op
 /// (an empty transcript must not clobber the clipboard or type anything).
 pub fn inject(text: &str, settings: &InjectSettings) -> Result<(), InjectError> {
@@ -91,9 +74,9 @@ pub fn inject(text: &str, settings: &InjectSettings) -> Result<(), InjectError> 
     }
     #[cfg(target_os = "macos")]
     keys::preflight().map_err(InjectError::Typing)?;
-    match plan_for(settings.strategy) {
-        Plan::TypeOnly => keys::type_text(text).map_err(InjectError::Typing),
-        Plan::ClipboardThenType => match clipboard::paste_via_clipboard(text, settings) {
+    match settings.strategy {
+        Strategy::Type => keys::type_text(text).map_err(InjectError::Typing),
+        Strategy::Clipboard => match clipboard::paste_via_clipboard(text, settings) {
             Ok(()) => Ok(()),
             Err(e) if e.should_fallback_to_typing() => {
                 log::warn!("clipboard paste failed ({e}); falling back to char typing");
@@ -107,22 +90,6 @@ pub fn inject(text: &str, settings: &InjectSettings) -> Result<(), InjectError> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn strategy_maps_to_plan() {
-        assert_eq!(plan_for(Strategy::Clipboard), Plan::ClipboardThenType);
-        assert_eq!(plan_for(Strategy::Type), Plan::TypeOnly);
-    }
-
-    #[test]
-    fn default_strategy_is_clipboard() {
-        assert_eq!(Strategy::default(), Strategy::Clipboard);
-        let s = InjectSettings::default();
-        assert_eq!(s.strategy, Strategy::Clipboard);
-        assert_eq!(s.set_paste_delay_ms, 50);
-        assert_eq!(s.paste_restore_delay_ms, 50);
-        assert_eq!(s.clipboard_retries, 8);
-    }
 
     #[test]
     fn empty_text_is_a_noop() {

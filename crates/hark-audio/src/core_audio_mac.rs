@@ -20,7 +20,7 @@ extern "C" {
     fn hark_mac_audio_snapshot(
         context: *mut c_void,
         process: ProcessCallback,
-        window: Option<WindowCallback>,
+        window: WindowCallback,
     ) -> i32;
 }
 
@@ -71,7 +71,7 @@ unsafe extern "C" fn samples(
                     context.error.store(true, Ordering::Relaxed);
                     return;
                 }
-                push_silence(&context.producer, missing as usize);
+                context.producer.push_silence(missing as u64);
                 context.frames += missing as u64;
             }
         }
@@ -82,12 +82,10 @@ unsafe extern "C" fn samples(
         // still describes ring sample zero, including any repaired gaps.
         let elapsed = u128::from(context.frames) * 1_000_000_000 / u128::from(context.rate);
         let origin = ns.saturating_sub(elapsed as u64);
-        let _ = context
-            .timestamp
-            .compare_exchange(0, origin, Ordering::Release, Ordering::Relaxed);
+        context.timestamp.store(origin, Ordering::Release);
     }
     if data.is_null() {
-        push_silence(&context.producer, count as usize);
+        context.producer.push_silence(u64::from(count));
     } else {
         // SAFETY: Core Audio buffer is count mono f32 samples, valid for this callback.
         context
@@ -97,14 +95,7 @@ unsafe extern "C" fn samples(
     context.frames += u64::from(count);
     context.packets.fetch_add(1, Ordering::Relaxed);
 }
-fn push_silence(producer: &Producer, mut count: usize) {
-    const ZERO: [f32; 512] = [0.0; 512];
-    while count > 0 {
-        let batch = count.min(ZERO.len());
-        producer.push(&ZERO[..batch]);
-        count -= batch;
-    }
-}
+
 fn capture_error(status: i32) -> LoopbackError {
     LoopbackError::Start(format!(
         "Core Audio returned {status}. Allow Hark in System Settings > Privacy & Security > Screen & System Audio Recording, then retry"
@@ -254,11 +245,7 @@ pub fn process_snapshot(
     };
     // SAFETY: native callback visits synchronously and retains no references.
     let status = unsafe {
-        hark_mac_audio_snapshot(
-            (&mut context as *mut Context<'_>).cast(),
-            process,
-            Some(window),
-        )
+        hark_mac_audio_snapshot((&mut context as *mut Context<'_>).cast(), process, window)
     };
     if status != 0 {
         return Err(std::io::Error::other(format!(

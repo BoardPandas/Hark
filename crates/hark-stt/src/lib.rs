@@ -1,13 +1,10 @@
 //! Hark BYOK cloud STT: one `SttProvider` trait, per-contract adapters.
 //!
-//! Adapters are deliberately I/O-thin: they take complete WAV bytes and return
-//! text plus wall time. WAV encoding, timing loops, and reporting live in the
-//! caller (the spike harness now, the pipeline worker thread later). Batch HTTP
-//! uses `reqwest::blocking` on the calling thread. The two live WebSocket
-//! adapters, Gemini Live and OpenAI live transcribe, are the deliberate
-//! exception: each owns a private current-thread Tokio runtime for its
-//! sessions, and there is no process-wide runtime. Implementations must never
-//! log API keys or raw audio.
+//! Batch adapters take complete WAV bytes and return text and request duration.
+//! The caller encodes the audio, measures end-to-end latency and reports results.
+//! Batch HTTP uses `reqwest::blocking` on the calling thread. Gemini Live and
+//! OpenAI live transcribe each own a private current-thread Tokio runtime for
+//! WebSocket sessions. Implementations must never log API keys or raw audio.
 
 mod config;
 pub mod deepgram;
@@ -75,13 +72,10 @@ pub(crate) fn request_total_ms(fixed: Option<u64>, wav_bytes: &[u8]) -> u64 {
 /// [`LiveSession`] it is the wait inside `finish` only: the session is open
 /// for the whole hold, and the hold is not latency.
 pub struct Transcript {
-    /// The verbatim transcript, always present. Stays the ground truth even
-    /// when `cleaned` is populated: spellbook correction and the cleanup
-    /// expansion guard both need the un-rewritten text.
+    /// The transcript for spellbook correction and invocation matching.
+    /// Gemini Live Smart supplies only formatted text, so both fields carry it.
     pub text: String,
-    /// Populated only by fused adapters (Gemini), which return the cleaned
-    /// rewrite from the same round trip. `None` means "this provider did not
-    /// do cleanup" — the caller runs its own cleanup pass as before.
+    /// A provider-supplied rewrite. Hark skips separate voice cleanup when present.
     pub cleaned: Option<String>,
     pub request_ms: u128,
 }
@@ -262,24 +256,20 @@ fn build_client(connect_ms: u64, total_ms: u64) -> Result<reqwest::blocking::Cli
         provider: "client".to_string(),
         detail: e.to_string(),
     })?;
-    let map_err = |e: reqwest::Error| error_for_transport("client", total_ms, &e);
     reqwest::blocking::Client::builder()
         .tls_backend_preconfigured(tls)
         .connect_timeout(std::time::Duration::from_millis(connect_ms))
         .timeout(std::time::Duration::from_millis(total_ms))
         .build()
-        .map_err(map_err)
+        .map_err(|e| error_for_transport("client", total_ms, &e))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // An empty root store or bad PQ TLS config would reject every server, so
-    // verify the hardened client configs construct cleanly.
     #[test]
-    fn pq_tls_configs_and_clients_build() {
-        assert!(hark_crypto::tls::static_root_store().len() > 100);
+    fn dictation_and_final_pass_clients_build() {
         assert!(shared_client().is_ok());
         assert!(meeting::final_pass_client().is_ok());
     }

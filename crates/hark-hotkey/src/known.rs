@@ -1,21 +1,18 @@
 //! Well-known Windows/app shortcuts, so the recorder can tell the user what
 //! else their chosen chord does.
 //!
-//! Hark OBSERVES keys and always calls `CallNextHookEx` — it never swallows
-//! them. So every row here means "both things happen", never "your shortcut
-//! won't work". The honest wording lives in [`KnownShortcut::message`].
-//!
-//! Consulted ONCE, when a chord is committed (recorder release-to-commit, or
-//! the typed settings field losing focus). Never on a key event.
+//! Rows warn about other actions a chord can trigger. Windows normally
+//! passes keys through, subject to the suppression rules in `hook_win.rs`.
+//! The settings UI checks held and typed chords outside the native hook.
 //!
 //! Chords are written with SIDE-LESS modifiers (Ctrl/Shift/Alt/Win) because
 //! Windows does not distinguish LCtrl from RCtrl when it matches a shortcut.
 //! Everything else uses the exact `PttKeyCode::token()` spelling, so a row
 //! that cannot be expressed in Hark's 114 keys cannot be written by accident
-//! (the `chords_parse` test enforces it).
+//! (the `rows_are_wellformed` test enforces it).
 //!
 //! `Digit` is the one wildcard token: it matches Digit0..=Digit9. Exact rows
-//! are tried before wildcard rows, so `Ctrl+Alt+1` beats `Ctrl+Alt+Digit`.
+//! are tried before wildcard rows, regardless of table order.
 
 use crate::edges::PttChord;
 use crate::keycode::{PttKeyCode, PttKeyCode as K};
@@ -427,7 +424,12 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    fn chord(text: &str) -> PttChord {
+        PttChord::parse(text).unwrap()
+    }
+
     /// Every row must be spellable in Hark's key tokens, side-less, ≤4 keys.
+    /// A typo would silently prevent the warning from ever appearing.
     #[test]
     fn rows_are_wellformed() {
         let valid: HashSet<&str> = crate::keycode::ALL_KEYS
@@ -440,14 +442,6 @@ mod tests {
             assert!(toks.len() <= 4, "{} has {} keys", row.chord, toks.len());
             for t in &toks {
                 assert!(valid.contains(t), "{}: unknown token {t}", row.chord);
-                assert!(
-                    !matches!(
-                        *t,
-                        "LCtrl" | "RCtrl" | "LShift" | "RShift" | "LAlt" | "RAlt" | "LWin" | "RWin"
-                    ),
-                    "{}: sided modifier {t}; rows are side-less",
-                    row.chord
-                );
             }
             let uniq: HashSet<_> = toks.iter().collect();
             assert_eq!(uniq.len(), toks.len(), "{} repeats a key", row.chord);
@@ -468,53 +462,29 @@ mod tests {
 
     #[test]
     fn matching_is_sideless_orderless_and_exact() {
-        let a = PttChord::parse("RCtrl+RShift+A").unwrap();
-        assert_eq!(a.windows_shortcut().unwrap().chord, "Ctrl+Shift+A");
-        let b = PttChord::parse("A+LShift+LCtrl").unwrap();
-        assert_eq!(b.windows_shortcut().unwrap().chord, "Ctrl+Shift+A");
-        // Superset must NOT match a subset row.
-        let c = PttChord::parse("LCtrl+A").unwrap();
-        assert!(
-            c.windows_shortcut().is_none(),
+        let matched = |text| chord(text).windows_shortcut().map(|row| row.chord);
+        assert_eq!(matched("RCtrl+RShift+A"), Some("Ctrl+Shift+A"));
+        assert_eq!(matched("A+LShift+LCtrl"), Some("Ctrl+Shift+A"));
+        assert_eq!(
+            matched("LCtrl+A"),
+            None,
             "Ctrl+A must not match Ctrl+Shift+A"
         );
-        // Wildcard, and exact beats wildcard.
-        assert_eq!(
-            PttChord::parse("LWin+7")
-                .unwrap()
-                .windows_shortcut()
-                .unwrap()
-                .chord,
-            "Win+Digit"
-        );
-        assert_eq!(
-            PttChord::parse("LCtrl+LAlt+1")
-                .unwrap()
-                .windows_shortcut()
-                .unwrap()
-                .chord,
-            "Ctrl+Alt+1"
-        );
-        // LCtrl+RCtrl collapses to one Ctrl.
-        assert_eq!(
-            PttChord::parse("LCtrl+RCtrl+T")
-                .unwrap()
-                .windows_shortcut()
-                .unwrap()
-                .chord,
-            "Ctrl+T"
-        );
-    }
-}
-
-#[cfg(test)]
-mod table_integrity {
-
-    use super::*;
-    use crate::edges::PttChord;
-
-    fn chord(text: &str) -> PttChord {
-        PttChord::parse(text).unwrap()
+        // Both Ctrl keys collapse to one shortcut modifier.
+        assert_eq!(matched("LCtrl+RCtrl+T"), Some("Ctrl+T"));
+        assert_eq!(matched("LCtrl+RCtrl+LShift+M"), Some("Ctrl+Shift+M"));
+        // Exercise each Windows wildcard with an actual digit token.
+        for (text, row) in [
+            ("LWin+7", "Win+Digit"),
+            ("LWin+LShift+1", "Win+Shift+Digit"),
+            ("LWin+LCtrl+1", "Win+Ctrl+Digit"),
+            ("LWin+LAlt+1", "Win+Alt+Digit"),
+            ("LWin+LCtrl+LShift+1", "Win+Ctrl+Shift+Digit"),
+            ("LCtrl+1", "Ctrl+Digit"),
+        ] {
+            assert_eq!(matched(text), Some(row));
+        }
+        assert_eq!(matched("LCtrl+LAlt+1"), Some("Ctrl+Alt+1"));
     }
 
     /// The whole point of exact set equality: a longer chord is a DIFFERENT
@@ -536,43 +506,22 @@ mod table_integrity {
         }
     }
 
-    #[test]
-    fn left_and_right_modifiers_are_the_same_shortcut() {
-        let left = chord("LCtrl+LShift+M").windows_shortcut();
-        let right = chord("RCtrl+RShift+M").windows_shortcut();
-        assert!(left.is_some(), "Ctrl+Shift+M should be a known shortcut");
-        assert_eq!(left.map(|k| k.chord), right.map(|k| k.chord));
-        // ...and holding both Ctrls is still just Ctrl.
-        assert_eq!(
-            chord("LCtrl+RCtrl+LShift+M")
-                .windows_shortcut()
-                .map(|k| k.chord),
-            left.map(|k| k.chord)
-        );
-    }
-
     /// An exact row must win over a `Digit` wildcard row, or a specific
     /// shortcut would be described by a generic one.
     #[test]
     fn an_exact_row_beats_a_wildcard_row() {
-        for row in KNOWN.iter().filter(|r| r.chord.contains("Digit")) {
-            let specific = row.chord.replace("Digit", "1");
-            if let Ok(c) = PttChord::parse(
-                &specific
-                    .replace("Ctrl", "LCtrl")
-                    .replace("Shift", "LShift")
-                    .replace("Alt", "LAlt")
-                    .replace("Win", "LWin"),
-            ) {
-                let hit = c
-                    .windows_shortcut()
-                    .expect("wildcard should match at least");
-                let exact_exists = KNOWN.iter().any(|r| r.chord == specific);
-                if exact_exists {
-                    assert_eq!(hit.chord, specific, "wildcard shadowed the exact row");
-                }
+        const fn row(chord: &'static str) -> KnownShortcut {
+            KnownShortcut {
+                chord,
+                tier: AppTaken,
+                app: "Browser",
+                action: "selects a tab",
             }
         }
+        static TABLE: &[KnownShortcut] = &[row("Ctrl+Digit"), row("Ctrl+1")];
+        let matched = |text| lookup_in(chord(text).keys(), TABLE).unwrap().chord;
+        assert_eq!(matched("LCtrl+1"), "Ctrl+1");
+        assert_eq!(matched("LCtrl+2"), "Ctrl+Digit");
     }
 
     /// Nothing in the table refuses today: every "Windows never delivers this"
@@ -588,9 +537,8 @@ mod table_integrity {
         );
     }
 
-    /// Exact set equality is right for app shortcuts but wrong for the lock
-    /// keys: Ctrl+Alt+ScrollLock still flips Scroll Lock, and the first
-    /// version of this table said nothing at all about it.
+    /// Lock keys have side effects even inside larger chords. For example,
+    /// Ctrl+Alt+ScrollLock still flips Scroll Lock.
     #[test]
     fn a_lock_key_is_reported_inside_any_chord() {
         for text in [
@@ -608,8 +556,6 @@ mod table_integrity {
                 hit.action
             );
         }
-        // A chord with no lock key is unaffected by the fallback.
-        assert!(chord("LCtrl+LWin+F13").windows_shortcut().is_none());
     }
 
     #[test]

@@ -1,6 +1,5 @@
-//! Page routing. Every page is a real editor or panel as of CP4; each one
-//! still ships honest empty, gated, and error states (a blank region is a
-//! bug).
+//! Page routing. Every page needs explicit empty, gated, and error states.
+//! A blank region is a bug.
 
 use crate::meeting::MeetingController;
 use crate::pipeline::PipelineController;

@@ -1,28 +1,20 @@
-//! Presentation formatting for the history and stats panels: relative
-//! times, local-calendar day labels, durations, and counts. Pure functions
-//! over millisecond timestamps; callers pass `now` and the timezone so
-//! every path is testable without the wall clock.
+//! Shared presentation formatting for previews, timestamps, durations, and
+//! counts. Callers supply the current time and time zone so tests need no
+//! wall clock.
 
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
+/// Flatten whitespace and truncate at a character boundary.
+pub fn preview(text: &str, max_chars: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    match flat.char_indices().nth(max_chars) {
+        Some((byte, _)) => format!("{}…", flat[..byte].trim_end()),
+        None => flat,
+    }
+}
 
-/// Caption-sized recency: "just now" through "3 d ago". Day grouping carries
-/// the calendar context, so this never needs a date.
+/// Caption-sized recency from "just now" through "3 d ago".
 pub fn relative_time(ts_ms: i64, now_ms: i64) -> String {
     let delta = now_ms.saturating_sub(ts_ms);
     if delta < 60_000 {
@@ -51,36 +43,30 @@ pub fn day_label(ts_ms: i64, now_ms: i64, tz: &TimeZone) -> String {
     if Some(date) == today.yesterday().ok() {
         return "Yesterday".to_string();
     }
-    let month = MONTHS[(date.month() as usize).saturating_sub(1).min(11)];
-    if date.year() == today.year() {
-        format!("{month} {}", date.day())
+    let pattern = if date.year() == today.year() {
+        "%B %-d"
     } else {
-        format!("{month} {}, {}", date.day(), date.year())
-    }
+        "%B %-d, %-Y"
+    };
+    date.strftime(pattern).to_string()
 }
 
-/// Absolute date with the year, for the stats since-caption: "July 2, 2026".
+/// Absolute date with the year, e.g. "July 2, 2026".
 pub fn date(ts_ms: i64, tz: &TimeZone) -> String {
     let Some(date) = local_date(ts_ms, tz) else {
         return "an unknown date".to_string();
     };
-    let month = MONTHS[(date.month() as usize).saturating_sub(1).min(11)];
-    format!("{month} {}, {}", date.day(), date.year())
+    date.strftime("%B %-d, %-Y").to_string()
 }
 
-/// Expanded-row timestamp: "July 16, 2026, 2:34 PM".
+/// Date and time, e.g. "July 16, 2026, 2:34 PM".
 pub fn full_timestamp(ts_ms: i64, tz: &TimeZone) -> String {
     let Ok(ts) = Timestamp::from_millisecond(ts_ms) else {
         return "Unknown time".to_string();
     };
-    let zoned = ts.to_zoned_datetime(tz.clone());
-    let month = MONTHS[(zoned.month() as usize).saturating_sub(1).min(11)];
-    format!(
-        "{month} {}, {}, {}",
-        zoned.day(),
-        zoned.year(),
-        twelve_hour(&zoned)
-    )
+    ts.to_zoned_datetime(tz.clone())
+        .strftime("%B %-d, %-Y, %-I:%M %p")
+        .to_string()
 }
 
 /// When something will happen: "4:35 PM" today, "October 15, 4:35 PM" on
@@ -91,31 +77,14 @@ pub fn clock_time(ts_ms: i64, now_ms: i64, tz: &TimeZone) -> String {
     };
     let zoned = ts.to_zoned_datetime(tz.clone());
     let date = zoned.date();
-    if date == today {
-        return twelve_hour(&zoned);
-    }
-    let month = MONTHS[(date.month() as usize).saturating_sub(1).min(11)];
-    if date.year() == today.year() {
-        format!("{month} {}, {}", date.day(), twelve_hour(&zoned))
+    let pattern = if date == today {
+        "%-I:%M %p"
+    } else if date.year() == today.year() {
+        "%B %-d, %-I:%M %p"
     } else {
-        format!(
-            "{month} {}, {}, {}",
-            date.day(),
-            date.year(),
-            twelve_hour(&zoned)
-        )
-    }
-}
-
-/// "2:34 PM", "12:07 AM".
-fn twelve_hour(zoned: &jiff::ZonedDateTime) -> String {
-    let (hour, meridiem) = match zoned.hour() {
-        0 => (12, "AM"),
-        h @ 1..=11 => (h, "AM"),
-        12 => (12, "PM"),
-        h => (h - 12, "PM"),
+        "%B %-d, %-Y, %-I:%M %p"
     };
-    format!("{hour}:{:02} {meridiem}", zoned.minute())
+    zoned.strftime(pattern).to_string()
 }
 
 /// Compact duration for stat cards and the time-saved line: "42 s",
@@ -185,6 +154,17 @@ mod tests {
             .expect("valid")
             .timestamp()
             .as_millisecond()
+    }
+
+    #[test]
+    fn preview_flattens_whitespace_and_truncates_on_char_boundaries() {
+        assert_eq!(preview("one\ntwo\t three ", 13), "one two three");
+        assert_eq!(preview("one two", 4), "one…");
+        for limit in [80, 160] {
+            let emoji = "🎤".repeat(limit);
+            assert_eq!(preview(&emoji, limit), emoji);
+            assert_eq!(preview(&format!("{emoji}x"), limit), format!("{emoji}…"));
+        }
     }
 
     #[test]

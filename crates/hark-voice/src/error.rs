@@ -15,10 +15,8 @@ pub enum CleanupError {
 
     /// 401/403 from the provider. The message never echoes the key.
     ///
-    /// Same reasoning as `hark_stt::SttError::Auth`: 403 is usually quota or
-    /// project access, not a bad key, and the two used to be indistinguishable
-    /// in the UI -- including from an STT failure, since the strings matched
-    /// word for word.
+    /// Only 401 suggests checking the key. A 403 usually indicates quota or
+    /// project access. The "cleanup" prefix distinguishes this from STT in the UI.
     #[error("cleanup authentication rejected by {provider} (HTTP {status}){}", detail_suffix(.status, .detail))]
     Auth {
         provider: String,
@@ -86,8 +84,6 @@ fn auth_reason(body: &str) -> String {
     for field in ["code", "type"] {
         if let Some(slug) = err.get(field).and_then(|s| s.as_str()) {
             let slug = slug.trim();
-            // A provider can put arbitrary content in these fields too.
-            // Preserve only known diagnostic labels, never an unknown value.
             if matches!(
                 slug,
                 "invalid_api_key"

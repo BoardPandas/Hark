@@ -11,20 +11,17 @@ use serde_json::{json, Value};
 pub const INPUT_RATE: u32 = 24_000;
 
 /// 100 ms at [`INPUT_RATE`]: one `input_audio_buffer.append` per chunk.
-pub const CHUNK_SAMPLES: usize = 2_400;
+pub const CHUNK_SAMPLES: usize = INPUT_RATE as usize / 10;
 
 /// The shortest buffer a commit accepts: 100 ms. Below it the server answers
 /// `input_audio_buffer_commit_empty` instead of a transcript (CP0).
-pub const MIN_COMMIT_SAMPLES: usize = 2_400;
+pub const MIN_COMMIT_SAMPLES: usize = INPUT_RATE as usize / 10;
 
 /// The accuracy/latency trade-off. CP0, n=1 per value: `medium`, `high` and
 /// `xhigh` reached the same 4% WER as batch gpt-transcribe; omitted, `minimal`
 /// and `low` reached 9%. Commit-to-final showed no trend by delay, and Hark
 /// injects only the final text, so earlier partials buy nothing.
 pub const DELAY: &str = "xhigh";
-
-const _: () = assert!(CHUNK_SAMPLES == INPUT_RATE as usize / 10);
-const _: () = assert!(MIN_COMMIT_SAMPLES == INPUT_RATE as usize / 10);
 
 /// The realtime socket URL for an OpenAI(-compatible) HTTPS base URL:
 /// `https://` becomes `wss://` (and `http://` becomes `ws://`), a trailing `/`
@@ -183,7 +180,7 @@ impl std::fmt::Debug for ServerEvent {
 }
 
 /// Events Hark receives and deliberately does nothing with.
-pub(super) const IGNORED_EVENTS: &[&str] = &[
+const IGNORED_EVENTS: &[&str] = &[
     "conversation.item.added",
     "conversation.item.created",
     "conversation.item.done",

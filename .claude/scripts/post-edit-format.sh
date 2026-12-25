@@ -117,6 +117,4 @@ case "$FILE_PATH" in
     [ -f "$REPO_ROOT/.editorconfig" ] && run shfmt -w "$FILE_PATH" ;;
 esac
 
-# Always succeed. A formatter that is absent, misconfigured, or unhappy with this
-# particular file must not block the edit that triggered it.
 exit 0

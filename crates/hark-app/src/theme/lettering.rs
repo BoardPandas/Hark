@@ -79,7 +79,6 @@ pub fn lettering_toggle(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::appearance::tests::MemoryStorage;
 
     fn proportional_lead(ctx: &Context) -> String {
         let mut output = ctx.run_ui(Default::default(), |_| {});
@@ -132,12 +131,7 @@ mod tests {
             apply(&first);
             set_appearance(&first, appearance);
             set_lettering(&first, chosen);
-            let mut storage = MemoryStorage::default();
-            first.memory(|memory| eframe::set_value(&mut storage, "egui", memory));
-
-            let restored = Context::default();
-            let memory = eframe::get_value(&storage, "egui").expect("serialized egui memory");
-            restored.memory_mut(|current| *current = memory);
+            let restored = restart(&first);
             apply(&restored);
             assert_eq!(lettering(&restored), chosen, "{appearance:?}");
             let lead = if chosen == Lettering::Wizard {

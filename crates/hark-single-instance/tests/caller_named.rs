@@ -56,6 +56,8 @@ impl Scope {
 fn a_caller_named_lock_admits_one_holder_until_it_is_released() {
     let scope = Scope::new();
     let first = scope.claim("a").expect("a fresh lock is free");
+    // On Unix, flock belongs to the open file description. Opening the file
+    // again in this process contends just as a second process would.
     assert!(
         scope.claim("a").is_none(),
         "a second claim on the same name must see the first"

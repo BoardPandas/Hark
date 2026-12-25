@@ -194,7 +194,7 @@ fn transcript_line(out: &mut String, line: &ExportLine) {
 }
 
 /// `word/document.xml` for the meeting.
-fn document(meeting: &ExportMeeting) -> String {
+pub(super) fn document(meeting: &ExportMeeting) -> String {
     let mut out = String::with_capacity(4096 + meeting.lines.len() * 256);
     out.push_str(DECLARATION);
     out.push_str(r#"<w:document xmlns:w=""#);
@@ -256,16 +256,9 @@ fn document(meeting: &ExportMeeting) -> String {
     out
 }
 
-/// The built document's body XML, for the export tests.
-#[cfg(test)]
-pub(super) fn document_xml(meeting: &ExportMeeting) -> String {
-    document(meeting)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hark_meeting::export::ExportLine;
     use std::io::Read;
 
     fn meeting() -> ExportMeeting {

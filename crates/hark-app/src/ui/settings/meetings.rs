@@ -4,13 +4,14 @@
 //! Deepgram key writes straight to the keychain like the STT key does.
 
 use super::keys::KeySection;
-use crate::meeting::{MeetingController, MeetingStatus};
-use crate::storage::meetings::MeetingCmd;
+use crate::meeting::MeetingController;
+use crate::storage::meetings::{stored_audio, MeetingCmd};
 use crate::storage::{StorageCmd, StorageHandle};
 use crate::theme;
 use crate::ui::widgets;
 use egui::{RichText, Ui};
 use hark_config::{AutoDetect, FinalPass, Settings, SystemSource};
+use hark_meeting::speakers::NAME_MAX_CHARS;
 use hark_meeting::storage::MB;
 use hark_meeting::{detect, plan_eviction, storage_fs, StoredAudio};
 
@@ -68,23 +69,21 @@ impl MeetingsSettings {
 
     fn shortcut(&mut self, ui: &mut Ui, draft: &mut Settings) {
         ui.label(RichText::new("Start / stop shortcut").text_style(theme::subheading()));
-        ui.add_enabled_ui(hark_pipeline::meeting::meetings_supported(), |ui| {
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.toggle_key)
-                            .hint_text("Unassigned, e.g. LCtrl+F11")
-                            .desired_width(250.0),
-                    )
-                    .changed()
-                {
-                    draft.meeting.toggle_key = optional_shortcut(&self.toggle_key);
-                }
-                if draft.meeting.toggle_key.is_some() && ui.small_button("Clear").clicked() {
-                    self.toggle_key.clear();
-                    draft.meeting.toggle_key = None;
-                }
-            });
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut self.toggle_key)
+                        .hint_text("Unassigned, e.g. LCtrl+F11")
+                        .desired_width(250.0),
+                )
+                .changed()
+            {
+                draft.meeting.toggle_key = super::form::none_if_empty(&self.toggle_key);
+            }
+            if draft.meeting.toggle_key.is_some() && ui.small_button("Clear").clicked() {
+                self.toggle_key.clear();
+                draft.meeting.toggle_key = None;
+            }
         });
         ui.label(RichText::new("Press once to start meeting notes, then again to stop. Leave blank to use the buttons. Use key names such as LCtrl, LAlt, LShift, F11, separated by +.").small().weak());
         if let Err(error) = draft.validate_meeting_shortcut() {
@@ -244,7 +243,7 @@ impl MeetingsSettings {
             ui.label("Your name");
             let field = ui.add(
                 egui::TextEdit::singleline(&mut m.your_name)
-                    .char_limit(YOUR_NAME_MAX_CHARS)
+                    .char_limit(NAME_MAX_CHARS)
                     .hint_text("Shown for Me in new meetings")
                     .desired_width(200.0),
             );
@@ -344,7 +343,7 @@ impl MeetingsSettings {
 
         // Lowering the cap deletes audio; say exactly what, before Save does it.
         if draft.meeting.audio_cap_mb < saved.meeting.audio_cap_mb {
-            let protected = protected_ids(meetings);
+            let protected = meetings.protected_ids();
             let protected: Vec<&str> = protected.iter().map(String::as_str).collect();
             let plan = plan_eviction(recordings, draft.meeting.audio_cap_bytes(), &protected);
             if !plan.evict.is_empty() {
@@ -362,7 +361,7 @@ impl MeetingsSettings {
         ui.add_space(theme::GAP);
         ui.horizontal(|ui| {
             if ui.button("Open folder").clicked() {
-                open_meetings_folder();
+                crate::ui::meetings::open_meetings_folder();
             }
             if ui
                 .add_enabled(!recordings.is_empty(), egui::Button::new("Delete all meeting audio"))
@@ -379,7 +378,7 @@ impl MeetingsSettings {
             match confirm.show(ui, "meetings-delete-audio") {
                 Some(true) => {
                     storage.send(StorageCmd::Meeting(MeetingCmd::DeleteAllAudio {
-                        protected: protected_ids(meetings),
+                        protected: meetings.protected_ids(),
                     }));
                     self.confirm = None;
                 }
@@ -399,42 +398,14 @@ impl MeetingsSettings {
     }
 }
 
-/// Recording and finishing meetings: never deleted from here.
-fn protected_ids(meetings: &MeetingController) -> Vec<String> {
-    let mut ids = meetings.finishing().to_vec();
-    if let MeetingStatus::Recording { id, .. } = meetings.status() {
-        ids.push(id.clone());
-    }
-    ids
-}
-
 /// Audio on disk per known meeting (plan §4.9 rule 1: from the filesystem).
 fn measure(storage: &StorageHandle) -> Option<Vec<StoredAudio>> {
     let dir = hark_config::default_data_dir()?.join("meetings");
     let index = storage.reader().meeting_audio_index().ok()?;
     let known: Vec<&str> = index.iter().map(|(id, _)| id.as_str()).collect();
     let usage = storage_fs::scan(&dir, &known).ok()?;
-    Some(
-        usage
-            .meetings
-            .into_iter()
-            .map(|(id, bytes)| {
-                let ended_ms = index
-                    .iter()
-                    .find(|(i, _)| *i == id)
-                    .and_then(|(_, e)| e.map(|e| e.max(0) as u64));
-                StoredAudio {
-                    id,
-                    bytes,
-                    ended_ms,
-                }
-            })
-            .collect(),
-    )
+    Some(stored_audio(usage, &index))
 }
-
-/// The same cap the pipeline applies and every speaker rename uses.
-const YOUR_NAME_MAX_CHARS: usize = 40;
 
 fn gb(bytes: u64) -> String {
     let gb = bytes as f64 / (1024.0 * MB as f64);
@@ -454,11 +425,6 @@ fn apps_text(settings: &Settings) -> String {
     }
 }
 
-fn optional_shortcut(text: &str) -> Option<String> {
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
 /// The edited list; `None` when it is exactly the built-in one.
 fn apps_from_text(text: &str) -> Option<Vec<String>> {
     let apps: Vec<String> = text
@@ -469,47 +435,6 @@ fn apps_from_text(text: &str) -> Option<Vec<String>> {
         .collect();
     let builtin: Vec<String> = detect::DEFAULT_APPS.iter().map(|s| s.to_string()).collect();
     (apps != builtin).then_some(apps)
-}
-
-fn open_meetings_folder() {
-    let Some(dir) = hark_config::default_data_dir().map(|d| d.join("meetings")) else {
-        return;
-    };
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        log::warn!("cannot create the meetings folder: {e}");
-        return;
-    }
-    #[cfg(windows)]
-    open_in_explorer(&dir);
-    #[cfg(target_os = "macos")]
-    if let Err(error) = std::process::Command::new("/usr/bin/open")
-        .arg(&dir)
-        .spawn()
-    {
-        log::warn!("cannot open the meetings folder: {error}");
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if let Err(e) = std::process::Command::new("xdg-open")
-        .arg(&dir)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-    {
-        log::warn!("cannot open the meetings folder: {e}");
-    }
-}
-
-#[cfg(windows)]
-fn open_in_explorer(dir: &std::path::Path) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    if let Err(e) = std::process::Command::new("explorer.exe")
-        .arg(dir)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-    {
-        log::warn!("cannot open the meetings folder: {e}");
-    }
 }
 
 #[cfg(test)]

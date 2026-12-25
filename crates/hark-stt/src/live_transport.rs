@@ -15,9 +15,7 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 /// The WebSocket a live session runs over.
 pub type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// Connect a live WebSocket using Hark's post-quantum TLS 1.3 configuration
-/// (256-bit AEADs, `X25519MLKEM768` / `SECP256R1MLKEM768` preferred with
-/// TLS 1.3 fallback, ML-DSA cert verify, and static Mozilla roots).
+/// Connect a live WebSocket with [`hark_crypto::tls::ws_client_config`].
 /// Plain `ws://` targets (local tests) bypass TLS via tungstenite's mode switch.
 pub async fn connect_ws<R>(request: R) -> Result<(Socket, Response), WsError>
 where
@@ -50,6 +48,11 @@ pub fn frame_json(frame: &Message) -> Option<String> {
 
 /// Let the runtime's driver look at the socket once, without a timer.
 ///
+/// Poll reads with `now_or_never` after this turn. Tokio rounds even a
+/// zero-duration timeout up to a 1 ms tick, which can take about 15.6 ms
+/// on Windows. At one drain per 100 ms of audio, empty reads alone could
+/// add 3.9 s to a 25 s replay.
+///
 /// `yield_now` hands the waker to the current_thread scheduler's defer
 /// list, so `block_on` takes its `park_yield` path: one I/O driver turn
 /// with a zero timeout, then the deferred waker fires and this future is
@@ -63,9 +66,8 @@ pub async fn turn_driver() {
 
 /// A new `current_thread` runtime with every driver enabled.
 ///
-/// Each live adapter calls this once and keeps the result to itself, entered
-/// only through `block_on` from the pipeline worker thread. It is a
-/// constructor, not a shared runtime: nothing here is process-wide.
+/// Each live adapter owns one and enters it only through `block_on` from
+/// the pipeline worker thread.
 pub fn current_thread_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()

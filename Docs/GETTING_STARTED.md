@@ -27,7 +27,7 @@ Hark is a native Rust desktop app. Cloud transcription is BYOK by default; the o
 | Requirement | Details |
 |---|---|
 | Rust toolchain | Stable Rust via [rustup](https://rustup.rs), providing `cargo`, `rustfmt`, and `clippy` ([README: Prerequisites](../README.md#prerequisites)) |
-| Minimum Rust version | `1.100`, the workspace floor, which tracks current stable ([Cargo.toml:23-33](../Cargo.toml#L23-L33)) |
+| Minimum Rust version | The workspace requires Rust `1.100` or newer. Use the current stable toolchain to match CI ([Cargo.toml:23-31](../Cargo.toml#L23-L31)). |
 | STT access | A key for Deepgram, OpenAI, Gemini, or another compatible endpoint; not required for live STT when local Primary is selected ([README: Prerequisites](../README.md#prerequisites)) |
 | Platform build tools | Xcode command-line tools on macOS; MSVC on Windows; ALSA, GTK, AppIndicator, X11/XKB, PipeWire, and build packages listed in the README on Linux; `libxdo`/`xdotool` is no longer needed ([README: Prerequisites](../README.md#prerequisites)) |
 
@@ -136,7 +136,7 @@ After setup, Home shows your real shortcut and recent dictations. Pressing your 
 Local development uses the same rustup toolchain called out in Prerequisites: `cargo` for building, `rustfmt` for formatting, and `clippy` for linting ([README.md:61](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L61)).
 
 - Build and run day-to-day with `cargo build` / `cargo run`, the same commands used for a from-source install ([README.md:87-88](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L87-L88)).
-- Debug builds carry line tables for Hark's own crates and no debug info for dependencies, so backtraces keep file and line numbers while the build directory stays small. To step through code in a debugger, build once with `CARGO_PROFILE_DEV_DEBUG=full cargo build` ([Cargo.toml:36-55](../Cargo.toml#L36-L55)).
+- Debug builds carry line tables for Hark's own crates and no debug info for dependencies, so backtraces keep file and line numbers while the build directory stays small. To step through code in a debugger, build once with `CARGO_PROFILE_DEV_DEBUG=full cargo build` ([Cargo.toml:33-52](../Cargo.toml#L33-L52)).
 - This machine is intentionally coding-only: build, test, lint, and typecheck here, then validate the actually-running app, mic permissions, the push-to-talk hotkey, text injection, and notarization/signing, on real macOS and Windows hardware ([README.md:94](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L94)).
 - A change is done when `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, the tests and `npm run check:claude` all pass ([CLAUDE.md:54](../CLAUDE.md#L54), [CLAUDE.md:88-94](../CLAUDE.md#L88-L94)).
 - Coding-agent tooling is indexed in two files: `instructions.md` for skill triggers and `AGENT-REGISTRY.md` for the subagents ([CLAUDE.md:154](../CLAUDE.md#L154)); `CLAUDE.md` says when delegating to one is worth it ([CLAUDE.md:69](../CLAUDE.md#L69)).

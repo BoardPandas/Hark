@@ -60,9 +60,8 @@ fn batch_route(provider: &hark_config::Provider) -> (hark_stt::ProviderKind, Str
     (kind, provider.resolved_model())
 }
 
-/// Map the settings enum onto the STT crate's provider taxonomy (see
-/// [`stt_route`]); OpenAI and any custom endpoint share the OpenAI-compatible
-/// contract.
+/// Dictation uses the adapter and model from [`stt_route`] together with the
+/// endpoint, key and spellbook terms.
 ///
 /// Public because the settings "Test connection" flow builds the exact same
 /// config the pipeline would run with; a passing test therefore validates
@@ -89,9 +88,7 @@ pub fn provider_config(
         model,
         api_key,
         bias_terms: settings.spellbook.terms(),
-        // No settings path selects the batch fused adapter: the Interactions
-        // API prototype is driven by its spike, not by the app. Gemini Live
-        // does its fusing through `live_mode` instead.
+        // App settings select Gemini Live, which uses `live_mode` for cleanup.
         cleanup_instruction: None,
         live_mode: match settings.provider.live_mode {
             hark_config::LiveMode::Verbatim => hark_stt::gemini_live::TranscribeMode::Verbatim,
@@ -137,7 +134,7 @@ pub(crate) fn fallback_config(
 /// whatever Live transcribe says. A 20-30 s chunk is a finished clip with no
 /// hold to overlap, so the realtime model would bill about 3.8x
 /// gpt-transcribe's rate for no latency gain.
-pub(crate) fn meeting_chunk_config(
+pub fn meeting_chunk_config(
     settings: &Settings,
     api_key: String,
 ) -> Result<ProviderConfig, PipelineError> {

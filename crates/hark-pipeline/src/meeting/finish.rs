@@ -187,7 +187,10 @@ fn finish(job: FinishJob) {
         }
     }
 
-    let audio_bytes = dir_bytes(&recorded.dir);
+    let audio_bytes = hark_meeting::storage_fs::dir_bytes(&recorded.dir).unwrap_or_else(|e| {
+        log::warn!("meeting {id}: audio size unavailable at finish ({e}), using 0");
+        0
+    });
     let _ = events.send(MeetingEvent::Finished {
         id: id.clone(),
         audio_bytes,
@@ -199,15 +202,25 @@ fn finish(job: FinishJob) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => log::warn!("meeting {id}: finishing marker not removed ({e})"),
     }
-    let remaining = match protected.lock() {
-        Ok(mut p) => {
-            p.retain(|x| x != &id);
-            p.clone()
-        }
-        Err(_) => Vec::new(),
+    enforce_audio_cap(&protected, &events, Some(&id));
+}
+
+/// Release the completed job, if any, and protect all other recordings
+/// still being processed. An unknown list makes eviction unsafe.
+pub(super) fn enforce_audio_cap(
+    protected: &Mutex<Vec<String>>,
+    events: &Sender<MeetingEvent>,
+    completed: Option<&str>,
+) {
+    let Ok(mut ids) = protected.lock() else {
+        log::warn!("meetings: cannot read protected recordings, skipping audio cap");
+        return;
     };
+    if let Some(id) = completed {
+        ids.retain(|x| x != id);
+    }
     let _ = events.send(MeetingEvent::EnforceAudioCap {
-        protected: remaining,
+        protected: ids.clone(),
     });
 }
 
@@ -251,10 +264,9 @@ fn live_lines(transcript: &Mutex<Transcript>) -> NotesInput {
         return input;
     };
     for s in t.segments() {
-        let to_ms = |x: u64| x * 1000 / hark_meeting::SAMPLE_RATE as u64;
         let channel = u8::from(s.channel == Channel::Them);
         input.push(
-            to_ms(s.start),
+            s.start_ms(),
             SpeakerKey::transcribed(channel, None),
             &s.text,
         );
@@ -408,23 +420,23 @@ fn summarize(settings: &Settings, input: &NotesInput) -> Result<hark_voice::Meet
     .map_err(|e| e.to_string())
 }
 
-/// Bytes of the files in a meeting's directory (the audio it keeps on disk).
-fn dir_bytes(dir: &Path) -> u64 {
-    std::fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|e| e.metadata().ok())
-                .filter(|m| m.is_file())
-                .map(|m| m.len())
-                .sum()
-        })
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_poisoned_protection_list_prevents_eviction() {
+        let protected = Mutex::new(vec!["uploading".to_string()]);
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = protected.lock().unwrap();
+            panic!("simulate a failed worker holding the protection list");
+        });
+        assert!(protected.is_poisoned());
+        let (events, rx) = std::sync::mpsc::channel();
+        enforce_audio_cap(&protected, &events, None);
+        enforce_audio_cap(&protected, &events, Some("completed"));
+        assert!(rx.try_recv().is_err());
+    }
 
     fn seg(channel: u8, speaker: Option<u32>, start_ms: u64, text: &str) -> LiveSegment {
         LiveSegment {

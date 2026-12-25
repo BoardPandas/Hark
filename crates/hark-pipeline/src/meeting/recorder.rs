@@ -162,7 +162,7 @@ impl Recorder {
         id: String,
         dir: PathBuf,
         mic_device: Option<String>,
-        loopback: Option<LoopbackTarget>,
+        loopback: LoopbackTarget,
         echo_cancellation: bool,
         live: Option<Sender<LiveJob>>,
         chunk: ChunkParams,
@@ -193,10 +193,8 @@ impl Recorder {
                 None
             }
         };
-        let them = match loopback
-            .map(|target| hark_audio::start_process_loopback(target, RING_SECONDS))
-        {
-            Some(Ok((handle, consumer))) => {
+        let them = match hark_audio::start_process_loopback(loopback, RING_SECONDS) {
+            Ok((handle, consumer)) => {
                 let rate = handle.sample_rate();
                 let spool = SpoolWriter::create_with_key(&dir.join(THEM_FILE), audio_key.as_ref())
                     .map_err(|e| format!("cannot create the system-audio recording: {e}"))?;
@@ -209,13 +207,12 @@ impl Recorder {
                     chunker(),
                 )?)
             }
-            Some(Err(e)) => {
+            Err(e) => {
                 notices.push(format!(
                     "Other people's audio cannot be captured ({e}); recording your microphone only."
                 ));
                 None
             }
-            None => None,
         };
         if me.is_none() && them.is_none() {
             return Err(notices.join(" "));
@@ -334,19 +331,14 @@ impl Recorder {
     /// transcriber finish its queue and exit.
     pub fn stop(mut self) -> io::Result<Recorded> {
         self.drain(true)?;
-        let mut samples = [0u64; 2];
         // Tracks that closed early still have their spool on disk.
-        for (i, name) in [ME_FILE, THEM_FILE].into_iter().enumerate() {
-            if samples[i] == 0 {
-                samples[i] = spool_samples(&self.dir.join(name), self.audio_key.as_ref());
-            }
-        }
-        self.live = None;
+        let [me_samples, them_samples] = [ME_FILE, THEM_FILE]
+            .map(|name| spool_samples(&self.dir.join(name), self.audio_key.as_ref()));
         Ok(Recorded {
             id: self.id,
             dir: self.dir,
-            me_samples: samples[0],
-            them_samples: samples[1],
+            me_samples,
+            them_samples,
         })
     }
 }

@@ -80,11 +80,6 @@ pub struct PipelineController {
 }
 
 impl PipelineController {
-    #[cfg(test)]
-    pub fn new(storage: Option<Sender<StorageCmd>>) -> Self {
-        Self::with_last_text(storage, None)
-    }
-
     pub fn with_last_text(storage: Option<Sender<StorageCmd>>, last_text: Option<String>) -> Self {
         PipelineController {
             listener: None,
@@ -126,9 +121,7 @@ impl PipelineController {
         self.handle.is_some()
     }
 
-    /// The live mic-level meter, or `None` while the pipeline is stopped. The
-    /// recording overlay reads it every frame to drive its audio-reactive
-    /// pulse; the `Arc` is cheap to clone into the overlay's paint closure.
+    /// The live mic-level meter, or `None` while the pipeline is stopped.
     pub fn level_meter(&self) -> Option<Arc<LevelMeter>> {
         self.level.clone()
     }
@@ -246,12 +239,7 @@ impl PipelineController {
                 self.feedback = Some(feedback);
                 self.status = PipelineStatus::Idle;
             }
-            Err(e) => {
-                self.status = PipelineStatus::Stopped {
-                    detail: e.to_string(),
-                    key_related: false,
-                };
-            }
+            Err(e) => self.mark_stopped(e.to_string()),
         }
     }
 
@@ -358,12 +346,6 @@ impl PipelineController {
             (Some(_), None) => self.recovery.pipeline_stopped(),
             (None, _) => {}
         }
-    }
-
-    /// The shared slot behind the History banner.
-    #[cfg(test)]
-    fn recovery(&self) -> &Recovery {
-        &self.recovery
     }
 }
 
@@ -488,8 +470,6 @@ fn next_status(event: PipelineEvent) -> Option<PipelineStatus> {
         PipelineEvent::Recording => PipelineStatus::Recording,
         PipelineEvent::Processing => PipelineStatus::Processing,
         PipelineEvent::LoadingLocalModel => PipelineStatus::LoadingModel,
-        // CP4 forwards the record to the storage thread; for now reaching
-        // Idle is the whole story the footer needs.
         PipelineEvent::Injected(_) | PipelineEvent::PastedLast | PipelineEvent::Cancelled => {
             PipelineStatus::Idle
         }

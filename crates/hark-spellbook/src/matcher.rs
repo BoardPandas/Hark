@@ -28,13 +28,9 @@ pub(crate) struct Codes {
 
 /// Fold a word into the ASCII subset Double Metaphone is defined over.
 ///
-/// **Nothing non-ASCII may reach rphonetic.** rphonetic 4.0.0 indexes its
-/// input by byte while assuming one char is one byte, so a multi-byte
-/// character can put a slice boundary inside a character and panic
-/// (`double_metaphone.rs:234`, "byte index N is not a char boundary"). That
-/// panic killed the pipeline worker thread outright, which left the app stuck
-/// on "Processing…" until it was force-quit — and the trigger was as ordinary
-/// as the word "it's", because cleanup models write a typographic apostrophe.
+/// **Only pass ASCII to rphonetic.** Its byte slicing can panic on a
+/// multibyte character such as the apostrophe in `it’s`, taking down the
+/// pipeline worker.
 ///
 /// Typographic punctuation folds to its ASCII twin rather than being dropped,
 /// so `it’s` from a cleanup model encodes exactly as `it's` typed by hand:
@@ -218,9 +214,7 @@ fn word_matches(word: &TermWord, token: &Token, token_codes: &Codes, min_jw: f64
 /// token window, ignoring phonetic codes entirely. Powers the "you were
 /// close" hint in the Invocations test panel; never a matching decision.
 pub(crate) fn window_similarity(entry: &TermEntry, tokens: &[Token]) -> f64 {
-    if entry.words.is_empty() || entry.words.len() != tokens.len() {
-        return 0.0;
-    }
+    debug_assert_eq!(entry.words.len(), tokens.len());
     let total: f64 = entry
         .words
         .iter()

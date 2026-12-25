@@ -6,8 +6,7 @@
 set -e
 
 if [ "$1" = "configure" ]; then
-    # Load uinput now so a user who installs and immediately runs Hark does
-    # not hit "/dev/uinput does not exist".
+    # The udevadm trigger below needs a device registered with the kernel.
     modprobe uinput >/dev/null 2>&1 || true
     # Apply 70-hark-uinput.rules to the node that already exists.
     udevadm control --reload-rules >/dev/null 2>&1 || true

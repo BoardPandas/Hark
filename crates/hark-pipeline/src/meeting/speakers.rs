@@ -10,13 +10,10 @@
 
 use super::{LiveSegment, MeetingEvent};
 use hark_config::{CleanupKeySource, CleanupResolution, Settings, VoiceName};
-use hark_meeting::speakers::{guess_local, validate, Candidate, Guess, NameLine};
+use hark_meeting::speakers::{guess_local, validate, Candidate, Guess, NameLine, NAME_MAX_CHARS};
 use hark_meeting::{default_label, SpeakerKey};
 use hark_voice::{RawGuess, SummaryConfig, SummaryError};
 use std::sync::mpsc::Sender;
-
-/// The settings field and every rename share this cap.
-const YOUR_NAME_MAX_CHARS: usize = 40;
 
 /// A name for the storage worker. `guess` rows never overwrite a user's
 /// name; the "Your name" row is the user's own. Carries a name: no `Debug`.
@@ -134,7 +131,7 @@ fn names_for(
         .your_name
         .trim()
         .chars()
-        .take(YOUR_NAME_MAX_CHARS)
+        .take(NAME_MAX_CHARS)
         .collect();
     let mut names = Vec::new();
     if !your_name.is_empty() {

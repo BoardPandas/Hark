@@ -20,7 +20,6 @@ pub(super) fn transcribe_clip(
     live_failed: bool,
     may_retry: bool,
 ) -> Result<Outcome, SttError> {
-    let events = worker.events.clone();
     let mode = worker
         .local
         .as_ref()
@@ -32,7 +31,7 @@ pub(super) fn transcribe_clip(
         wav,
         local: worker.local.as_mut(),
         samples,
-        events: &events,
+        events: &worker.events,
         may_retry,
         control: &worker.control,
     };

@@ -258,16 +258,14 @@ int32_t hark_mac_audio_snapshot(void *context, HarkProcess process, HarkWindow w
         }
         // Window titles are privacy-sensitive: examine only in memory and
         // never emit them to logs. Without OS permission titles are omitted.
-        if (window) {
-            CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
-            for (NSDictionary *item in (__bridge NSArray *)list) {
-                NSString *title = item[(id)kCGWindowName];
-                if (!title.length) continue;
-                NSString *identifier = app_id([item[(id)kCGWindowOwnerPID] intValue]);
-                if (identifier) window(context, identifier.UTF8String, title.UTF8String);
-            }
-            if (list) CFRelease(list);
+        CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
+        for (NSDictionary *item in (__bridge NSArray *)list) {
+            NSString *title = item[(id)kCGWindowName];
+            if (!title.length) continue;
+            NSString *identifier = app_id([item[(id)kCGWindowOwnerPID] intValue]);
+            if (identifier) window(context, identifier.UTF8String, title.UTF8String);
         }
+        if (list) CFRelease(list);
         return noErr;
     }
 }

@@ -5,7 +5,7 @@
 //! Guard (plan §4.9 rule 7): only a directory that is a direct, real (not
 //! symlinked) child of `<data_dir>/meetings/` and is named by a meeting id the
 //! database knows can be deleted. Anything else under `meetings/` is reported
-//! as stray and never deleted. Deletions are logged by id and size only.
+//! as stray and never deleted. Callers log deletions by id and size only.
 
 use std::fs;
 use std::io;
@@ -76,19 +76,18 @@ pub fn delete_audio(meetings_dir: &Path, id: &str, known_ids: &[&str]) -> io::Re
     let bytes = dir_bytes(&target)?;
     // remove_dir_all removes symlinks inside, never what they point at.
     fs::remove_dir_all(&target)?;
-    log::info!("meeting {id}: audio deleted ({bytes} bytes)");
     Ok(bytes)
 }
 
-/// A meeting id usable as one path component: no separators, no `.`/`..`,
-/// nothing a Windows path would reinterpret.
-fn is_plain_id(id: &str) -> bool {
+/// Check the id for separators, drive prefixes and dot components. Callers
+/// still need to check the actual directory before uploading or deleting.
+pub fn is_plain_id(id: &str) -> bool {
     !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\\', ':', '\0'])
 }
 
-/// Total size of the regular files under `dir`. Symlinks are neither
-/// followed nor counted: their targets are not the meeting's audio.
-fn dir_bytes(dir: &Path) -> io::Result<u64> {
+/// Total size of regular files under `dir`, skipping symlink entries.
+/// Return the first I/O error instead of reporting a partial size.
+pub fn dir_bytes(dir: &Path) -> io::Result<u64> {
     let mut total = 0;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;

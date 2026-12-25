@@ -321,12 +321,7 @@ impl Scheduler {
         } else {
             self.retry(id, &dir, pending);
         }
-        if let Ok(mut ids) = self.protected.lock() {
-            ids.retain(|x| x != id);
-            let _ = self.events.send(MeetingEvent::EnforceAudioCap {
-                protected: ids.clone(),
-            });
-        }
+        super::finish::enforce_audio_cap(&self.protected, &self.events, Some(id));
     }
 
     fn retry(&mut self, id: &str, dir: &Path, pending: Pending) {

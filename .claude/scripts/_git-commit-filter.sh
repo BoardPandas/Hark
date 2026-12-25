@@ -5,11 +5,7 @@
 #   read_hook_input                 # sets HOOK_COMMAND from stdin
 #   is_git_commit || exit 0
 #
-# Why this exists as a helper rather than four copies: the four commit hooks had
-# four slightly different inline filters, and the one that drifted (a missing
-# ">&2") went unnoticed for months. One definition, one place to fix.
-
-# JSON extraction lives in _json-parser.sh for the same reason, one level down.
+# Keep commit detection and JSON extraction shared so hooks cannot silently diverge.
 . "$(dirname "${BASH_SOURCE[0]}")/_json-parser.sh"
 
 # Reads the hook's JSON payload from stdin and sets:
@@ -34,11 +30,7 @@ read_hook_input() {
   # `echo "hi" && git commit` truncates to `echo ` and the gate stops blocking.
   # Under-eager is the one direction this hook cannot afford.
   #
-  # Handing over the whole payload -- what this did before -- is not a fallback
-  # either. is_git_commit strips quoted regions, and in raw JSON the command IS
-  # a quoted region, so it strips to nothing and never matches. That fallback
-  # was itself dead; it just had no way to show it while the parser branch was
-  # also dead.
+  # The matcher strips quoted regions, including the entire command in raw JSON.
   if [ -z "$HOOK_COMMAND" ]; then
     HOOK_COMMAND=$(json_field_greedy "$HOOK_INPUT" command)
   fi
@@ -97,12 +89,8 @@ noglob_pop() {
 # grouping (`{ git commit; }`, `if git commit; then`, `! git commit`) and the
 # plain precommand wrappers (`time git commit`, `env X=1 git commit`).
 #
-# Every walker below that tracks a command position asks this one question, so
-# they cannot disagree about it. They did: none of them knew these words, so
-# `{ git commit -m x; }` was not a commit at all to is_git_commit and the gate
-# silently never fired -- the unsafe direction. Teaching only one walker is no
-# better: the gate then fires, and judges the target repo or the opt-out from a
-# different reading of the same command.
+# Every walker must agree on these prefixes or the gate can miss the command,
+# check the wrong repository or misread the opt-out.
 #
 # A wrapper's own flags (`env -i`, `time -p`, `exec -a name`) are not modelled.
 # The walk reads them as arguments and misses that commit rather than guess.
@@ -226,7 +214,7 @@ tokenize_command() {
 
 # Resolves $2 as a directory relative to $1. Fails on anything whose value this
 # process cannot know -- a substitution, `cd -`, a bare `cd` -- because a guessed
-# directory is worse than no directory: see commit_target_dir.
+# directory is worse than no directory. See git_target_dir.
 #
 # `C:\...` and `C:/...` are absolute too. The payload's cwd arrives in that form
 # on Windows, and so does any path copied out of it into a `cd`.
@@ -241,21 +229,13 @@ resolve_dir() {
   esac
 }
 
-# The directory the `git commit` in HOOK_COMMAND will actually run in: the
-# payload's cwd, moved by a `cd`/`pushd` earlier in the command and by git's own
-# -C. Fails when that cannot be determined.
-#
-# Neither the hook process's $PWD nor the payload's cwd alone is enough. `cd
-# /other/repo && git commit` and `git -C /other/repo commit` retarget the command
-# without moving either, and used to be judged against the session's CHANGELOG.md
-# instead -- blocking a clean cross-repo commit and waving through a dirty one.
+# Resolve the directory for git subcommand $1 (commit or push). Start at the
+# payload's cwd and account for earlier cd/pushd commands and Git's -C flags.
+# Neither the hook's cwd nor the payload's cwd alone covers cross-repo commands.
 # (LL-G kb/claude-code/hook-cwd-is-not-the-commit-target-repo.md)
 #
 # Failure means ALLOW, not block. A gate that refuses commits in repos it cannot
 # even see gets bypassed wholesale, and it takes the changelog check with it.
-commit_target_dir() { git_target_dir commit; }
-
-# The same resolution for any subcommand: `git_target_dir push`.
 git_target_dir() {
   local want=$1 base=${HOOK_CWD:-$PWD} tok state curdir gitdir found depth
   local -a saved
@@ -338,7 +318,7 @@ git_target_dir() {
 # repo again, and nothing would say so.
 #
 # Call it after is_git_commit and before any git query. Callers treat failure as
-# allow (see commit_target_dir). $1 names the subcommand whose target counts
+# allow (see git_target_dir). $1 names the subcommand whose target counts
 # (default: commit).
 anchor_to_repo_root() {
   local target root
@@ -380,11 +360,8 @@ is_changelog_exempt() {
 #   { SKIP_CHANGELOG=1 git commit -m x; }     -> exempt
 #   git commit -m "SKIP_CHANGELOG=1 someday"  -> NOT exempt (quoted, so not a command)
 #
-# Reading only the hook process's own $SKIP_CHANGELOG is not enough, and that is
-# not a nicety: the harness spawns the hook itself, so a variable set on the Bash
-# tool's command line never reaches it. The documented bypass -- the one the
-# block message tells the user to reach for -- did nothing at all, and the commit
-# stayed blocked with no way out short of deleting the hook.
+# The harness spawns this hook, so assignments on the Bash command line never
+# reach the hook's environment. Read the prefix from the command text.
 # (LL-G kb/claude-code/hook-does-not-inherit-command-env.md)
 command_sets_skip_changelog() {
   local tok state result

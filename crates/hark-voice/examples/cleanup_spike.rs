@@ -1,19 +1,19 @@
-//! Phase 3 CP0 cleanup model spike (tasks/2026-07-16-phase3-voices.md).
+//! Cleanup model probe.
 //!
 //! For each candidate chat model whose provider key is configured via env
 //! (`OPENAI_API_KEY`): rewrite fixture transcripts per voice
 //! prompt (eyeball quality), measure warm latency (N runs, p50/p95), report
 //! token usage vs our derived `max_completion_tokens` (reasoning headroom),
-//! and run the verification drills the plan calls out: GPT-5 temperature
-//! rejection, `reasoning_effort` acceptance on gpt-5-nano, the `{"error":...}`
+//! and check GPT-5 temperature rejection, `reasoning_effort` acceptance
+//! on gpt-5-nano, the `{"error":...}`
 //! envelope on forced 400/401, and `is_timeout()`/`is_connect()`
 //! classification on the buffered-JSON transport path.
 //!
 //! Knobs: `SPIKE_RUNS` (default 10), `SPIKE_DELAY_MS` between timed runs
 //! (default 0), `SPIKE_SKIP_DRILLS=1`.
 //!
-//! Voice prompts come from `hark_voice`'s real assembly (CP2), so the spike
-//! measures exactly what the adapter sends; wording is tuned there.
+//! The probe uses the adapter's prompt assembly. Its candidate models are
+//! separate from the defaults in `hark-config/src/voice.rs`.
 
 use hark_stt::metrics::{contains_term, LatencyTally};
 use hark_stt::shared_client;
@@ -195,7 +195,7 @@ fn main() {
     };
     let r = &report;
 
-    r.say("=== Hark Phase 3 CP0 cleanup spike: BYOK chat models ===");
+    r.say("=== Hark cleanup model probe ===");
     if arms.is_empty() {
         r.say("provider openai: skipped (no OPENAI_API_KEY set)");
         r.say("no providers configured; set at least one key and re-run.");
@@ -409,7 +409,6 @@ fn main() {
         )),
         None => r.say("no latency data collected; configure at least one provider key."),
     }
-    r.say("CP0 exit: pin §2.4 default models/presets in tasks/2026-07-16-phase3-voices.md from these measurements and record the spike verdict there.");
     r.say("key-leak self-check: OK (no configured key appeared in any report line)");
 }
 

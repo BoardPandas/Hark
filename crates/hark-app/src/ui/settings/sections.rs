@@ -1,7 +1,7 @@
 //! Settings navigation and grouped surfaces. The draft belongs to SettingsPage,
 //! so moving between sections never discards a field or re-seeds its buffer.
 
-use super::{capture, cleanup, form, hotkey, preferences, stt_card, updates, SettingsPage};
+use super::{cleanup, form, hotkey, preferences, stt_card, updates, SettingsPage};
 use crate::meeting::MeetingController;
 use crate::storage::StorageHandle;
 use crate::{pipeline::PipelineController, theme, update::Updater};
@@ -80,10 +80,8 @@ impl SettingsPage {
         self.hotkey.cancel(pipeline);
     }
 
-    pub(super) fn navigation(&mut self, ui: &mut Ui, pipeline: &mut PipelineController) {
-        let previous = self.section;
+    pub(super) fn navigation(&mut self, ui: &mut Ui) {
         for section in Section::ALL {
-            // Hide meetings where native capture is unavailable.
             if section == Section::Meetings && !hark_pipeline::meeting::meetings_supported() {
                 continue;
             }
@@ -93,9 +91,6 @@ impl SettingsPage {
             if theme::nav_button(ui, label, self.section == section).clicked() {
                 self.section = section;
             }
-        }
-        if previous == Section::Audio && self.section != previous {
-            self.leave(pipeline);
         }
     }
 
@@ -108,6 +103,10 @@ impl SettingsPage {
         meetings: &MeetingController,
         storage: Option<&StorageHandle>,
     ) {
+        // Check after navigation so a section click disarms the hook this frame.
+        if self.section != Section::Audio {
+            self.leave(pipeline);
+        }
         egui::ScrollArea::vertical()
             .id_salt(("settings-section", self.section))
             .auto_shrink([false, false])
@@ -192,9 +191,7 @@ impl SettingsPage {
 
     pub(super) fn audio_section(&mut self, ui: &mut Ui, pipeline: &mut PipelineController) {
         theme::card(ui, |ui| {
-            if let capture::HotkeyAction::StartRequested(target) =
-                hotkey::section(ui, &mut self.draft, &mut self.hotkey, pipeline)
-            {
+            if let Some(target) = hotkey::section(ui, &mut self.draft, &mut self.hotkey, pipeline) {
                 self.hotkey.begin(target, ui.ctx(), pipeline);
             }
         });

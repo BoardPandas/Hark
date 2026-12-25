@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 mod guess;
-pub use guess::{guess_local, validate, Candidate, Guess, NameLine};
+pub use guess::{guess_local, validate, Candidate, Guess, NameLine, NAME_MAX_CHARS};
 
 /// The high bit Gemini's final pass sets on a window-encoded speaker id
 /// (`hark_stt::meeting_gemini::WINDOW_SPEAKER_BIT`): `window << 10 | speaker`.
@@ -126,8 +126,6 @@ pub struct Person {
 struct Entry {
     key: SpeakerKey,
     label: String,
-    /// Before merging by name.
-    own_slot: usize,
     /// Lines currently shown as this key.
     lines: usize,
 }
@@ -203,27 +201,18 @@ impl Roster {
             .into_iter()
             .chain(extra)
             .chain(orphans)
-            .enumerate()
-            .map(|(own_slot, key)| Entry {
+            .map(|key| Entry {
                 key,
                 label: named.remove(&key).unwrap_or_else(|| default_label(key)),
-                own_slot,
                 lines: lines.get(&key).copied().unwrap_or(0),
             })
             .collect();
 
         let mut first_slot: HashMap<String, usize> = HashMap::new();
         let mut slots = HashMap::new();
-        for e in &entries {
-            // Me is always slot 0, and no one else ever takes it.
-            let slot = if e.key == SpeakerKey::Me {
-                0
-            } else {
-                *first_slot.entry(merge_name(&e.label)).or_insert(e.own_slot)
-            };
-            if e.key == SpeakerKey::Me {
-                first_slot.entry(merge_name(&e.label)).or_insert(0);
-            }
+        // Me is first, so keys sharing Me's name also take slot zero.
+        for (i, e) in entries.iter().enumerate() {
+            let slot = *first_slot.entry(merge_name(&e.label)).or_insert(i);
             slots.insert(e.key, slot);
         }
         Roster { entries, slots }
@@ -238,10 +227,7 @@ impl Roster {
     /// The color slot: 0 for Me, the earliest merged slot otherwise. A key
     /// this roster never saw gets the next unused slot, never Me's.
     pub fn slot(&self, key: SpeakerKey) -> usize {
-        match key {
-            SpeakerKey::Me => 0,
-            _ => self.slots.get(&key).copied().unwrap_or(self.entries.len()),
-        }
+        self.slots.get(&key).copied().unwrap_or(self.entries.len())
     }
 
     /// The menu: Me, then one entry per person in slot order. Two keys with
@@ -260,7 +246,6 @@ impl Roster {
                 }),
             }
         }
-        people.sort_by_key(|p| p.slot);
         people
     }
 
@@ -455,11 +440,6 @@ mod tests {
             [0, 1, 2].map(|k| after.slot(SpeakerKey::Diarized(k))),
             [1, 2, 3]
         );
-        // The derived slot is not constant across keys.
-        assert_ne!(
-            after.slot(SpeakerKey::Diarized(0)),
-            after.slot(SpeakerKey::Diarized(1))
-        );
     }
 
     #[test]
@@ -538,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn naming_someone_like_me_never_takes_slot_zero() {
+    fn naming_someone_like_me_shares_slot_zero() {
         let r = roster(
             &[(0, None, None), (1, Some(0), None)],
             &[("me", "Chaz"), ("them:0", "chaz")],

@@ -16,23 +16,9 @@
 #                                 this is here for the runtime .so, not
 #                                 for headers -- libappindicator-sys has
 #                                 no build script)
-#   libxkbcommon-dev, libx11-dev  dlopened by winit's xkbcommon-dl/x11-dl
-#   cmake                         aws-lc-sys compiles AWS-LC through it,
-#                                 reached via rustls -> reqwest. That is
-#                                 the cloud STT path, so
-#                                 --no-default-features does not avoid it
-#   clang                         NOT load-bearing: aws-lc-sys's bindgen
-#                                 is an optional dependency, nothing in
-#                                 Cargo.lock enables it, and cc picks gcc
-#                                 regardless. Kept only so this leg, the
-#                                 Arch container and the PKGBUILD's
-#                                 makedepends are the same toolchain
-# This pair read "sherpa-onnx builds its native engine" until 0.36.4, and
-# that was wrong in both directions: sherpa-onnx-sys (1.13.4, and still
-# 2.0.1) has no cmake path at all (it only downloads and unpacks a
-# prebuilt archive), while the crate that does need cmake is on the path
-# every cloud transcription takes. It cost an afternoon in the PKGBUILD,
-# where the same two were missing from makedepends.
+#   libxkbcommon-dev, libx11-dev  enigo links libxkbcommon and winit uses X11
+#   cmake                         builds AWS-LC for rustls
+#   clang                         PipeWire and libspa generate bindings with libclang
 #
 # NOT here: libxdo-dev. muda dropped libxdo in 0.21 (tray-icon 0.26), so
 # nothing links it; verified with objdump -p on hark-app.

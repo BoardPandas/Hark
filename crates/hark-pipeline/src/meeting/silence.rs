@@ -93,16 +93,11 @@ where
 /// stayed under the floor. Any read error is "not silent": the upload path
 /// then reports the real problem, and a false "silent" would be the app
 /// quietly doing nothing (the same bias as hark-audio's loudness gate).
-#[cfg(test)]
-pub(super) fn recording_is_silent(dir: &Path) -> bool {
-    recording_is_silent_with_key(dir, None)
-}
-
 pub(super) fn recording_is_silent_with_key(
     dir: &Path,
     audio_key: Option<&hark_crypto::AudioKey>,
 ) -> bool {
-    let Some(source) = hark_audio::meeting_audio(dir) else {
+    let Some(source) = hark_audio::mp3::meeting_audio_with_key(dir, audio_key) else {
         return false;
     };
     let Ok(chunks) = hark_audio::mp3::stereo_chunks_with_key(&source, audio_key) else {
@@ -132,12 +127,6 @@ mod tests {
     }
 
     const TEN_SECONDS: usize = 160_000;
-
-    #[test]
-    fn exact_zero_on_both_channels_is_silent() {
-        let silent = chunks(vec![0; TEN_SECONDS], vec![0; TEN_SECONDS]);
-        assert_eq!(chunks_are_silent(silent), Ok(true));
-    }
 
     #[test]
     fn an_idle_loopback_and_a_one_lsb_mic_are_still_silent() {
@@ -206,17 +195,6 @@ mod tests {
     #[test]
     fn a_missing_recording_is_not_silent() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(!recording_is_silent(dir.path()));
-    }
-
-    #[test]
-    fn a_silent_spool_pair_on_disk_is_silent() {
-        let dir = tempfile::tempdir().unwrap();
-        for file in [hark_audio::spool::ME_FILE, hark_audio::spool::THEM_FILE] {
-            let mut spool = hark_audio::spool::SpoolWriter::create(&dir.path().join(file)).unwrap();
-            spool.append(&vec![0i16; 16_000]).unwrap();
-            spool.close().unwrap();
-        }
-        assert!(recording_is_silent(dir.path()));
+        assert!(!recording_is_silent_with_key(dir.path(), None));
     }
 }

@@ -18,8 +18,7 @@ pub struct History {
 impl Default for History {
     fn default() -> Self {
         History {
-            // Retention defaults confirmed with the user 2026-07-16:
-            // 1,000 entries or 90 days, whichever prunes first.
+            // Whichever cap is reached first triggers pruning.
             capture: true,
             max_entries: 1_000,
             max_age_days: 90,

@@ -140,22 +140,11 @@ fn migration_007_copies_renames_as_user_names_and_keeps_the_old_table() {
     drop(store);
 
     let conn = rusqlite::Connection::open(&db_path).unwrap();
+    // What a build rolled back to 006 reads still works on a 007 database.
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    // 008 (entries.delivered) and 009 (store_meta) apply on top of the 007
-    // this test is about.
     assert_eq!(version, 9);
-    let types: (String, String, String) = conn
-        .query_row(
-            "SELECT typeof(speaker_key), typeof(source), typeof(evidence_ms) \
-             FROM meeting_speaker_names WHERE display_name = 'Sam'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(types, ("text".into(), "text".into(), "null".into()));
-    // What a build rolled back to 006 reads still works on a 007 database.
     let kept: Vec<(i64, String)> = conn
         .prepare("SELECT speaker, display_name FROM meeting_speakers WHERE meeting_id = 'old' ORDER BY speaker")
         .unwrap()
@@ -164,15 +153,17 @@ fn migration_007_copies_renames_as_user_names_and_keeps_the_old_table() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(kept, [(2, "Dana".to_string()), (gemini, "Sam".to_string())]);
-    let old_query: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM (SELECT start_ms, end_ms, channel, speaker, text \
-             FROM meeting_segments WHERE meeting_id = 'old' ORDER BY start_ms, channel)",
-            [],
-            |r| r.get(0),
-        )
+    let old_query = conn.prepare(
+        "SELECT start_ms, end_ms, channel, speaker, text FROM meeting_segments \
+         WHERE meeting_id = 'old' ORDER BY start_ms, channel",
+    );
+    let rows = old_query
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(4))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
         .unwrap();
-    assert_eq!(old_query, 3);
+    assert_eq!(rows.len(), 3);
     drop(conn);
 
     // Reopening does not run 007 twice (CREATE TABLE would fail if it did).
@@ -196,7 +187,13 @@ fn a_name_is_set_replaced_and_cleared_per_key() {
         ]
     );
     store.set_speaker_name("m", "me", "   ").unwrap();
-    assert_eq!(detail(&store, "m").speakers.len(), 2);
+    assert_eq!(
+        names(&detail(&store, "m")),
+        [
+            row("added:0", "Pat", false, None),
+            row("them:1", "Dana R", false, None),
+        ]
+    );
     // Two people with the same name stay two rows: keyed by key.
     store.set_speaker_name("m", "them:0", "Dana R").unwrap();
     assert_eq!(detail(&store, "m").speakers.len(), 3);
@@ -428,18 +425,30 @@ fn a_failed_reprocess_rolls_back_names_overrides_stamp_and_notes_together() {
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER reject_replacement BEFORE INSERT ON meeting_segments \
+             WHEN NEW.text = 'reject' \
              BEGIN SELECT RAISE(ABORT, 'fixture failure'); END;",
         )
         .unwrap();
-    assert!(store
-        .reprocess_meeting_segments("m", &[segment(0, 1, None, "bad")], Some("{\"baked\":1}"))
-        .is_err());
+    let error = store
+        .reprocess_meeting_segments(
+            "m",
+            &[
+                segment(0, 1, None, "bad"),
+                segment(1_000, 1, None, "reject"),
+            ],
+            Some("{\"baked\":1}"),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("fixture failure"));
     let d = detail(&store, "m");
     assert_eq!(names(&d), [row("me", "Chaz", false, None)]);
     assert_eq!(d.notes_stale_ms, Some(5_000));
     assert_eq!(d.notes_json.as_deref(), Some("{\"tokens\":true}"));
     assert_eq!(d.segments.len(), 3);
+    assert_eq!(d.segments[2].text, "hey");
     assert_eq!(d.segments[2].speaker_override.as_deref(), Some("me"));
+    assert_eq!(store.meetings(Some("hey")).unwrap().len(), 1);
+    assert!(store.meetings(Some("bad")).unwrap().is_empty());
 }
 
 #[test]

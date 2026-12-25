@@ -1,8 +1,8 @@
 //! Linux probe for [`crate::detect`]: who holds the microphone right now,
 //! which processes own a meeting-titled window, and the process list for
 //! resolving a loopback target. Glue only; the decisions are in `detect`.
-//! Live facts are verified with `examples/detect_smoke.rs`; tests exercise
-//! isolated transport failures and window-enumeration fixtures.
+//! Verify live facts with `examples/detect_smoke.rs`. The shared PipeWire
+//! timeout and disconnect tests live in `hark-audio`'s loopback module.
 //!
 //! Microphone use comes from PipeWire's graph: an application holding the mic
 //! open is a `Stream/Input/Audio` node, and it exists exactly as long as the
@@ -23,6 +23,8 @@
 //! detect everywhere) — a documented platform difference, not a silent gap.
 
 use crate::detect::{MicApp, MicUse, Proc, Snapshot, BROWSERS};
+use hark_audio::loopback::roundtrip;
+use pipewire::{core::CoreRc, main_loop::MainLoopRc, registry::RegistryRc};
 use std::cell::RefCell;
 use std::io;
 use std::rc::Rc;
@@ -63,12 +65,10 @@ type HeldNodes = Rc<
     >,
 >;
 
-/// One app's open microphone: a live `Stream/Input/Audio` node.
-fn mic_users() -> io::Result<Vec<MicUse>> {
+fn connect() -> io::Result<(MainLoopRc, CoreRc, RegistryRc)> {
     pipewire::init();
     let err = |what: &str, e: pipewire::Error| io::Error::other(format!("{what}: {e}"));
-    let mainloop = pipewire::main_loop::MainLoopRc::new(None)
-        .map_err(|e| err("cannot create the PipeWire loop", e))?;
+    let mainloop = MainLoopRc::new(None).map_err(|e| err("cannot create the PipeWire loop", e))?;
     let context = pipewire::context::ContextRc::new(&mainloop, None)
         .map_err(|e| err("cannot create the PipeWire context", e))?;
     let core = context
@@ -77,6 +77,28 @@ fn mic_users() -> io::Result<Vec<MicUse>> {
     let registry = core
         .get_registry_rc()
         .map_err(|e| err("cannot get the registry", e))?;
+    Ok((mainloop, core, registry))
+}
+
+fn mic_app(
+    pid: &str,
+    binary: &str,
+    node_name: &str,
+    self_pid: &str,
+    self_binary: Option<&str>,
+) -> Option<MicApp> {
+    // Hark's own loopback captures are Stream/Input nodes too.
+    if pid == self_pid || (!binary.is_empty() && binary.rsplit('/').next() == self_binary) {
+        return None;
+    }
+    // Protocol-native clients may only have a session-manager node name.
+    let name = if binary.is_empty() { node_name } else { binary };
+    (!name.is_empty()).then(|| MicApp::Desktop(name.to_owned()))
+}
+
+/// One app's open microphone: a live `Stream/Input/Audio` node.
+fn mic_users() -> io::Result<Vec<MicUse>> {
+    let (mainloop, core, registry) = connect()?;
 
     // The bound nodes' info events carry the owning app; the users list is
     // filled as they arrive during the roundtrips below.
@@ -113,112 +135,38 @@ fn mic_users() -> io::Result<Vec<MicUse>> {
             let l = node
                 .add_listener_local()
                 .info(move |info| {
-                    let props = info.props();
-                    let get = |k: &str| props.and_then(|p| p.get(k)).unwrap_or("").to_string();
-                    // Hark's own loopback captures are Stream/Input nodes;
-                    // they must never read as somebody's meeting.
-                    if get("application.process.id") == self_pid {
+                    let Some(props) = info.props() else {
                         return;
-                    }
-                    let binary = get("application.process.binary");
-                    if !binary.is_empty() {
-                        if let Some(own) = self_binary.as_deref() {
-                            if binary.rsplit('/').next() == Some(own) {
-                                return;
-                            }
-                        }
-                        let app = MicApp::Desktop(binary);
-                        if !users.borrow().iter().any(|u| u.app.id() == app.id()) {
-                            users.borrow_mut().push(MicUse {
-                                app,
-                                in_use: true,
-                                capture_endpoints: Vec::new(),
-                            });
-                        }
-                    } else {
-                        // No binary prop (rare, protocol-native clients):
-                        // the node name is the app name the session manager
-                        // derived, e.g. "firefox".
-                        let name = get("node.name");
-                        if !name.is_empty() {
-                            let app = MicApp::Desktop(name);
-                            if !users.borrow().iter().any(|u| u.app.id() == app.id()) {
-                                users.borrow_mut().push(MicUse {
-                                    app,
-                                    in_use: true,
-                                    capture_endpoints: Vec::new(),
-                                });
-                            }
-                        }
+                    };
+                    let Some(app) = mic_app(
+                        props.get("application.process.id").unwrap_or_default(),
+                        props.get("application.process.binary").unwrap_or_default(),
+                        props.get("node.name").unwrap_or_default(),
+                        &self_pid,
+                        self_binary.as_deref(),
+                    ) else {
+                        return;
+                    };
+                    let id = app.id();
+                    let mut users = users.borrow_mut();
+                    if !users.iter().any(|u| u.app.id() == id) {
+                        users.push(MicUse {
+                            app,
+                            in_use: true,
+                            capture_endpoints: Vec::new(),
+                        });
                     }
                 })
                 .register();
             sink_held.borrow_mut().push((Box::new(node), Box::new(l)));
         })
         .register();
-    let _ = held;
     // One roundtrip drains the enumeration; a second flushes the bound
     // nodes' info events (measured: one is not enough).
     roundtrip(&mainloop, &core, Duration::from_secs(1))?;
     roundtrip(&mainloop, &core, Duration::from_secs(1))?;
     let users = users.borrow().clone();
     Ok(users)
-}
-
-fn roundtrip(
-    mainloop: &pipewire::main_loop::MainLoopRc,
-    core: &pipewire::core::CoreRc,
-    timeout: Duration,
-) -> io::Result<()> {
-    let pending = core
-        .sync(0)
-        .map_err(|_| io::Error::other("cannot request PipeWire discovery"))?;
-    let outcome = Rc::new(RefCell::new(None));
-    let done = outcome.clone();
-    let ml = mainloop.clone();
-    let failed = outcome.clone();
-    let error_loop = mainloop.clone();
-    let _l = core
-        .add_listener_local()
-        .done(move |id, seq| {
-            if id == pipewire::core::PW_ID_CORE && seq == pending {
-                done.borrow_mut().get_or_insert(Ok(()));
-                ml.quit();
-            }
-        })
-        .error(move |id, _seq, code, _message| {
-            if id == pipewire::core::PW_ID_CORE {
-                *failed.borrow_mut() = Some(Err(io::Error::new(
-                    io::ErrorKind::ConnectionAborted,
-                    format!("PipeWire discovery connection failed ({code})"),
-                )));
-                error_loop.quit();
-            }
-        })
-        .register();
-    // The timer must cover the first enumeration too, before capture's own
-    // startup watchdog exists. Peer disconnects do not stop a PipeWire loop.
-    let expired = outcome.clone();
-    let timeout_loop = mainloop.clone();
-    let timer = mainloop.loop_().add_timer(move |_| {
-        expired.borrow_mut().get_or_insert_with(|| {
-            Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "PipeWire discovery timed out",
-            ))
-        });
-        timeout_loop.quit();
-    });
-    timer
-        .update_timer(Some(timeout), None)
-        .into_result()
-        .map_err(|_| io::Error::other("cannot arm PipeWire discovery timeout"))?;
-    mainloop.run();
-    let result = outcome
-        .borrow_mut()
-        .take()
-        .unwrap_or_else(|| Err(io::Error::other("PipeWire discovery interrupted")));
-    result
 }
 
 /// Lowercase exe names of processes owning a top-level window whose title
@@ -232,19 +180,16 @@ fn meeting_window_exes() -> Vec<String> {
         }
     };
     let conn = &conn;
-    // `connect` hands back the screen's index, not its struct.
-    let Some(screen) = conn.setup().roots.get(screen) else {
-        return Vec::new();
-    };
+    let root = conn.setup().roots[screen].root;
     let mut exes = Vec::new();
-    for window in windows::clients(conn, screen.root) {
+    for window in windows::clients(conn, root) {
         let title = window_title(conn, window);
         if !crate::detect::title_has_meeting_marker(&title) {
             continue;
         }
         if let Some(pid) = window_pid(conn, window) {
             if let Some(exe) = exe_name_of(pid) {
-                exes.push(exe);
+                exes.push(exe.to_lowercase());
             }
         }
     }
@@ -289,37 +234,31 @@ fn window_title(conn: &x11rb::rust_connection::RustConnection, window: u32) -> S
 
 fn window_pid(conn: &x11rb::rust_connection::RustConnection, window: u32) -> Option<u32> {
     let atom = conn.intern_atom(false, b"_NET_WM_PID").ok()?.reply().ok()?;
-    let reply = conn
-        .get_property(
-            false,
-            window,
-            atom.atom,
-            x11rb::protocol::xproto::AtomEnum::CARDINAL,
-            0,
-            1,
-        )
-        .ok()?
-        .reply()
-        .ok()?;
-    // _NET_WM_PID is a 32-bit cardinal, little-endian in the reply.
-    reply
-        .value
-        .get(..4)
-        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    conn.get_property(
+        false,
+        window,
+        atom.atom,
+        x11rb::protocol::xproto::AtomEnum::CARDINAL,
+        0,
+        1,
+    )
+    .ok()?
+    .reply()
+    .ok()?
+    .value32()?
+    .next()
 }
 
-/// The process's exe file name from `/proc`, lowercase; `comm` (15 chars,
-/// no path) when the exe is unreadable.
+/// Use `comm` (15 chars, no path) when the exe is unreadable.
 fn exe_name_of(pid: u32) -> Option<String> {
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+    std::fs::read_link(format!("/proc/{pid}/exe"))
         .ok()
-        .and_then(|p| p.file_name().and_then(|n| n.to_str().map(str::to_string)));
-    match exe {
-        Some(name) => Some(name.to_lowercase()),
-        None => std::fs::read_to_string(format!("/proc/{pid}/comm"))
-            .ok()
-            .map(|c| c.trim().to_lowercase()),
-    }
+        .and_then(|p| p.file_name().and_then(|n| n.to_str().map(str::to_string)))
+        .or_else(|| {
+            std::fs::read_to_string(format!("/proc/{pid}/comm"))
+                .ok()
+                .map(|s| s.trim().to_owned())
+        })
 }
 
 pub(super) fn processes() -> io::Result<Vec<Proc>> {
@@ -344,15 +283,12 @@ pub(super) fn processes() -> io::Result<Vec<Proc>> {
         let Some(parent) = fields.next().and_then(|v| v.parse().ok()) else {
             continue;
         };
-        let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()
-            .and_then(|p| p.file_name().and_then(|n| n.to_str().map(str::to_string)))
-            .or_else(|| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok())
-            .map(|c| c.trim().to_string())
-            .unwrap_or_default();
-        if exe.is_empty() {
+        let Some(exe) = exe_name_of(pid)
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+        else {
             continue;
-        }
+        };
         procs.push(Proc { pid, parent, exe });
     }
     Ok(procs)
@@ -361,40 +297,6 @@ pub(super) fn processes() -> io::Result<Vec<Proc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn discovery_timeout_and_disconnect_exit_the_real_pipewire_loop() {
-        use std::os::unix::net::UnixStream;
-
-        let config_dir = tempfile::tempdir().unwrap();
-        let config = config_dir.path().join("client.conf");
-        std::fs::write(
-            &config,
-            "context.modules = [ { name = libpipewire-module-protocol-native } ]",
-        )
-        .unwrap();
-        for disconnect in [false, true] {
-            pipewire::init();
-            let mainloop = pipewire::main_loop::MainLoopRc::new(None).unwrap();
-            let props = pipewire::properties::properties! {
-                "config.name" => config.to_str().unwrap(),
-            };
-            let context = pipewire::context::ContextRc::new(&mainloop, Some(props)).unwrap();
-            let (client, peer) = UnixStream::pair().unwrap();
-            let core = context.connect_fd_rc(client.into(), None).unwrap();
-            let peer = (!disconnect).then_some(peer);
-            let error = roundtrip(&mainloop, &core, Duration::from_millis(50)).unwrap_err();
-            assert_eq!(
-                error.kind(),
-                if disconnect {
-                    io::ErrorKind::ConnectionAborted
-                } else {
-                    io::ErrorKind::TimedOut
-                }
-            );
-            drop(peer);
-        }
-    }
 
     #[test]
     fn the_process_list_contains_us_and_the_kernel_init() {
@@ -408,18 +310,16 @@ mod tests {
     }
 
     #[test]
-    fn a_snapshot_never_lists_hark_itself() {
-        // No PipeWire in `cargo test`: the snapshot errors instead of lying.
-        // When a session manager does run, our own streams must not count.
-        if let Ok(snapshot) = snapshot() {
-            let self_exe = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.file_name().and_then(|n| n.to_str().map(str::to_string)))
-                .unwrap_or_default();
-            assert!(!snapshot
-                .users
-                .iter()
-                .any(|u| u.app.id() == self_exe.to_lowercase()));
-        }
+    fn capture_nodes_exclude_hark_by_pid_or_binary() {
+        let app = |pid, binary, name| mic_app(pid, binary, name, "17", Some("hark"));
+        assert_eq!(app("17", "other", "zoom"), None);
+        assert_eq!(app("42", "/opt/bin/hark", "zoom"), None);
+        assert_eq!(app("", "hark", ""), None);
+        assert_eq!(app("42", "", ""), None);
+        assert_eq!(app("42", "", "zoom"), Some(MicApp::Desktop("zoom".into())));
+        assert_eq!(
+            app("42", "firefox", "zoom"),
+            Some(MicApp::Desktop("firefox".into()))
+        );
     }
 }

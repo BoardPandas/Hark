@@ -44,10 +44,9 @@ impl LocalMode {
     }
 }
 
-/// The default model id. Parakeet TDT 0.6B v3, int8 ONNX — the pinned
-/// multilingual build (v2 is the English-only predecessor, ~0.27 pp better on
-/// English and 24 languages worse; see `hark_local_stt::PARAKEET_V3_INT8`). Changing this string to
-/// `parakeet-tdt-0.6b-v2-int8` is the supported way to go back.
+/// Parakeet TDT 0.6B v3 is the only model in the catalog. Supporting another
+/// model requires a pinned `ModelSpec` in `hark-local-stt`. The saved ID also
+/// names the model directory on disk.
 pub const DEFAULT_MODEL: &str = "parakeet-tdt-0.6b-v3-int8";
 
 /// Cloud request timeout used *instead of* `hark_stt::TOTAL_TIMEOUT_MS` when
@@ -117,10 +116,9 @@ mod tests {
     use crate::Settings;
 
     #[test]
-    fn defaults_are_off_with_the_v3_model() {
+    fn on_device_transcription_is_off_by_default() {
         let s = Settings::from_toml("").expect("empty TOML parses");
         assert_eq!(s.local_stt.mode, LocalMode::Off);
-        assert_eq!(s.local_stt.model, "parakeet-tdt-0.6b-v3-int8");
         assert_eq!(s.local_stt.threads, 2);
         assert_eq!(s.local_stt.fallback_after_ms, 6_000);
     }
@@ -174,15 +172,5 @@ mod tests {
         // The same tiny value is harmless when no fallback is armed.
         Settings::from_toml("[local_stt]\nfallback_after_ms = 10")
             .expect("unused fallback budget is not validated");
-    }
-
-    #[test]
-    fn a_pre_local_stt_config_file_still_loads() {
-        // The exact shape a 0.16.0 user has on disk today.
-        let s = Settings::from_toml(
-            "version = 1\n[provider]\nkind = \"deepgram\"\n[hotkey]\nptt_key = \"LCtrl+LWin\"",
-        )
-        .expect("a config file predating [local_stt] must load");
-        assert_eq!(s.local_stt.mode, LocalMode::Off);
     }
 }

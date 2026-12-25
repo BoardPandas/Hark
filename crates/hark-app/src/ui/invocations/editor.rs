@@ -36,10 +36,9 @@ pub struct Draft {
     scope: Scope,
     /// "Type what you'd say" test input.
     probe: String,
-    /// The preview matcher, rebuilt only when this is set -- never per
-    /// frame, since building it encodes every trigger phonetically.
+    /// Rebuild only for trigger, alternate, or scope changes. Building the
+    /// matcher encodes each trigger phonetically.
     preview: Option<Expander>,
-    preview_dirty: bool,
 }
 
 impl Draft {
@@ -55,7 +54,6 @@ impl Draft {
             scope: Scope::Utterance,
             probe: String::new(),
             preview: None,
-            preview_dirty: true,
         }
     }
 
@@ -69,7 +67,6 @@ impl Draft {
             scope: entry.scope,
             probe: String::new(),
             preview: None,
-            preview_dirty: true,
         }
     }
 
@@ -100,22 +97,11 @@ impl Draft {
                     entries,
                     self.index,
                 ) {
-                    self.preview_dirty = true;
+                    self.preview = None;
                 }
                 let problem = self.problem(entries);
                 if let Some(problem) = &problem {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            theme::icon_text(theme::icons::WARNING)
-                                .small()
-                                .color(theme::danger(ui.visuals())),
-                        );
-                        ui.label(
-                            RichText::new(problem)
-                                .small()
-                                .color(theme::danger(ui.visuals())),
-                        );
-                    });
+                    super::reason_line(ui, theme::danger(ui.visuals()), problem);
                 }
                 ui.add_space(theme::SECTION_GAP);
 
@@ -186,7 +172,7 @@ impl Draft {
                 .desired_width(320.0),
         );
         if response.changed() {
-            self.preview_dirty = true;
+            self.preview = None;
         }
     }
 
@@ -208,7 +194,7 @@ impl Draft {
         );
         if scope != self.scope {
             self.scope = scope;
-            self.preview_dirty = true;
+            self.preview = None;
         }
         if self.scope == Scope::Anywhere {
             ui.add_space(2.0);
@@ -231,14 +217,11 @@ impl Draft {
                 .weak(),
         );
         ui.add_space(4.0);
-        let response = ui.add(
+        ui.add(
             TextEdit::multiline(&mut self.expansion)
                 .desired_rows(6)
                 .desired_width(f32::INFINITY),
         );
-        if response.changed() {
-            self.preview_dirty = true;
-        }
     }
 
     /// "Would this fire?" against the real matcher, so the answer is the
@@ -246,45 +229,28 @@ impl Draft {
     fn test_panel(&mut self, ui: &mut Ui) {
         ui.label(RichText::new("Try it").text_style(theme::subheading()));
         ui.add_space(4.0);
-        let response = ui.add(
+        ui.add(
             TextEdit::singleline(&mut self.probe)
                 .hint_text("Type what you'd say")
                 .desired_width(320.0),
         );
-        if response.changed() {
-            self.preview_dirty = true;
-        }
         if self.probe.trim().is_empty() {
             return;
         }
 
-        if self.preview_dirty {
+        let preview = self.preview.get_or_insert_with(|| {
             let scope = match self.scope {
                 Scope::Utterance => hark_spellbook::Scope::Utterance,
                 Scope::Anywhere => hark_spellbook::Scope::Anywhere,
-            };
-            // Expansion stands in as non-empty so the trigger can arm while
-            // the user is still writing the text it will type.
-            let expansion = if self.expansion.is_empty() {
-                " ".to_string()
-            } else {
-                self.expansion.clone()
             };
             let mut aliases = self.aliases.clone();
             if !self.new_alias.trim().is_empty() {
                 aliases.push(self.new_alias.trim().to_string());
             }
-            self.preview = Some(Expander::with_aliases(&[(
-                self.phrase.clone(),
-                aliases,
-                expansion,
-                scope,
-            )]));
-            self.preview_dirty = false;
-        }
-        let Some(preview) = &self.preview else {
-            return;
-        };
+            // Matching needs a non-empty expansion to arm. Only the trigger
+            // and score are displayed, even while the user edits the text.
+            Expander::with_aliases(&[(self.phrase.clone(), aliases, " ".to_owned(), scope)])
+        });
 
         ui.add_space(4.0);
         if preview.expand(&self.probe).fired.is_some() {

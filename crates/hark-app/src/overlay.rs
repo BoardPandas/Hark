@@ -17,7 +17,7 @@
 //!    teardown, so a dictation would paste its text and the app would then
 //!    vanish. Nothing in eframe or egui-wgpu recovers from a lost device.
 //! 2. *A visible flash.* A window created per dictation is necessarily created,
-//!    placed, stripped and clipped **while already on screen** (`reposition`,
+//!    placed, stripped and clipped **while already on screen** (`place`,
 //!    `strip_frame_styles` and `shape_to_capsule` can only run once the window
 //!    exists). Every activation therefore flashed a default-placed, fully
 //!    framed, unclipped rectangle before it became a pill.
@@ -33,7 +33,7 @@
 //! **The parent cannot be relied on to be awake, so this window still takes
 //! itself off screen.** While the pill animates the parent may not get a pass
 //! for seconds: a visible window is painted only when the OS delivers a paint,
-//! `WM_PAINT` is the lowest priority message Windows has, and a 60 fps sibling
+//! `WM_PAINT` is the lowest priority message Windows has, and an animating sibling
 //! with a vsync-blocking buffer swap keeps the message queue from ever being
 //! empty long enough. So `paint` reads the pipeline's recording flag directly
 //! and reads the event pump's feedback snapshot directly. Its own pass expires
@@ -42,7 +42,7 @@
 //! Placement is platform-split on purpose. egui only ever exposes a monitor
 //! *size*, never its origin or its own DPI, which is not enough to position a
 //! window on a multi-monitor desktop; on Windows we therefore ask Win32 for the
-//! real work area and move the window ourselves (`reposition`). Getting this
+//! real work area and move the window ourselves (`place`). Getting this
 //! wrong does not look like a bug — the pill is created and painted as usual,
 //! just at coordinates no monitor covers.
 //!
@@ -62,25 +62,12 @@
 //! dictation and brief result feedback, and never activates; the small bottom-centre rect
 //! briefly swallowing a click matters far less than a broken-looking box.
 //!
-//! **On backends:** the reasoning here used to be written against the glow
-//! backend. This build does not use it — eframe 0.35's default features select
-//! **wgpu** (`glow` is not among them), and the runtime logs confirm
-//! wgpu/Vulkan. Nothing below depends on which one it is: the window region
-//! (`shape_to_capsule`) sidesteps window transparency altogether, which is why
-//! it works either way. Treat any surviving claim about GL framebuffer configs
-//! as void, and re-verify on real hardware before trading the region for
-//! per-pixel alpha.
+//! A Win32 window region (`shape_to_capsule`) works with either eframe
+//! backend. Verify on real hardware before replacing it with per-pixel alpha.
 //!
-//! `with_decorations(false)` is not enough on Windows, either. winit keeps
-//! `WS_CAPTION | WS_BORDER | WS_SYSMENU` on every window it creates ("required
-//! styles to properly support common window functionality like aero snap") and
-//! hides the frame only by overriding `WM_NCCALCSIZE` — an override it declines
-//! whenever `wParam` is `FALSE`. Setting a window region (`shape_to_capsule`)
-//! takes the window off DWM's frame path, and the still-present caption styles
-//! then get drawn the classic way: minimise/maximise/close buttons painted over
-//! the top-right of the pill. So `strip_frame_styles` removes those styles
-//! outright, which is also what stops the pill being an independently closable
-//! window instead of a transient cue.
+//! Even with `with_decorations(false)`, winit leaves caption styles on
+//! the window. A region makes Windows draw them over the pill, so
+//! `strip_frame_styles` removes them before we apply the region.
 
 use crate::theme;
 use hark_pipeline::LevelMeter;
@@ -89,13 +76,21 @@ use std::sync::Arc;
 mod feedback;
 mod paint;
 pub use feedback::Feedback;
+#[cfg(windows)]
+pub(crate) use paint::{find_window, raise};
+
+const TITLE: &str = "Hark recording";
+// Window lookup runs every frame. Encode the title only once.
+#[cfg(windows)]
+static WIN_TITLE: std::sync::LazyLock<windows::core::HSTRING> =
+    std::sync::LazyLock::new(|| TITLE.into());
 
 /// Logical size of the overlay window. The window *is* the capsule: it is
 /// filled edge to edge with the pill and, on Windows, clipped to that rounded
 /// shape by the OS (`shape_to_capsule`). Relying on per-pixel window
 /// transparency instead renders an opaque box around the pill rather than the
 /// desktop, so we do not rely on it and cut the window to the pill's outline
-/// instead. The pulse glow is clipped to the capsule.
+/// instead.
 const WINDOW: egui::Vec2 = theme::OVERLAY_SIZE;
 /// Fraction of the screen height to float above the bottom edge.
 #[cfg(not(target_os = "macos"))]
@@ -117,10 +112,8 @@ pub fn viewport_id() -> egui::ViewportId {
 /// reveal the pill and to take it off screen without waiting for a parent pass
 /// (see the module docs).
 ///
-/// `monitor` is a monitor's logical size when known. It is only good enough to
-/// place the pill off Windows; on Windows `reposition` moves the window from
-/// the real work area once it exists, because a size with no origin cannot
-/// place a window on a multi-monitor desktop.
+/// `monitor` is the logical size when known. Windows reads the monitor's
+/// actual work area instead.
 pub fn register(
     ctx: &egui::Context,
     meter: Arc<LevelMeter>,
@@ -133,8 +126,8 @@ pub fn register(
     {
         let visible = feedback.state(recording.load(std::sync::atomic::Ordering::Relaxed))
             != feedback::State::Hidden;
-        crate::macos::place_overlay("Hark recording", false);
-        if !crate::macos::overlay_visible("Hark recording", visible) && visible {
+        crate::macos::place_overlay(TITLE, false);
+        if !crate::macos::overlay_visible(TITLE, visible) && visible {
             // Deferred native window creation completes after this parent pass.
             ctx.request_repaint_after_for(
                 std::time::Duration::from_millis(50),
@@ -147,7 +140,7 @@ pub fn register(
     }
 
     let builder = egui::ViewportBuilder::default()
-        .with_title("Hark recording")
+        .with_title(TITLE)
         .with_inner_size(WINDOW)
         .with_decorations(false)
         .with_transparent(true)
@@ -182,9 +175,7 @@ pub fn register(
 
 /// Bottom-centre of a monitor of this logical size, in logical points.
 ///
-/// Only meaningful off Windows: a size with no origin assumes the monitor
-/// starts at (0, 0) and shares the primary's DPI, which a multi-monitor Windows
-/// desktop breaks. `work_area_position` is the Windows answer.
+/// A size alone assumes the monitor starts at (0, 0).
 #[cfg(not(any(windows, target_os = "macos")))]
 fn bottom_centre(monitor: egui::Vec2) -> egui::Pos2 {
     let x = (monitor.x - WINDOW.x) / 2.0;
@@ -196,18 +187,10 @@ fn bottom_centre(monitor: egui::Vec2) -> egui::Pos2 {
 ///
 /// This has to happen per dictation rather than at creation: the window now
 /// outlives individual dictations, and between two of them the user may have
-/// moved to another monitor. Both arms compare against where the window
+/// moved to another monitor. All platforms compare against where the window
 /// actually is and send nothing when it is already there, because this runs on
 /// every frame of a hold and a redundant move is a window-manager round trip
 /// per frame.
-#[cfg(windows)]
-fn place(ctx: &egui::Context, monitor: Option<egui::Vec2>) {
-    // Windows reads the real work area instead; a size alone cannot place a
-    // window on a multi-monitor desktop.
-    let _ = monitor;
-    reposition(ctx);
-}
-
 #[cfg(not(any(windows, target_os = "macos")))]
 fn place(ctx: &egui::Context, monitor: Option<egui::Vec2>) {
     let Some(monitor) = monitor else {
@@ -241,7 +224,7 @@ fn place(ctx: &egui::Context, monitor: Option<egui::Vec2>) {
 /// `pixels_per_point` round-trips to the exact physical pixel no matter which
 /// monitor the window currently sits on.
 #[cfg(windows)]
-fn reposition(ctx: &egui::Context) {
+fn place(ctx: &egui::Context, _monitor: Option<egui::Vec2>) {
     let Some(target) = work_area_position(ctx.zoom_factor()) else {
         // No usable monitor geometry: leave the window where the OS put it.
         // Visible in the wrong place beats moved to a computed nowhere.
@@ -250,8 +233,8 @@ fn reposition(ctx: &egui::Context) {
     let ppp = ctx.pixels_per_point();
     // `outer_rect` is the ground truth for "am I already there", and is in
     // points of this window's own scale factor, so compare in physical pixels.
-    // Comparing against the window rather than caching the last send is what
-    // makes each dictation's fresh window get placed, not just the first.
+    // Checking the window itself also places a replacement window after
+    // a pipeline restart, even when the target has not changed.
     let placed = ctx.input(|i| i.viewport().outer_rect).is_some_and(|r| {
         (r.min.x * ppp - target.x).abs() <= 2.0 && (r.min.y * ppp - target.y).abs() <= 2.0
     });
@@ -272,14 +255,12 @@ fn reposition(ctx: &egui::Context) {
 fn work_area_position(zoom: f32) -> Option<egui::Pos2> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+        MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTOPRIMARY,
     };
-    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
-    // SAFETY (this block and the two below): plain Win32 getters. Every handle
-    // is either produced by the call before it or a documented "give me the
-    // primary" fallback, and every out-param is a fully initialized local.
+    // SAFETY: Win32 supplies the foreground handle. With no foreground
+    // window, the origin is on the primary monitor.
     let monitor = unsafe {
         let foreground = GetForegroundWindow();
         if foreground.is_invalid() {
@@ -291,22 +272,7 @@ fn work_area_position(zoom: f32) -> Option<egui::Pos2> {
         }
     };
 
-    // cbSize must be set before the call; a zero return means the handle was
-    // rejected, leaving `rcWork` untouched (i.e. all zeros).
-    let mut info = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
-    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
-        return None;
-    }
-    let work = info.rcWork;
-
-    // Per-monitor DPI, not the process or primary DPI: the pill's logical size
-    // becomes physical pixels at *this* monitor's scale, which is exactly what
-    // differs across a mixed-scaling desktop.
-    let (mut dpi_x, mut dpi_y) = (96_u32, 96_u32);
-    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }.ok()?;
+    let (work, dpi_x) = work_area(monitor).ok()?;
     let scale = zoom * dpi_x as f32 / 96.0;
 
     let (window_w, window_h) = (WINDOW.x * scale, WINDOW.y * scale);
@@ -316,6 +282,31 @@ fn work_area_position(zoom: f32) -> Option<egui::Pos2> {
         work.left as f32 + (work_w - window_w) / 2.0,
         work.bottom as f32 - window_h - work_h * BOTTOM_MARGIN_FRAC,
     ))
+}
+
+/// Work area in desktop pixels and effective DPI for the selected monitor.
+#[cfg(windows)]
+pub(crate) fn work_area(
+    monitor: windows::Win32::Graphics::Gdi::HMONITOR,
+) -> Result<(windows::Win32::Foundation::RECT, u32), &'static str> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
+    // Set cbSize before querying. A rejected handle leaves rcWork all zeros.
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: both Win32 getters take a monitor from MonitorFromPoint or
+    // MonitorFromWindow and write to initialized local out-parameters.
+    if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+        return Err("no monitor information");
+    }
+    // Mixed scaling requires this monitor's DPI to convert points to pixels.
+    let (mut dpi_x, mut dpi_y) = (96_u32, 96_u32);
+    unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) }
+        .map_err(|_| "no monitor DPI")?;
+    Ok((info.rcWork, dpi_x))
 }
 
 /// Turn the overlay's OS window into a real borderless capsule: strip the frame
@@ -337,35 +328,26 @@ fn work_area_position(zoom: f32) -> Option<egui::Pos2> {
 #[cfg(windows)]
 fn shape_to_capsule() {
     use std::cell::Cell;
-    use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::RECT;
     use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClientRect};
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
     thread_local! {
         // (HWND as isize, width_px, height_px) of the last window we clipped.
-        // The window persists across dictations, so after the first call this
-        // only re-triggers on a size or DPI change.
         static LAST: Cell<(isize, i32, i32)> = const { Cell::new((0, 0, 0)) };
     }
 
-    // The overlay is the only window titled "Hark recording" (the main window
-    // is "Hark"), and single-instance guarantees one Hark process. That is only
-    // true because there is one overlay window: keyed per dictation, the
-    // previous pill lingered — hidden but not yet destroyed — while the next
-    // one was created, and this lookup could return the stale handle. It would
-    // then find it already stripped, take the cached-key early return, and
-    // leave the *live* pill an unshaped rectangle.
-    // SAFETY: plain Win32 getters; the handle is validated before use and the
-    // RECT out-param is a fully initialized local.
-    let hwnd = match unsafe { FindWindowW(PCWSTR::null(), w!("Hark recording")) } {
-        Ok(hwnd) if !hwnd.is_invalid() => hwnd,
-        _ => return,
+    // One pill in a single Hark instance makes the title unique. With two,
+    // lookup could find a stale, already shaped window and leave the live
+    // pill an unclipped rectangle.
+    let Some(hwnd) = find_window(&WIN_TITLE) else {
+        return;
     };
     // Before the region: a framed window that then gets a region is precisely
     // the combination that makes Windows draw the caption buttons by hand.
     let restyled = strip_frame_styles(hwnd);
 
+    // SAFETY: the lookup validated the handle and the RECT is initialized.
     let mut rc = RECT::default();
     if unsafe { GetClientRect(hwnd, &mut rc) }.is_err() {
         return;
@@ -461,5 +443,5 @@ pub(crate) fn strip_frame_styles(hwnd: windows::Win32::Foundation::HWND) -> bool
 
 #[cfg(target_os = "macos")]
 fn place(_ctx: &egui::Context, _monitor: Option<egui::Vec2>) {
-    crate::macos::place_overlay("Hark recording", false);
+    crate::macos::place_overlay(TITLE, false);
 }

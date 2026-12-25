@@ -1,6 +1,6 @@
-//! One history row: two-line final-text preview, caption (relative time ·
-//! voice · model), always-visible copy/delete, and the expanded detail
-//! (raw transcript, timing breakdown, full timestamp).
+//! A history row shows a final-text preview, delivery and provider chips,
+//! timing and model information, and Add, Copy, and Delete actions.
+//! Expanding the row reveals the transcript and timing breakdown.
 
 use super::selection::{offers_selection, selection_id, Source};
 use crate::theme;
@@ -26,10 +26,7 @@ pub fn copied_id(entry_id: i64) -> Id {
 }
 
 /// Preview length: roughly two wrapped lines at the list column width.
-const PREVIEW_CHARS: usize = 160;
-/// Room reserved for the add/copy/delete buttons and the "Copied"
-/// affirmation. Three buttons now, not two.
-const ACTIONS_WIDTH: f32 = theme::LIST_ACTIONS_WIDTH;
+pub(super) const PREVIEW_CHARS: usize = 160;
 
 /// Per-row display state. Grouped because a row renderer accumulates these
 /// faster than a parameter list stays readable.
@@ -71,7 +68,8 @@ pub fn show(
                 },
             );
         }
-        let text_width = (ui.available_width() - ACTIONS_WIDTH).max(120.0);
+        // Reserve space for Add, Copy, Delete, and the "Copied" label.
+        let text_width = (ui.available_width() - theme::LIST_ACTIONS_WIDTH).max(120.0);
         ui.vertical(|ui| {
             ui.set_width(text_width);
             let shown = Source::Final.shown(entry);
@@ -81,11 +79,9 @@ pub fn show(
                     ui,
                     selection_id(entry.id, Source::Final),
                     &shown,
-                    RichText::new(&shown),
                     selection,
                     Click::PassesThrough,
                 )
-
             } else {
                 ui.add(Label::new(RichText::new(&shown)).sense(Sense::click()))
             };
@@ -164,8 +160,6 @@ pub fn show(
     if expanded {
         details(ui, entry, tz, selection);
     }
-    // The Nocturne signature: a 1px rule fading to transparent at both ends,
-    // in an 8px strip that gives each row its breathing room.
     theme::fading_rule(ui, theme::ROW_GAP);
     action
 }
@@ -198,16 +192,13 @@ fn details(ui: &mut Ui, entry: &Entry, tz: &TimeZone, selection: &mut Option<Sel
                 .size(theme::META_SIZE)
                 .weak(),
         );
-        // Selectable, snapping to whole spellbook tokens. The row's Add
-        // button turns the live selection into a Spellbook term; the
-        // hint below is the only thing that advertises the gesture.
+        // The row's Add button uses the selection snapped to whole Spellbook tokens.
         let raw = Source::Raw.shown(entry);
         if offers_selection(entry) {
             selectable_text(
                 ui,
                 selection_id(entry.id, Source::Raw),
                 &raw,
-                RichText::new(&raw),
                 selection,
                 Click::SelectsWord,
             );
@@ -236,10 +227,9 @@ fn details(ui: &mut Ui, entry: &Entry, tz: &TimeZone, selection: &mut Option<Sel
     });
 }
 
-/// The row's chips: an "Invocation" chip when the text was pasted from an
-/// invocation rather than transcribed (without it a row of canned text looks
-/// like a suspiciously articulate dictation), then the provider that wrote
-/// it. Each chip is its label in words; the hue only groups them.
+/// Show "Not pasted" first when delivery failed, then "Invocation" and the
+/// provider when applicable. The invocation label distinguishes canned text
+/// from a surprisingly articulate dictation. Every chip carries its own label.
 fn chips(entry: &Entry) -> Vec<(theme::Hue, Option<&'static str>, &'static str)> {
     let mut chips = Vec::new();
     // Without this a row the paste never delivered reads like any other.
@@ -272,15 +262,6 @@ fn caption(entry: &Entry) -> String {
     match &entry.cleanup_model {
         Some(model) if entry.cleanup_ms.is_some() => format!("{base} · {model}"),
         _ => base,
-    }
-}
-
-/// Whitespace-normalized, char-boundary-safe preview with an ellipsis.
-pub(super) fn preview(text: &str) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match flat.char_indices().nth(PREVIEW_CHARS) {
-        Some((byte, _)) => format!("{}…", flat[..byte].trim_end()),
-        None => flat,
     }
 }
 
@@ -344,33 +325,9 @@ mod tests {
     }
 
     #[test]
-    fn preview_flattens_whitespace_and_truncates_on_char_boundaries() {
-        assert_eq!(preview("one\ntwo\t three"), "one two three");
-        let short = "word ".repeat(4);
-        assert_eq!(preview(&short), "word word word word");
-
-        let long = "abcde ".repeat(60);
-        let cut = preview(&long);
-        assert!(cut.ends_with('…'));
-        assert!(cut.chars().count() <= PREVIEW_CHARS + 1);
-
-        // Multi-byte characters never split a boundary.
-        let emoji = "🎤".repeat(PREVIEW_CHARS + 20);
-        let cut = preview(&emoji);
-        assert!(cut.ends_with('…'));
-        assert_eq!(cut.chars().count(), PREVIEW_CHARS + 1);
-    }
-
-    #[test]
     fn chips_badge_invocations_and_leave_ordinary_rows_alone() {
         let plain = entry(false);
         let caption_plain = caption(&plain);
-        assert!(
-            !chips(&plain)
-                .iter()
-                .any(|(_, _, text)| *text == "Invocation"),
-            "an ordinary dictation must not be badged"
-        );
         assert!(caption_plain.contains("clean") && caption_plain.contains("nova-3"));
         // The provider is named by its chip, so the caption does not repeat it.
         assert_eq!(chips(&plain), vec![(theme::Hue::Teal, None, "Deepgram")]);

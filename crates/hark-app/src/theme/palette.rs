@@ -1,5 +1,5 @@
-//! Color roles for the approved Home/Insights design. Solarized's eight base
-//! colors and cyan are from https://ethanschoonover.com/solarized/.
+//! Color roles per theme. The Solarized base colors and cyan come from
+//! https://ethanschoonover.com/solarized/.
 use super::hues::HueInk;
 use super::*;
 use egui::style::{Selection, WidgetVisuals, Widgets};
@@ -105,7 +105,6 @@ pub(super) const SOLARIZED_LIGHT: Palette = Palette {
     on_accent: BASE3,
     chart: CYAN,
     chart_soft: rgb(0xbdd8c5),
-    // Solarized Light has always drawn status in the Light theme's colors.
     danger: LIGHT.danger,
     success: LIGHT.success,
     warning: LIGHT.warning,
@@ -139,7 +138,6 @@ pub(super) const SOLARIZED_DARK: Palette = Palette {
 pub(super) const PARCHMENT: Palette = Palette {
     text: rgb(0x3d3024),
     text_strong: rgb(0x2b2119),
-    // The lowest pair in the palette: weak text on the sidebar, 5.42:1.
     text_weak: rgb(0x65533d),
     // Must differ from Solarized Light's base3 (#fdf6e3): `palette()` finds
     // a palette by its window color.

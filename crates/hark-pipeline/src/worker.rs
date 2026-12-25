@@ -38,10 +38,6 @@ use held::{retry_requested, HeldClip};
 use record::{build_record, RecordParts};
 use shape::shape_transcript;
 
-// Named only by a doc comment on `Worker`.
-#[cfg(doc)]
-use shape::strip_single_word_period;
-
 /// The resolved cleanup step: adapter, effective voice, and gate threshold.
 /// `None` on the worker means Verbatim (or degraded-to-Verbatim): no cleanup
 /// call is ever made.
@@ -101,7 +97,7 @@ pub(crate) struct Worker {
     /// batch REST rather than another realtime session.
     pub batch_model: String,
     /// Drop the trailing period on a single-word dictation before injecting
-    /// (see [`strip_single_word_period`]). Off leaves the text exactly as the
+    /// (see [`shape::strip_single_word_period`]). Off leaves the text exactly as the
     /// provider/cleanup produced it.
     pub strip_single_word_period: bool,
     /// Explicit opt-in: app identity only, sampled at engagement.
@@ -127,8 +123,7 @@ pub(crate) struct Worker {
     pub last_text: Option<String>,
 }
 
-/// The one long-lived worker loop. Exits when the hotkey listener drops its
-/// sender (pipeline shutdown).
+/// Exits when the worker observes cancellation or all input senders are gone.
 pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
     // Read the on-device model in while the connection pre-warms below, so the
     // first dictation (primary) or first rescue (backup) skips the cold load.
@@ -281,9 +276,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
                 foreground = crate::foreground::request(worker.track_apps);
                 let _ = worker.events.send(PipelineEvent::Recording);
                 discontinuities_at_down = worker.discontinuities.load(Ordering::Relaxed);
-                // Open the session now so the handshake overlaps the hold
-                // rather than the release. `None` simply means no streaming
-                // for this dictation.
+                // Overlap the handshake with the hold to save time at release.
                 live = LiveTurn::start(
                     worker.live.as_deref(),
                     &worker.consumer,
@@ -314,10 +307,9 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
             worker.control.finish_cycle();
         }
     }
-    // The hook is gone; nothing is being captured. Belt and braces for an
-    // overlay that happens to be up as the pipeline is torn down.
+    // Clear the overlay even if the worker exited mid-hold.
     worker.recording.store(false, Ordering::Relaxed);
-    log::debug!("ptt channel closed; pipeline worker exiting");
+    log::debug!("pipeline worker exiting");
 }
 
 /// How often the worker wakes during a hold to push newly captured audio.
@@ -506,10 +498,6 @@ fn dictate(
     };
     let audio_ms = (clip.samples_16k.len() as u64) * 1_000 / 16_000;
 
-    // Only the cloud adapters need a WAV; the on-device engine consumes the
-    // f32 samples directly. In primary mode there is no cloud adapter, so
-    // encoding one would be pure waste on the hot path.
-
     // Finish the live session first, when there is one: most of this window is
     // already uploaded, so all that remains is the tail plus the provider's
     // finalise. Only if that fails does the clip need a WAV at all.
@@ -518,11 +506,9 @@ fn dictate(
     }
     let streamed_attempt = live.attempted;
     let streamed = live.pump.and_then(|p| {
-        let (_, end_abs) =
+        let (start_abs, end_abs) =
             hark_audio::window::window_bounds(down_abs, up_abs, worker.sample_rate, &worker.window);
-        let window_len = end_abs.saturating_sub(
-            hark_audio::window::window_bounds(down_abs, up_abs, worker.sample_rate, &worker.window).0,
-        );
+        let window_len = end_abs.saturating_sub(start_abs);
         let before_finish = p.sent();
         match p.finish(end_abs, clip.applied_gain) {
             Ok(transcript) => {

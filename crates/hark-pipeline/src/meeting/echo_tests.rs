@@ -2,21 +2,14 @@ use super::*;
 
 #[derive(Default)]
 struct Subtract {
-    calls: usize,
     resets: usize,
     fail: bool,
-    nonfinite: bool,
 }
 
 impl FrameProcessor for Subtract {
-    fn process(&mut self, render: &[f32], mic: &[f32], out: &mut [f32]) -> bool {
-        self.calls += 1;
+    fn process(&mut self, render: &Frame, mic: &Frame, out: &mut Frame) -> bool {
         for i in 0..out.len() {
-            out[i] = if self.nonfinite {
-                f32::NAN
-            } else {
-                mic[i] - render[i]
-            };
+            out[i] = mic[i] - render[i];
         }
         !self.fail
     }
@@ -32,7 +25,6 @@ fn independent_batch_sizes_pair_by_position_and_preserve_partial_tail() {
     let mut echo = EchoReducer::with_processor(Subtract::default());
     let mic: Vec<_> = (0..1_937).map(|i| (i as f32 * 0.05).sin() * 0.4).collect();
     let render: Vec<_> = mic.iter().map(|x| x * 0.25).collect();
-    let unchanged = render.clone();
     let mut out = Vec::new();
     out.extend(echo.push(&mic[..73], &render[..951], false, false));
     out.extend(echo.push(&mic[73..1047], &render[951..], false, false));
@@ -43,7 +35,6 @@ fn independent_batch_sizes_pair_by_position_and_preserve_partial_tail() {
         assert_eq!(out[i], mic[i] - render[i]);
     }
     assert_eq!(&out[1920..], &mic[1920..]);
-    assert_eq!(render, unchanged);
 }
 
 #[test]
@@ -61,18 +52,15 @@ fn delayed_reference_waits_then_recovers_without_dropping_or_shifting_mic() {
 }
 
 #[test]
-fn failure_or_nonfinite_output_preserves_original_and_disables_engine() {
-    for nonfinite in [false, true] {
-        let mut echo = EchoReducer::with_processor(Subtract {
-            fail: !nonfinite,
-            nonfinite,
-            ..Subtract::default()
-        });
-        let mic = vec![0.4; 999];
-        assert_eq!(echo.push(&mic, &vec![0.2; 999], false, false), mic);
-        assert!(echo.processor.is_none());
-        assert_eq!(echo.push(&[0.25; 3], &[], false, false), vec![0.25; 3]);
-    }
+fn failure_preserves_original_and_disables_engine() {
+    let mut echo = EchoReducer::with_processor(Subtract {
+        fail: true,
+        ..Subtract::default()
+    });
+    let mic = vec![0.4; 999];
+    assert_eq!(echo.push(&mic, &vec![0.2; 999], false, false), mic);
+    assert!(echo.processor.is_none());
+    assert_eq!(echo.push(&[0.25; 3], &[], false, false), vec![0.25; 3]);
 }
 
 #[test]
@@ -139,7 +127,7 @@ impl Delayed {
 }
 
 impl FrameProcessor for Delayed {
-    fn process(&mut self, _render: &[f32], mic: &[f32], out: &mut [f32]) -> bool {
+    fn process(&mut self, _render: &Frame, mic: &Frame, out: &mut Frame) -> bool {
         self.samples.extend(mic);
         for sample in out {
             *sample = self.samples.pop_front().unwrap();

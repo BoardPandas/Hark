@@ -24,12 +24,9 @@ members = [
 # Kept in lockstep with package.json (the release source of truth): the built
 # binary reports this via env!("CARGO_PKG_VERSION"), and the update checker
 # compares it against GitHub release tags. release.yml fails if they drift.
-version = "0.74.58"
+version = "0.74.59"
 edition = "2021"
-# Tracks current stable (1.100.0, 2026-11-09), raised deliberately rather than
-# derived from a dependency: CI and every packaging leg build on stable, and
-# Arch `extra` already ships 1.100. The previous 1.97 floor came from
-# libsqlite3-sys 0.38/0.39 using cfg_select!; 0.40 (rusqlite 0.43) declares 1.88.
+# Minimum supported compiler. CI and packaging use the current stable release.
 rust-version = "1.100"
 license = "MIT"
 

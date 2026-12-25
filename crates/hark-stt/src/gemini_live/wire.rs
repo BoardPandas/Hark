@@ -7,7 +7,7 @@ use crate::error::SttError;
 use serde_json::{json, Value};
 
 /// 100 ms of 16 kHz mono audio, the chunk size the Live API documents.
-pub const CHUNK_SAMPLES: usize = 1_600;
+pub const CHUNK_SAMPLES: usize = crate::wav::SAMPLE_RATE as usize / 10;
 
 /// The opening `setup` message.
 ///

@@ -1,9 +1,4 @@
-#!/usr/bin/env node
-// antigravity-format.mjs -- pure Antigravity (.agents/) schema mappings and file renderers.
-//
-// Imported by scripts/sync-codex.mjs in repos that generate both Codex and Antigravity
-// mirrors from CLAUDE.md, OR invoked directly (`node scripts/sync-antigravity.mjs [--check]
-// [--with-skills]`) in repos that maintain a hand-authored AGENTS.md or custom .codex/ sync.
+// Antigravity schema mappings and renderers imported by scripts/sync-antigravity.mjs.
 
 export const AGY_DOC_CEILING = 24_000;
 export const AGY_SKILL_CEILING = 24_000;
@@ -174,7 +169,7 @@ export function generateAntigravityRules({ rules, emit, generator, syncCmd, incl
   return count;
 }
 
-export function generateAntigravityHooks({ settings, bellRe, scriptOf, emit, failures }) {
+export function generateAntigravityHooks({ settings, bellRe, emit, failures }) {
   const group = { enabled: true };
   const agyNotCarried = [];
   let mirrored = 0;
@@ -187,8 +182,8 @@ export function generateAntigravityHooks({ settings, bellRe, scriptOf, emit, fai
   const adapterBase = "bash ../.claude/scripts/_antigravity-hook.sh";
   const buildAdapterCmd = (event, rawCmd) => {
     if (!rawCmd) return `${adapterBase} ${event}`;
-    const simple = rawCmd.match(SIMPLE_HOOK_RE)?.[1] ?? scriptOf?.(rawCmd);
-    if (simple && SIMPLE_HOOK_RE.test(rawCmd)) return `${adapterBase} ${event} ${simple}`;
+    const simple = rawCmd.match(SIMPLE_HOOK_RE)?.[1];
+    if (simple) return `${adapterBase} ${event} ${simple}`;
     if (/\.claude\//.test(rawCmd)) return `${adapterBase} ${event} --eval ${shSingle(rawCmd)}`;
     return null;
   };

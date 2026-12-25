@@ -36,8 +36,7 @@ use std::time::{Duration, Instant};
 const RELAUNCH_LOCK_WAIT: Duration = Duration::from_secs(5);
 const RELAUNCH_LOCK_POLL: Duration = Duration::from_millis(100);
 
-/// Rotate the log once it passes this; one backup is kept, so the logs cost at
-/// most twice this on disk.
+/// Rotate the log at startup if it exceeds this size, keeping one backup.
 const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 
 fn main() -> eframe::Result {
@@ -53,13 +52,7 @@ fn main() -> eframe::Result {
     // any HTTP or WebSocket client is constructed.
     hark_crypto::tls::install_default_provider();
 
-    // The autostart entry launches Hark with `--hidden` (hark-autostart). The
-    // window already starts hidden into the tray, so this is informational
-    // today; it keeps the launch intent explicit and the stored Run command
-    // stable if a manual launch is ever made to show the window.
     let launched_hidden = std::env::args().any(|a| a == hark_autostart::HIDDEN_FLAG);
-    // The updater relaunches us with this flag; it means an outgoing instance is
-    // still shutting down and holding the lock, so wait for it (see below).
     let relaunched = std::env::args().any(|a| a == hark_update::RELAUNCHED_FLAG);
     // The version first, and on its own line: a log that does not say which
     // build wrote it cannot answer "is this the fix, or the bug it replaced?",
@@ -108,24 +101,13 @@ fn main() -> eframe::Result {
             // (CP5); `HarkApp::new` shows the window only when it needs
             // attention (onboarding, config error, stopped pipeline).
             .with_visible(false)
-            // The glow backend builds ONE GL framebuffer config from the main
-            // viewport and shares it with every child viewport. It only asks
-            // for an alpha-capable (transparent) framebuffer when this main
-            // viewport requests transparency — so without this flag the
-            // recording overlay's transparent clear composites onto an opaque
-            // buffer and renders as an opaque black box around the pill. The
-            // main window itself stays opaque: its panels fully paint it (see
-            // `HarkApp::clear_color`), so a transparent clear is invisible here.
+            // Request a transparent wgpu surface so the overlay's clear
+            // preserves alpha. The main window's panels fully paint it
+            // (see `HarkApp::clear_color`).
             .with_transparent(true),
-        // eframe's own window persistence is unusable for an app with a second
-        // viewport. Its auto-save runs at the end of ANY viewport's paint and
-        // stores *that* viewport's geometry under the root window's key — so
-        // every dictation that outlived the auto-save interval saved the 160x40
-        // recording pill as "the Hark window", and the next launch restored a
-        // window barely bigger than its own title bar (`min_inner_size` does not
-        // rescue it: eframe only clamps a restored size to 64x64). We keep the
-        // geometry ourselves instead, from the root viewport only
-        // (`window_state`), and eframe still persists egui memory as before.
+        // eframe's auto-save can store the recording pill's geometry as
+        // the main window's. `window_state` remembers only the root window's
+        // geometry, while eframe still persists egui memory.
         persist_window: false,
         ..Default::default()
     };
@@ -162,14 +144,10 @@ fn init_logging() {
 
 /// Write panics to the log file instead of dropping them on the floor.
 ///
-/// The default hook prints to stderr, and a release build is
-/// `windows_subsystem = "windows"`: there is no stderr, so a panic that killed
-/// the app left the log ending mid-dictation with nothing to say why. Nor does
-/// the OS fill the gap — a panic that unwinds out of `main` is an ordinary exit
-/// (code 101), so Windows Error Reporting records nothing either, and the
-/// destructors that run on the way out make the tail of the log look like a
-/// clean shutdown. The log is the only place this can be written down, which is
-/// exactly the guessing game `init_logging` exists to prevent.
+/// A windowless Windows release has no stderr for the default hook (see
+/// [`init_logging`]). A panic unwinding out of `main` is an ordinary exit
+/// with code 101, so Windows Error Reporting records nothing. Destructors
+/// still run and can make the log look like a clean shutdown.
 ///
 /// The payload is a panic message — lengths, indices and type names — so it
 /// carries no key material, audio, or transcript text, and logging it keeps
@@ -215,12 +193,9 @@ fn open_log_file() -> Option<std::fs::File> {
         .ok()
 }
 
-/// Claim the single-instance lock. A normal launch tries once and reports the
-/// lock taken immediately (`Ok(None)`), so autostart-plus-manual-launch exits at
-/// once. A launch relaunched by the updater instead polls: the outgoing instance
-/// is mid-shutdown and still holds the lock for a few hundred milliseconds, so
-/// racing it and exiting is exactly the "app never comes back" bug. Waiting lets
-/// the old process finish releasing the OS lock, then we claim it and start.
+/// Claim the single-instance lock. `Ok(None)` means another Hark holds it.
+/// Normal launches try once. An updater relaunch polls for up to
+/// [`RELAUNCH_LOCK_WAIT`] while the outgoing instance releases the lock.
 fn acquire_instance(
     relaunched: bool,
 ) -> Result<Option<hark_single_instance::InstanceGuard>, hark_single_instance::Error> {

@@ -44,11 +44,7 @@ pub fn normalization_gain(peak_window: f32, true_peak: f32, floor: f32) -> f32 {
         return 1.0;
     }
     let wanted = TARGET_WINDOW_RMS / peak_window;
-    let clip_limit = if true_peak > 0.0 {
-        PEAK_CEILING / true_peak
-    } else {
-        MAX_GAIN
-    };
+    let clip_limit = PEAK_CEILING / true_peak;
     // Only trust the floor as *noise* when it sits clearly below the signal.
     // In a uniform clip the quietest window IS the speech, and treating it as
     // room tone would cap the gain at nothing — the exact clip that most needs
@@ -149,15 +145,13 @@ mod tests {
     }
 
     #[test]
-    fn a_near_silent_room_is_not_amplified_into_hiss() {
-        // Steady very quiet hiss, no speech: the noise ceiling must cap the
-        // gain long before the RMS target is reached.
+    fn the_hard_cap_limits_a_near_silent_uniform_clip() {
+        // The floor equals the peak window, so only MAX_GAIN limits the boost.
         let mut clip: Vec<f32> = (0..RATE as usize)
             .map(|i| if i % 2 == 0 { 0.0008 } else { -0.0008 })
             .collect();
-        normalize(&mut clip, RATE);
-        let after = peak_window_rms(&clip, RATE, GATE_WINDOW_MS);
-        assert!(after <= NOISE_CEILING * 1.05, "hiss amplified to {after}");
+        assert_eq!(normalize(&mut clip, RATE), MAX_GAIN);
+        assert_eq!(true_peak(&clip), 0.0008 * MAX_GAIN);
     }
 
     #[test]

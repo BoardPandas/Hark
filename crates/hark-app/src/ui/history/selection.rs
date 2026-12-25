@@ -26,7 +26,9 @@ impl Source {
     /// indices into it, so the page must snap against this and nothing else.
     pub fn shown(self, entry: &Entry) -> String {
         match self {
-            Source::Final => super::row::preview(&entry.final_text),
+            Source::Final => {
+                crate::ui::format::preview(&entry.final_text, super::row::PREVIEW_CHARS)
+            }
             Source::Raw => entry.raw_text.trim().to_string(),
         }
     }

@@ -8,7 +8,7 @@
 use hark_crypto::mldsa::{
     generate_keypair, parse_trusted_pubkeys, sign_file, verify_file, DetachedSignature,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
@@ -43,6 +43,16 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 
 fn req_flag(args: &[String], name: &str) -> Result<String, String> {
     flag(args, name).ok_or_else(|| format!("missing required flag {name}"))
+}
+
+fn asset_name(args: &[String], asset: &Path) -> Result<String, String> {
+    flag(args, "--name")
+        .or_else(|| {
+            asset
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .ok_or_else(|| "asset path has no filename".into())
 }
 
 fn cmd_keygen(args: &[String]) -> Result<(), String> {
@@ -92,14 +102,7 @@ fn cmd_sign(args: &[String]) -> Result<(), String> {
     let key_env = req_flag(args, "--key-env")?;
     let asset = PathBuf::from(req_flag(args, "--asset")?);
     let out = PathBuf::from(req_flag(args, "--out")?);
-    let asset_name = match flag(args, "--name") {
-        Some(n) => n,
-        None => asset
-            .file_name()
-            .ok_or("asset path has no filename")?
-            .to_string_lossy()
-            .into_owned(),
-    };
+    let asset_name = asset_name(args, &asset)?;
     let priv_b64 = std::env::var(&key_env)
         .map_err(|_| format!("environment variable {key_env} is not set"))?;
     let sig = sign_file(&asset, &asset_name, &priv_b64).map_err(|e| e.to_string())?;
@@ -118,14 +121,7 @@ fn cmd_verify(args: &[String]) -> Result<(), String> {
     let pub_path = PathBuf::from(req_flag(args, "--pub")?);
     let asset = PathBuf::from(req_flag(args, "--asset")?);
     let sig_path = PathBuf::from(req_flag(args, "--sig")?);
-    let asset_name = match flag(args, "--name") {
-        Some(n) => n,
-        None => asset
-            .file_name()
-            .ok_or("asset path has no filename")?
-            .to_string_lossy()
-            .into_owned(),
-    };
+    let asset_name = asset_name(args, &asset)?;
     let pub_text = std::fs::read_to_string(&pub_path)
         .map_err(|e| format!("cannot read {}: {e}", pub_path.display()))?;
     let pubkeys = parse_trusted_pubkeys(&pub_text).map_err(|e| e.to_string())?;

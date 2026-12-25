@@ -24,12 +24,8 @@
 # select a parser by RUNNING each candidate against a payload of known shape and
 # keeping the first that answers correctly.
 # (LL-G kb/bash/command-v-finds-nonexecuting-stub.md)
-#
-# scripts/check-claude-wiring.mjs check 7b fails the build on the `command -v`
-# form, so this cannot regress unnoticed.
 
 JSON_PARSER=""
-JSON_PARSER_PROBED=""
 
 # $1 = interpreter, $2 = dotted key path. Payload on stdin, string value on stdout.
 # A non-string (object, number, null) yields "" rather than a stringified value --
@@ -54,13 +50,9 @@ except Exception:
   esac
 }
 
-# Probes once per shell, then caches. node first: it is the one interpreter this
-# repo already requires (the wiring guard is a .mjs), so it is the least likely
-# to be a stub. Leaves JSON_PARSER empty when nothing answers.
+# Probe once when sourced. Try Node first because the wiring guard requires it.
+# Leave JSON_PARSER empty if no interpreter answers correctly.
 json_probe_parser() {
-  if [ -n "$JSON_PARSER_PROBED" ]; then return 0; fi
-  JSON_PARSER_PROBED=1
-
   local cand probe
   for cand in node python3 python; do
     command -v "$cand" >/dev/null 2>&1 || continue
@@ -75,7 +67,6 @@ json_probe_parser() {
 
 # $1 = payload, $2 = dotted key path. Prints the string value, or nothing.
 json_field() {
-  json_probe_parser
   if [ -z "$JSON_PARSER" ]; then return 0; fi
   printf '%s' "$1" | _json_run "$JSON_PARSER" "$2" 2>/dev/null
 }

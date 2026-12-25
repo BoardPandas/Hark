@@ -147,6 +147,8 @@ pub enum MeetingCmd {
     },
     /// Startup: close out meetings the last run never finished.
     Recover,
+    /// A successful send confirms the worker is still connected on re-enable.
+    CheckWorker,
 }
 
 /// Execute one command; `Ok(true)` when anything changed.
@@ -270,6 +272,7 @@ pub fn apply(store: &mut Store, dir: &Path, cmd: MeetingCmd) -> Result<bool, Sto
             protected,
         } => evict(store, dir, cap_bytes, &protected, false),
         MeetingCmd::Recover => recover(store, dir),
+        MeetingCmd::CheckWorker => Ok(false),
     }
 }
 
@@ -296,8 +299,30 @@ fn delete(store: &mut Store, dir: &Path, id: &str) -> Result<bool, String> {
     store.delete_meeting(id).map_err(|_| "Audio removal completed, but the meeting record could not be removed. Try Delete again.".to_string())
 }
 
-/// The storage cap (plan §4.9). `everything` evicts every unprotected
-/// recording regardless of the cap (the Settings button).
+/// Settings previews eviction using the same measured sizes and end times as the worker.
+pub(crate) fn stored_audio(
+    usage: storage_fs::DiskUsage,
+    index: &[(String, Option<i64>)],
+) -> Vec<StoredAudio> {
+    usage
+        .meetings
+        .into_iter()
+        .map(|(id, bytes)| {
+            let ended_ms = index
+                .iter()
+                .find(|(i, _)| *i == id)
+                .and_then(|(_, ended)| ended.map(|e| e.max(0) as u64));
+            StoredAudio {
+                id,
+                bytes,
+                ended_ms,
+            }
+        })
+        .collect()
+}
+
+/// Settings passes a zero cap for Delete all audio. `everything` only
+/// suppresses the over-cap notice when protected recordings remain.
 fn evict(
     store: &mut Store,
     dir: &Path,
@@ -320,24 +345,9 @@ fn evict(
             usage.stray.len()
         );
     }
-    let recordings: Vec<StoredAudio> = usage
-        .meetings
-        .iter()
-        .map(|(id, bytes)| StoredAudio {
-            id: id.clone(),
-            bytes: *bytes,
-            ended_ms: index
-                .iter()
-                .find(|(i, _)| i == id)
-                .and_then(|(_, ended)| ended.map(|e| e.max(0) as u64)),
-        })
-        .collect();
+    let recordings = stored_audio(usage, &index);
     let protected: Vec<&str> = protected.iter().map(String::as_str).collect();
-    let plan = plan_eviction(
-        &recordings,
-        if everything { 0 } else { cap_bytes },
-        &protected,
-    );
+    let plan = plan_eviction(&recordings, cap_bytes, &protected);
     if plan.over_cap && !everything {
         log::info!(
             "meeting storage over the cap: {} bytes used, protected recordings alone exceed {cap_bytes}",
@@ -379,7 +389,10 @@ fn recover(store: &mut Store, dir: &Path) -> Result<bool, StoreError> {
         store.finish_meeting(&id, meeting.summary.started_ms + duration_ms)?;
         let bytes = storage_fs::scan(dir, &[id.as_str()])
             .map(|u| u.total())
-            .unwrap_or(0);
+            .unwrap_or_else(|e| {
+                log::warn!("meeting {id}: audio size unavailable during recovery ({e}), using 0");
+                0
+            });
         store.set_meeting_audio_bytes(&id, bytes as i64)?;
         log::info!("meeting {id}: closed out after an unfinished run ({duration_ms} ms)");
         changed = true;
@@ -391,19 +404,23 @@ fn recover(store: &mut Store, dir: &Path) -> Result<bool, StoreError> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn failed_audio_delete_preserves_the_record_for_retry() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open_in_memory().unwrap();
+    fn create_test_meeting(store: &mut Store, id: &str) {
         store
             .create_meeting(&NewMeeting {
-                id: "m1".into(),
+                id: id.into(),
                 started_ms: 1,
                 trigger: "manual".into(),
                 app_hint: None,
                 stt_provider: "test".into(),
             })
             .unwrap();
+    }
+
+    #[test]
+    fn failed_audio_delete_preserves_the_record_for_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open_in_memory().unwrap();
+        create_test_meeting(&mut store, "m1");
         // A non-directory is refused on every platform, without permission
         // or symlink privileges and without touching real user recordings.
         std::fs::write(dir.path().join("m1"), b"synthetic retained bytes").unwrap();
@@ -421,15 +438,7 @@ mod tests {
     fn deletion_command_replies_with_error_then_missing_audio_can_be_deleted() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open_in_memory().unwrap();
-        store
-            .create_meeting(&NewMeeting {
-                id: "m1".into(),
-                started_ms: 1,
-                trigger: "manual".into(),
-                app_hint: None,
-                stt_provider: "test".into(),
-            })
-            .unwrap();
+        create_test_meeting(&mut store, "m1");
         std::fs::write(dir.path().join("m1"), b"synthetic retained bytes").unwrap();
         let (reply, receiver) = std::sync::mpsc::channel();
         assert!(!apply(
@@ -464,15 +473,7 @@ mod tests {
 
     /// A meeting with one Me line and one far-side line; returns their ids.
     fn two_lines(store: &mut Store, id: &str) -> [i64; 2] {
-        store
-            .create_meeting(&NewMeeting {
-                id: id.into(),
-                started_ms: 1,
-                trigger: "manual".into(),
-                app_hint: None,
-                stt_provider: "test".into(),
-            })
-            .unwrap();
+        create_test_meeting(store, id);
         for (channel, speaker) in [(0, None), (1, Some(0))] {
             let segment = MeetingSegment {
                 start_ms: i64::from(channel) * 1_000,

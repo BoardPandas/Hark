@@ -3,12 +3,11 @@
 //! because shortcut recording is a small interaction of its own rather than a
 //! row of fields.
 
-use super::capture::{
-    is_suppressed_windows_paste_known, CaptureTarget, HotkeyAction, HotkeyCapture,
-};
-use super::form::{inline_error, subhead};
+use super::capture::{is_suppressed_windows_paste_known, CaptureTarget, HotkeyCapture};
+use super::form::subhead;
 use crate::pipeline::PipelineController;
 use crate::theme;
+use crate::ui::widgets::{inline_error, small_warning};
 use egui::{RichText, TextEdit, Ui};
 use hark_config::Settings;
 
@@ -27,16 +26,18 @@ pub fn section(
     draft: &mut Settings,
     capture: &mut HotkeyCapture,
     pipeline: &mut PipelineController,
-) -> HotkeyAction {
+) -> Option<CaptureTarget> {
+    let recording_ptt = capture.recording_target() == Some(CaptureTarget::PushToTalk);
     let ptt_action = push_to_talk_section(ui, draft, capture, pipeline);
     ui.add_space(theme::GAP);
     ui.separator();
     ui.add_space(theme::GAP);
     let paste_action = paste_last_section(ui, draft, capture, pipeline);
-    if !matches!(ptt_action, HotkeyAction::None) {
-        ptt_action
+    // A frame that finishes a push-to-talk recording cannot also start another.
+    if recording_ptt && capture.recording_target().is_none() {
+        None
     } else {
-        paste_action
+        ptt_action.or(paste_action)
     }
 }
 
@@ -45,20 +46,21 @@ fn push_to_talk_section(
     draft: &mut Settings,
     capture: &mut HotkeyCapture,
     pipeline: &mut PipelineController,
-) -> HotkeyAction {
+) -> Option<CaptureTarget> {
     subhead(ui, "Push-to-talk");
 
     if capture.recording_target() == Some(CaptureTarget::PushToTalk) {
-        return recording_box(
+        recording_box(
             ui,
             capture,
             pipeline,
             "Let go of everything to set it. Hold a modifier with any key, or pick an F-key — Esc to cancel.",
             |chord| draft.hotkey.ptt_key = chord,
         );
+        return None;
     }
 
-    let mut action = HotkeyAction::None;
+    let mut action = None;
     let typing = capture.typing(CaptureTarget::PushToTalk);
     ui.horizontal(|ui| {
         if typing {
@@ -70,7 +72,7 @@ fn push_to_talk_section(
         } else {
             let shortcut = hark_hotkey::pretty_chord(&draft.hotkey.ptt_key);
             if chord_display(ui, &shortcut, false).clicked() {
-                action = HotkeyAction::StartRequested(CaptureTarget::PushToTalk);
+                action = Some(CaptureTarget::PushToTalk);
             }
         }
         if hark_hotkey::capture_supported()
@@ -79,7 +81,7 @@ fn push_to_talk_section(
                 .on_hover_text("Press and hold the keys you want; Hark captures them")
                 .clicked()
         {
-            action = HotkeyAction::StartRequested(CaptureTarget::PushToTalk);
+            action = Some(CaptureTarget::PushToTalk);
         }
         if draft.hotkey.ptt_key != default_ptt_key()
             && ui
@@ -99,13 +101,7 @@ fn push_to_talk_section(
     }
     match hark_hotkey::PttChord::parse(&draft.hotkey.ptt_key) {
         Ok(chord) => match chord.rejection() {
-            Some(why) => {
-                ui.label(
-                    RichText::new(why.message())
-                        .small()
-                        .color(theme::warning(ui.visuals())),
-                );
-            }
+            Some(why) => small_warning(ui, why.message()),
             None => {
                 ui.label(
                     RichText::new("Hold these keys together to dictate; release to inject.")
@@ -113,11 +109,7 @@ fn push_to_talk_section(
                         .weak(),
                 );
                 if let Some(known) = chord.known_shortcut() {
-                    ui.label(
-                        RichText::new(known.message())
-                            .small()
-                            .color(theme::warning(ui.visuals())),
-                    );
+                    small_warning(ui, known.message());
                 }
             }
         },
@@ -142,13 +134,13 @@ fn paste_last_section(
     draft: &mut Settings,
     capture: &mut HotkeyCapture,
     pipeline: &mut PipelineController,
-) -> HotkeyAction {
+) -> Option<CaptureTarget> {
     subhead(ui, "Paste last dictation");
 
     let auto_default = draft.hotkey.default_paste_last_key();
 
     if capture.recording_target() == Some(CaptureTarget::PasteLast) {
-        return recording_box(
+        recording_box(
             ui,
             capture,
             pipeline,
@@ -162,21 +154,26 @@ fn paste_last_section(
                 }
             },
         );
+        return None;
     }
 
-    let mut action = HotkeyAction::None;
+    let mut action = None;
     let typing = capture.typing(CaptureTarget::PasteLast);
     let effective = draft.hotkey.effective_paste_last_key();
+    let mut resolved = draft.effective_paste_last_chord();
 
     ui.horizontal(|ui| {
         if typing {
-            let mut text = match &draft.hotkey.paste_last_key {
-                Some(s) => s.clone(),
-                None => auto_default.clone().unwrap_or_default(),
+            let mut text = match (&draft.hotkey.paste_last_key, &resolved) {
+                (Some(raw), _) => raw.clone(),
+                (None, Ok(Some(chord))) => chord.to_string(),
+                _ => String::new(),
             };
-            let hint = auto_default
-                .as_deref()
-                .unwrap_or("Unassigned, e.g. LCtrl+LWin+V");
+            let hint = match auto_default.as_deref() {
+                Some(_) if matches!(resolved, Ok(None)) && effective.is_some() => "Unassigned",
+                Some(raw) => raw,
+                None => "Unassigned, e.g. LCtrl+LWin+V",
+            };
             if ui
                 .add(
                     TextEdit::singleline(&mut text)
@@ -194,14 +191,19 @@ fn paste_last_section(
                 } else {
                     draft.hotkey.paste_last_key = Some(text);
                 }
+                resolved = draft.effective_paste_last_chord();
             }
         } else {
-            let (label, empty) = match &effective {
-                Some(raw) => (hark_hotkey::pretty_chord(raw), false),
-                None => ("Unassigned".to_string(), true),
+            let (label, empty) = match &resolved {
+                Ok(Some(chord)) => (chord.pretty(), false),
+                Ok(None) => ("Unassigned".to_string(), true),
+                Err(_) => (
+                    hark_hotkey::pretty_chord(effective.as_deref().unwrap_or_default()),
+                    false,
+                ),
             };
             if chord_display(ui, &label, empty).clicked() {
-                action = HotkeyAction::StartRequested(CaptureTarget::PasteLast);
+                action = Some(CaptureTarget::PasteLast);
             }
         }
 
@@ -211,7 +213,7 @@ fn paste_last_section(
                 .on_hover_text("Press and hold the keys you want; Hark captures them")
                 .clicked()
         {
-            action = HotkeyAction::StartRequested(CaptureTarget::PasteLast);
+            action = Some(CaptureTarget::PasteLast);
         }
 
         if effective.is_some()
@@ -221,6 +223,7 @@ fn paste_last_section(
                 .clicked()
         {
             draft.hotkey.paste_last_key = Some(String::new());
+            resolved = Ok(None);
         }
 
         if draft.hotkey.paste_last_key.is_some() {
@@ -233,6 +236,7 @@ fn paste_last_section(
             };
             if ui.button("Reset").on_hover_text(hover).clicked() {
                 draft.hotkey.paste_last_key = None;
+                resolved = draft.effective_paste_last_chord();
             }
         }
     });
@@ -241,46 +245,35 @@ fn paste_last_section(
         inline_error(ui, notice);
     }
 
-    if let Err(err) = draft.validate_paste_last_shortcut() {
-        inline_error(ui, &err.to_string());
-    } else if let Some(raw) = &effective {
-        match hark_hotkey::PttChord::parse(raw) {
-            Ok(chord) => match chord.paste_last_rejection() {
-                Some(why) => {
-                    ui.label(
-                        RichText::new(why.message())
-                            .small()
-                            .color(theme::warning(ui.visuals())),
-                    );
+    match resolved {
+        Err(err) => inline_error(ui, &err.to_string()),
+        Ok(Some(chord)) => match chord.paste_last_rejection() {
+            Some(why) => small_warning(ui, why.message()),
+            None => {
+                let desc = if draft.hotkey.paste_last_key.is_none() {
+                    "Re-pastes your last dictation without overwriting your clipboard (follows push-to-talk + V)."
+                } else {
+                    "Re-pastes your last dictation at the cursor without overwriting your clipboard."
+                };
+                ui.label(RichText::new(desc).small().weak());
+                if let Some(known) = chord
+                    .known_shortcut()
+                    .filter(|k| !is_suppressed_windows_paste_known(k))
+                {
+                    small_warning(ui, known.message());
                 }
-                None => {
-                    let desc = if draft.hotkey.paste_last_key.is_none() {
-                        "Re-pastes your last dictation without overwriting your clipboard (follows push-to-talk + V)."
-                    } else {
-                        "Re-pastes your last dictation at the cursor without overwriting your clipboard."
-                    };
-                    ui.label(RichText::new(desc).small().weak());
-                    if let Some(known) = chord
-                        .known_shortcut()
-                        .filter(|k| !is_suppressed_windows_paste_known(k))
-                    {
-                        ui.label(
-                            RichText::new(known.message())
-                                .small()
-                                .color(theme::warning(ui.visuals())),
-                        );
-                    }
-                }
-            },
-            Err(e) => inline_error(ui, &e.to_string()),
+            }
+        },
+        Ok(None) => {
+            let desc = if draft.hotkey.paste_last_key.is_some() {
+                "Unassigned. Click Change to set a shortcut, or Reset to follow push-to-talk + V."
+            } else if auto_default.is_some() {
+                "Push-to-talk + V conflicts with the meeting shortcut. Choose a different shortcut for Paste last dictation."
+            } else {
+                "Push-to-talk + V isn't available for this chord; click Change to set a custom shortcut."
+            };
+            ui.label(RichText::new(desc).small().weak());
         }
-    } else {
-        let desc = if draft.hotkey.paste_last_key.is_some() {
-            "Unassigned. Click Change to set a shortcut, or Reset to follow push-to-talk + V."
-        } else {
-            "Push-to-talk + V isn't available for this chord; click Change to set a custom shortcut."
-        };
-        ui.label(RichText::new(desc).small().weak());
     }
 
     if hark_hotkey::capture_supported() {
@@ -305,8 +298,8 @@ fn recording_box(
     pipeline: &mut PipelineController,
     hint: &str,
     apply: impl FnOnce(String),
-) -> HotkeyAction {
-    let mut action = capture.poll_with(pipeline, apply);
+) {
+    capture.poll_with(pipeline, apply);
 
     egui::Frame::default()
         .fill(theme::surface(ui.visuals()))
@@ -331,19 +324,11 @@ fn recording_box(
             ui.label(RichText::new(hint).small().weak());
             if let Some(known) = capture.held_collision() {
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(known.message())
-                        .small()
-                        .color(theme::warning(ui.visuals())),
-                );
+                small_warning(ui, known.message());
             }
             if let Some(rejected) = capture.rejected() {
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(rejected.message())
-                        .small()
-                        .color(theme::warning(ui.visuals())),
-                );
+                small_warning(ui, rejected.message());
             }
             let c = capture.counts();
             if nothing_held && c.hook + c.polled > 0 {
@@ -362,12 +347,11 @@ fn recording_box(
         });
 
     let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    if (ui.button("Cancel").clicked() || escaped) && !matches!(action, HotkeyAction::Ended) {
-        action = capture.cancel(pipeline);
+    if ui.button("Cancel").clicked() || escaped {
+        capture.cancel(pipeline);
     }
     ui.ctx()
         .request_repaint_after(std::time::Duration::from_millis(250));
-    action
 }
 
 /// The current chord rendered as a clickable field. Looks like the read-only
@@ -385,4 +369,38 @@ fn chord_display(ui: &mut Ui, shortcut: &str, weak: bool) -> egui::Response {
             .stroke(ui.visuals().widgets.inactive.bg_stroke),
     );
     response.on_hover_text("Click to record a new shortcut")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meeting_conflict_shows_automatic_paste_last_as_unassigned() {
+        let mut draft = Settings::from_toml(
+            "[hotkey]\nptt_key = \"LCtrl+LWin\"\n[meeting]\ntoggle_key = \"LWin+V\"",
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut capture = HotkeyCapture::default();
+        let mut pipeline = PipelineController::with_last_text(None, None);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let _ = paste_last_section(ui, &mut draft, &mut capture, &mut pipeline);
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"Unassigned"));
+        assert!(labels
+            .iter()
+            .any(|s| s.contains("conflicts with the meeting shortcut")));
+        assert!(!labels.iter().any(|s| s.contains("Re-pastes")));
+    }
 }

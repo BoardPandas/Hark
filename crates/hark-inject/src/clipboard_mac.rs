@@ -31,7 +31,6 @@ mod native {
     };
     use objc2_foundation::{ns_string, NSArray, NSData, NSInteger, NSString};
 
-    #[derive(Debug, Clone)]
     pub(crate) struct MacSnapshot {
         items: Vec<Vec<(String, Vec<u8>)>>,
     }
@@ -59,14 +58,13 @@ mod native {
         fn snapshot(&mut self) -> Result<SnapshotOutcome<MacSnapshot>, BackendError> {
             autoreleasepool(|_| {
                 let Some(pb_items) = self.pasteboard.pasteboardItems() else {
-                    return Ok(SnapshotOutcome::Empty);
+                    return Err(BackendError::Other("pasteboardItems returned nil".into()));
                 };
                 if pb_items.is_empty() {
                     return Ok(SnapshotOutcome::Empty);
                 }
 
                 let mut remaining = MAX_SNAPSHOT_BYTES;
-                let mut saw_any_type = false;
                 let mut saved_items = Vec::with_capacity(pb_items.len());
 
                 for item in pb_items {
@@ -77,7 +75,6 @@ mod native {
                         if !should_capture_mac_type(&uti_str) {
                             continue;
                         }
-                        saw_any_type = true;
                         let Some(data) = item.dataForType(&uti) else {
                             continue;
                         };
@@ -97,10 +94,7 @@ mod native {
                 }
 
                 if saved_items.is_empty() {
-                    if saw_any_type {
-                        return Ok(SnapshotOutcome::Uncapturable);
-                    }
-                    return Ok(SnapshotOutcome::Empty);
+                    return Ok(SnapshotOutcome::Uncapturable);
                 }
 
                 Ok(SnapshotOutcome::Saved(MacSnapshot { items: saved_items }))

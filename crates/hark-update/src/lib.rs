@@ -14,20 +14,14 @@
 //! 1. `check` — asks the Releases API for the latest tag and compares it, by
 //!    SemVer, to the running version.
 //! 2. `download` — streams the signed installer next to the running exe.
-//! 3. `verify` (Windows) — WinVerifyTrust plus a signer-subject match against
-//!    the running exe, so only a validly-signed build from the same publisher
-//!    is ever installed. See [`verify`].
+//! 3. [`verify_release`] — check the Windows signature and publisher with
+//!    [`verify`], then verify the detached ML-DSA-87 signature.
 //! 4. `install` — start the installer silently and exit, letting Setup close
 //!    this process, replace the files and start Hark again.
 //!
-//! **Step 4 used to swap the exe in place** with `self-replace`, against a
-//! portable `.exe` published alongside the installer. That portable build is no
-//! longer published: it was a second artifact of the same binary, and a user who
-//! took it got an install Windows knew nothing about. Self-replacing also left
-//! Inno's uninstall entry pinned at whatever version first installed Hark, so
-//! Add/Remove Programs and the running build disagreed after every update.
-//! Running the real installer keeps the install record, shortcuts and autostart
-//! value consistent, at the cost of handing the last step to Setup.
+//! Running Inno Setup keeps the uninstall record, shortcuts and autostart
+//! entry consistent. Replacing the exe alone leaves Add/Remove Programs
+//! showing the version that first installed Hark.
 //!
 //! Everything here is blocking; callers run it on a worker thread and pass the
 //! process-wide `reqwest::blocking::Client` (keep-alive + TLS resumption). No
@@ -74,15 +68,6 @@ const USER_AGENT: &str = concat!(
 /// by suffix so a version change in the middle does not break the picker. The
 /// Linux assets on the same release are deliberately NOT matched here: see
 /// the module docs on why nothing self-installs over a packaged file.
-///
-/// This used to be `-windows-x64.exe`, the portable build, which is no longer
-/// published. Note the two are not merely different names for one artifact:
-/// the suffix below does NOT match the old portable asset, and the old suffix
-/// did not match this installer either (it ends `-setup.exe`). So a build from
-/// before this change, meeting a release from after it, finds no asset and
-/// falls back to offering the release page — a one-time manual install, not a
-/// failure.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 const WINDOWS_ASSET_SUFFIX: &str = "-windows-x64-setup.exe";
 
 /// Parameters passed to the downloaded installer by [`install`]. `relaunch=yes`
@@ -99,10 +84,9 @@ const INSTALLER_ARGS: &[&str] = &[
     INSTALLER_RELAUNCH_ARG,
 ];
 
-/// Passed to the process [`relaunch`] spawns so it knows to wait for this
-/// (outgoing) instance to release the single-instance lock instead of losing
-/// the startup race and exiting. `hark-app` reads it on startup; without it a
-/// relaunch left the user with no running Hark after "Download & install".
+/// Inno Setup and the macOS install helper pass this flag when restarting
+/// Hark so the new process waits for the outgoing instance to release its
+/// single-instance lock.
 pub const RELAUNCHED_FLAG: &str = "--relaunched-after-update";
 
 /// A binary download can take much longer than the STT client's 15 s total
@@ -279,19 +263,12 @@ pub fn download(
 }
 
 /// Start the (already verified) installer and return so the caller can exit.
-/// Call [`verify`] first.
+/// Call [`verify_release`] first.
 ///
 /// **The caller MUST exit promptly.** The installer replaces `Hark.exe`, and
 /// Windows will not overwrite a running image: `hark.iss` sets
 /// `CloseApplications=yes`, so Setup asks the Restart Manager to close this
 /// process. Lingering turns a silent update into a stall.
-///
-/// Nothing is swapped here, which is the whole point of installing rather than
-/// self-replacing. The previous design downloaded a portable exe and swapped it
-/// in with `self_replace`; that updated the binary but left Inno's uninstall
-/// entry pinned at whatever version first installed it, so Add/Remove Programs
-/// disagreed with the running build. Handing the job to Setup keeps the install
-/// record, the shortcuts and the autostart value consistent by construction.
 ///
 /// The flags, and why each one:
 ///   /SILENT             no wizard, but still a progress window, so a user who
@@ -317,12 +294,7 @@ fn staged_path(asset_name: &str) -> Result<PathBuf, UpdateError> {
     let dir = exe
         .parent()
         .ok_or_else(|| UpdateError::CurrentExe("running exe has no parent directory".into()))?;
-    let name = if asset_name.is_empty() {
-        "hark-update".to_string()
-    } else {
-        asset_name.to_string()
-    };
-    Ok(dir.join(format!("{name}.download")))
+    Ok(dir.join(format!("{asset_name}.download")))
 }
 
 fn current_exe() -> Result<PathBuf, UpdateError> {
@@ -385,13 +357,9 @@ fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), UpdateError> {
 mod tests {
     use super::*;
 
-    fn info(newer: bool) -> ReleaseInfo {
+    fn info() -> ReleaseInfo {
         ReleaseInfo {
-            version: if newer {
-                "9.9.9".into()
-            } else {
-                "0.0.1".into()
-            },
+            version: "9.9.9".into(),
             tag: "v9.9.9".into(),
             notes: String::new(),
             html_url: String::new(),
@@ -483,7 +451,7 @@ mod tests {
 
     #[test]
     fn platform_picker_rejects_other_architectures() {
-        let mut release = info(true);
+        let mut release = info();
         if let Some(suffix) = platform_asset_suffix() {
             release.asset_name = format!("Hark-9.9.9{suffix}");
             assert!(release.has_installable_asset());
@@ -492,6 +460,10 @@ mod tests {
             assert!(!release.has_installable_asset());
         }
         release.asset_name = "Hark-9.9.9-linux-x64.deb".into();
+        assert!(!release.has_installable_asset());
+        release.asset_name = "Hark-9.9.9-windows-x64.exe".into();
+        assert!(!release.has_installable_asset());
+        release.asset_name.clear();
         assert!(!release.has_installable_asset());
         if cfg!(target_os = "macos") {
             release.asset_name = "Hark-9.9.9-windows-x64-setup.exe".into();
@@ -504,8 +476,8 @@ mod tests {
 
     #[test]
     fn has_windows_asset_reflects_url() {
-        assert!(info(true).has_windows_asset());
-        let mut no_asset = info(true);
+        assert!(info().has_windows_asset());
+        let mut no_asset = info();
         no_asset.asset_url = String::new();
         assert!(!no_asset.has_windows_asset());
     }

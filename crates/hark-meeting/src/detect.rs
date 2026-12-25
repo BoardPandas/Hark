@@ -401,13 +401,7 @@ impl Detector {
         holding
             .iter()
             .filter(|id| self.config.apps.iter().any(|a| a.eq_ignore_ascii_case(id)))
-            .filter(|id| {
-                !BROWSERS.contains(&id.as_str())
-                    || snapshot
-                        .meeting_windows
-                        .iter()
-                        .any(|w| w.eq_ignore_ascii_case(id))
-            })
+            .filter(|id| !BROWSERS.contains(&id.as_str()) || snapshot.meeting_windows.contains(id))
             .cloned()
             .collect()
     }

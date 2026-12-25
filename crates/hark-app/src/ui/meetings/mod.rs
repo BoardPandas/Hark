@@ -19,8 +19,9 @@ use crate::theme;
 use crate::ui::{format, widgets};
 use egui::{RichText, ScrollArea, TextEdit, Ui};
 use hark_config::{AutoDetect, Settings};
-use hark_store::{MeetingSummary, StoreError};
+use hark_store::MeetingSummary;
 use jiff::tz::TimeZone;
+pub(in crate::ui) use share::open_meetings_folder;
 
 /// What the page asks of the app (settings live outside it).
 pub enum PageIntent {
@@ -51,7 +52,7 @@ impl MeetingsPage {
             list_key: None,
             fetch_error: None,
             selected: None,
-            detail: detail::DetailView::new(),
+            detail: detail::DetailView::default(),
             tz: TimeZone::system(),
         }
     }
@@ -88,11 +89,7 @@ impl MeetingsPage {
         storage_error: Option<&str>,
     ) -> Option<PageIntent> {
         let mut intent = None;
-        if let Some(id) = self.selected.clone() {
-            let Some(storage) = storage else {
-                self.selected = None;
-                return None;
-            };
+        if let (Some(id), Some(storage)) = (self.selected.clone(), storage) {
             if self.detail.show(ui, storage, &id, &self.tz, meetings) {
                 self.selected = None;
             }
@@ -100,7 +97,7 @@ impl MeetingsPage {
         }
 
         if settings.meeting.consent_reminder && !settings.meeting.consent_acknowledged {
-            intent = consent_notice(ui).or(intent);
+            intent = consent_notice(ui);
             ui.add_space(theme::SECTION_GAP);
         }
         intent = self
@@ -205,11 +202,7 @@ impl MeetingsPage {
                     });
                 }
                 if !system_audio {
-                    ui.label(
-                        RichText::new("Only your microphone is being recorded.")
-                            .small()
-                            .color(theme::warning(ui.visuals())),
-                    );
+                    widgets::small_warning(ui, "Only your microphone is being recorded.");
                 }
                 live_pane(ui, meetings);
             }
@@ -254,13 +247,12 @@ impl MeetingsPage {
         if self.list_key.as_ref() == Some(&key) {
             return;
         }
-        let search = (!key.1.is_empty()).then_some(key.1.as_str());
-        match storage.reader().meetings(search) {
+        match storage.reader().meetings(Some(&key.1)) {
             Ok(list) => {
                 self.list = list;
                 self.fetch_error = None;
             }
-            Err(e) => self.fetch_error = Some(describe(&e)),
+            Err(e) => self.fetch_error = Some(format!("The local database returned an error: {e}")),
         }
         self.list_key = Some(key);
     }
@@ -293,16 +285,8 @@ impl MeetingsPage {
                 matches!(meetings.status(), MeetingStatus::Recording { id, .. } if *id == m.id);
             let finishing = meetings.finishing().contains(&m.id);
             let response = theme::card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(title_of(m)).strong());
-                        ui.label(
-                            RichText::new(meta_line(m, &self.tz, recording, finishing))
-                                .small()
-                                .weak(),
-                        );
-                    });
-                });
+                ui.label(RichText::new(title_of(m)).strong());
+                widgets::caption(ui, meta_line(m, &self.tz, recording, finishing));
             })
             .response
             .interact(egui::Sense::click());
@@ -431,8 +415,4 @@ pub(crate) fn local_clock_seconds(ts_ms: i64, tz: &TimeZone) -> String {
                 .to_string()
         })
         .unwrap_or_default()
-}
-
-fn describe(e: &StoreError) -> String {
-    format!("The local database returned an error: {e}")
 }

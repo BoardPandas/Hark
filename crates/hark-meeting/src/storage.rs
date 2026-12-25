@@ -1,6 +1,6 @@
 //! The circular audio storage cap (plan §4.9), decision half: which
 //! recordings' audio must go so the total fits under the cap. Pure; the
-//! deletion itself is in [`crate::storage_fs`], the only I/O this crate does.
+//! deletion itself is in [`crate::storage_fs`].
 //!
 //! Rules: sizes come from the filesystem, not the database (a crash or a
 //! manual delete would otherwise drift the total); whole recordings are
@@ -30,8 +30,8 @@ pub struct EvictionPlan {
     /// Total audio bytes once `evict` is carried out.
     pub used_after: u64,
     /// Still over the cap afterwards: everything evictable is gone and the
-    /// protected recordings alone exceed it. The UI says so once ("This
-    /// meeting is larger than your storage cap"); recording carries on.
+    /// protected recordings alone exceed it. The storage worker logs the
+    /// overage and recording continues.
     pub over_cap: bool,
 }
 
@@ -76,14 +76,6 @@ mod tests {
             bytes: mb * MB,
             ended_ms,
         }
-    }
-
-    #[test]
-    fn under_the_cap_nothing_goes() {
-        let recs = [rec("a", 100, Some(1)), rec("b", 100, Some(2))];
-        let plan = plan_eviction(&recs, 200 * MB, &[]);
-        assert!(plan.evict.is_empty());
-        assert_eq!((plan.used_after, plan.over_cap), (200 * MB, false));
     }
 
     #[test]
@@ -139,7 +131,9 @@ mod tests {
     #[test]
     fn exactly_at_the_cap_is_under_it() {
         let recs = [rec("a", 100, Some(1)), rec("b", 100, Some(2))];
-        assert!(plan_eviction(&recs, 200 * MB, &[]).evict.is_empty());
+        let plan = plan_eviction(&recs, 200 * MB, &[]);
+        assert!(plan.evict.is_empty());
+        assert_eq!((plan.used_after, plan.over_cap), (200 * MB, false));
         assert_eq!(plan_eviction(&recs, 200 * MB - 1, &[]).evict, ["a"]);
     }
 }

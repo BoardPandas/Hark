@@ -6,9 +6,10 @@ use super::gaps::{GapFiller, TICKS_PER_SECOND};
 use super::*;
 use crate::ring::{ring, Producer};
 use std::mem::ManuallyDrop;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::mpsc;
 use windows::core::{implement, Interface, Ref, Result as WinResult, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
     ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
@@ -43,6 +44,7 @@ const BUFFER_HNS: i64 = 2_000_000;
 const PUSH_BATCH: usize = 480;
 
 /// State shared between the handle and the capture thread.
+#[derive(Clone, Default)]
 struct Shared {
     shutdown: Arc<AtomicBool>,
     stream_error: Arc<AtomicBool>,
@@ -54,18 +56,8 @@ pub(super) fn start(
     target: LoopbackTarget,
     ring_seconds: u32,
 ) -> Result<(LoopbackHandle, Consumer), LoopbackError> {
-    let shared = Shared {
-        shutdown: Arc::new(AtomicBool::new(false)),
-        stream_error: Arc::new(AtomicBool::new(false)),
-        discontinuities: Arc::new(AtomicU64::new(0)),
-        start_qpc_ns: Arc::new(AtomicU64::new(0)),
-    };
-    let handle_parts = (
-        shared.shutdown.clone(),
-        shared.stream_error.clone(),
-        shared.discontinuities.clone(),
-        shared.start_qpc_ns.clone(),
-    );
+    let shared = Shared::default();
+    let handle = shared.clone();
     let endpoint = matches!(target, LoopbackTarget::Endpoint { .. });
     let (producer, consumer) = ring(ring_seconds as usize * LOOPBACK_RATE as usize);
     let (result_tx, result_rx) = mpsc::sync_channel::<Result<(), LoopbackError>>(1);
@@ -74,14 +66,13 @@ pub(super) fn start(
         .spawn(move || capture_thread(target, producer, shared, result_tx))
         .map_err(|e| LoopbackError::Start(format!("spawning the capture thread: {e}")))?;
 
-    let (shutdown, stream_error, discontinuities, start_qpc_ns) = handle_parts;
     match result_rx.recv() {
         Ok(Ok(())) => Ok((
             LoopbackHandle {
-                shutdown,
-                stream_error,
-                discontinuities,
-                start_qpc_ns,
+                shutdown: handle.shutdown,
+                stream_error: handle.stream_error,
+                discontinuities: handle.discontinuities,
+                start_qpc_ns: handle.start_qpc_ns,
                 timeline_from_clock: endpoint,
                 thread: Some(thread),
             },
@@ -115,30 +106,18 @@ impl Drop for Apartment {
 }
 
 /// An auto-reset Win32 event, closed on drop.
-struct Event(HANDLE);
+struct Event(OwnedHandle);
 
 impl Event {
     fn new() -> WinResult<Event> {
-        // SAFETY: plain event creation; the handle is owned by the result.
-        unsafe { CreateEventW(None, false, false, None) }.map(Event)
+        // SAFETY: an unnamed event has no pointer arguments. On success we
+        // transfer the sole CloseHandle obligation to OwnedHandle.
+        let event = unsafe { CreateEventW(None, false, false, None)? };
+        Ok(Self(unsafe { OwnedHandle::from_raw_handle(event.0) }))
     }
-}
 
-// SAFETY: an event HANDLE names a kernel object that is valid on every
-// thread of the process, and SetEvent/WaitForSingleObject are thread-safe.
-// The handle is closed only by Drop, which has exclusive access. windows-rs
-// 0.101 requires `#[implement]` types to be Send + Sync (the activation
-// callback runs on an MTA worker thread), and `Activated` holds an Event.
-unsafe impl Send for Event {}
-unsafe impl Sync for Event {}
-
-impl Drop for Event {
-    fn drop(&mut self) {
-        // SAFETY: we own the handle and nothing uses it after this. A
-        // failure means it was already invalid; there is nothing to do.
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
+    fn raw(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
     }
 }
 
@@ -155,7 +134,7 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
         _operation: Ref<IActivateAudioInterfaceAsyncOperation>,
     ) -> WinResult<()> {
         // SAFETY: the event is alive for as long as this handler is.
-        unsafe { SetEvent(self.0 .0) }
+        unsafe { SetEvent(self.0.raw()) }
     }
 }
 
@@ -188,16 +167,11 @@ fn capture_thread(
             shared
                 .start_qpc_ns
                 .store((origin * 100).max(1), Ordering::Release);
-            log::info!(
-                "loopback open: {target:?}, {LOOPBACK_RATE} Hz mono i16 (endpoint loopback)"
-            );
             Some(GapFiller::new(origin, LOOPBACK_RATE))
         }
-        _ => {
-            log::info!("loopback open: {target:?}, {LOOPBACK_RATE} Hz mono i16 (process loopback)");
-            None
-        }
+        _ => None,
     };
+    log::info!("loopback open: {target:?}, {LOOPBACK_RATE} Hz mono i16 (WASAPI)");
     let _ = result_tx.send(Ok(()));
     if let Err(e) = pump(&stream, &producer, &shared, gaps) {
         shared.stream_error.store(true, Ordering::Relaxed);
@@ -257,7 +231,7 @@ fn open(target: &LoopbackTarget) -> Result<Stream, LoopbackError> {
             )
             .map_err(start)?;
         let ready = Event::new().map_err(start)?;
-        client.SetEventHandle(ready.0).map_err(start)?;
+        client.SetEventHandle(ready.raw()).map_err(start)?;
         let capture: IAudioCaptureClient = client.GetService().map_err(start)?;
         client.Start().map_err(start)?;
         Ok(Stream {
@@ -314,7 +288,7 @@ fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient, Loopb
     }
 
     let event = Event::new().map_err(failed)?;
-    let done = event.0;
+    let done = event.raw();
     let handler: IActivateAudioInterfaceCompletionHandler = Activated(event).into();
     // SAFETY: `blob` and `params` outlive the wait for completion; `done`
     // is valid while `handler` (which owns it) is alive, through the wait.
@@ -355,7 +329,7 @@ fn pump(
     let mut pushed: u64 = 0;
     while !shared.shutdown.load(Ordering::Relaxed) {
         // SAFETY: waiting on an event this thread owns.
-        let woke = unsafe { WaitForSingleObject(stream.ready.0, WAIT_MS) };
+        let woke = unsafe { WaitForSingleObject(stream.ready.raw(), WAIT_MS) };
         if woke != WAIT_OBJECT_0 && woke != WAIT_TIMEOUT {
             return Err(windows::core::Error::from_thread());
         }
@@ -364,7 +338,7 @@ fn pump(
         drain_packets(stream, producer, shared, &mut pushed, gaps.as_mut())?;
         if let Some(gaps) = gaps.as_mut() {
             let silence = gaps.idle(qpc_ticks());
-            push_zeros(producer, silence);
+            producer.push_silence(silence);
             pushed += silence;
         }
     }
@@ -389,15 +363,6 @@ fn qpc_ticks() -> u64 {
 pub(super) fn frames_due(start_ns: u64) -> u64 {
     let elapsed = u128::from((qpc_ticks() * 100).saturating_sub(start_ns));
     (elapsed * u128::from(LOOPBACK_RATE) / 1_000_000_000) as u64
-}
-
-fn push_zeros(producer: &Producer, mut frames: u64) {
-    let zeros = [0f32; PUSH_BATCH];
-    while frames > 0 {
-        let n = frames.min(PUSH_BATCH as u64) as usize;
-        producer.push(&zeros[..n]);
-        frames -= n as u64;
-    }
 }
 
 fn drain_packets(
@@ -437,7 +402,7 @@ fn drain_packets(
                     gaps.contiguous(u64::from(frames));
                     0
                 };
-                push_zeros(producer, silence);
+                producer.push_silence(silence);
                 *pushed += silence;
                 resumed = silence > 0;
             }
@@ -451,7 +416,7 @@ fn drain_packets(
             }
             // A SILENT packet's buffer contents are undefined: push zeros.
             if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
-                push_zeros(producer, u64::from(frames));
+                producer.push_silence(u64::from(frames));
             } else {
                 let pcm = std::slice::from_raw_parts(data as *const i16, frames as usize);
                 for part in pcm.chunks(PUSH_BATCH) {

@@ -45,10 +45,8 @@ pub const CLEANUP_TIMEOUT_MS: u64 = 10_000;
 /// fat tail, so this is not lower.
 pub const CLEANUP_TIMEOUT_FLOOR_MS: u64 = 4_000;
 
-/// Per-request timeout for cleaning `input_chars` characters: the floor plus
-/// 5 ms per character, capped at [`CLEANUP_TIMEOUT_MS`] (reached at 1,200
-/// characters). A short dictation that hangs now falls back to its uncleaned
-/// text after seconds rather than ten.
+/// Each cleanup request gets the floor plus 5 ms per character, capped at
+/// [`CLEANUP_TIMEOUT_MS`] (reached at 1,200 characters).
 pub fn cleanup_timeout_ms(input_chars: usize) -> u64 {
     (input_chars as u64)
         .saturating_mul(5)

@@ -47,8 +47,7 @@ pub(super) fn analyze(
             cipher.decrypt(&row.get::<_, String>(2)?, crypto::AAD_ENTRIES_FINAL)?
         };
         let remaining = MAX_TOKENS - token_count;
-        // One extra token detects truncation without consuming an unbounded
-        // allocation on a unusually long invocation or imported transcript.
+        // One extra token detects truncation without tokenizing the rest of a long dictation.
         let mut tokens: Vec<String> = text
             .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
             .filter(|part| !part.is_empty())

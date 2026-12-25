@@ -81,7 +81,7 @@ impl SettingsPage {
             save_notice: None,
             mic_devices: hark_audio::list_input_devices(),
             comms_default: hark_audio::communications_default_device(),
-            hotkey: capture::HotkeyCapture::new(),
+            hotkey: capture::HotkeyCapture::default(),
             // An unknown model id in config falls back to the catalog default
             // rather than failing construction; the section shows what it is.
             download: ModelDownload::new(
@@ -103,22 +103,19 @@ impl SettingsPage {
         meetings: &MeetingController,
         storage: Option<&StorageHandle>,
     ) {
-        if self.section != Section::Audio {
-            self.leave(pipeline);
-        }
         self.stt_keys.sync_account(self.draft.provider.kind.label());
         if self.onboarding(ui, saved, pipeline) {
             return;
         }
         if ui.available_width() < theme::SETTINGS_BREAKPOINT {
-            ui.horizontal_wrapped(|ui| self.navigation(ui, pipeline));
+            ui.horizontal_wrapped(|ui| self.navigation(ui));
             ui.add_space(theme::SECTION_GAP);
             self.section_body(ui, saved, pipeline, updater, meetings, storage);
         } else {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(theme::SETTINGS_NAV_WIDTH);
-                    self.navigation(ui, pipeline);
+                    self.navigation(ui);
                 });
                 ui.add_space(theme::SECTION_GAP);
                 ui.vertical(|ui| {
@@ -157,9 +154,6 @@ impl SettingsPage {
         pipeline: &mut PipelineController,
     ) {
         let dirty = self.draft != *saved;
-        if !dirty && self.save_notice.is_none() {
-            return;
-        }
 
         // A failed save outranks "Unsaved changes": the draft is still dirty
         // either way, and the reason it stayed that way is the only new
@@ -177,7 +171,6 @@ impl SettingsPage {
                 "Unsaved changes".to_string(),
             ),
             (Some(Ok(t)), false) => (theme::icons::CHECK, theme::success(ui.visuals()), t.clone()),
-            // Guarded by the early return above.
             (None, false) => return,
         };
 

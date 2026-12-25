@@ -1,14 +1,10 @@
 //! Append-only WAV spool for meeting audio: 16 kHz mono i16, one file per
 //! channel at `<data_dir>/meetings/<id>/{me,them}.wav`.
 //!
-//! A meeting runs for hours and the process can die at any point in it, so the
-//! file is always a 44-byte header followed by raw samples. The header's two
-//! size fields read 0 until [`SpoolWriter::close`] patches them; after a crash,
-//! [`recover`] (run over every spool at startup by [`recover_all`]) patches
-//! them from the file length. Either way the result is a WAV any reader
-//! accepts, and the only audio a crash can lose is what was still buffered.
-//!
-//! Pure `std` file I/O: builds and tests the same on every OS.
+//! The desktop app writes encrypted spools. Their container tracks the
+//! length of the WAV payload, including its 44-byte header. Recovery uses
+//! authenticated chunks. Legacy plain spools use the WAV size fields, which
+//! [`SpoolWriter::close`] or [`recover`] patches from the sample count.
 
 use hark_crypto::stream::{
     is_encrypted_file, recover_encrypted_file, ChunkedDecryptReader, ChunkedEncryptWriter,
@@ -28,9 +24,7 @@ pub const ME_FILE: &str = "me.wav";
 /// The system-audio channel's file name inside a meeting's directory.
 pub const THEM_FILE: &str = "them.wav";
 
-// pub(crate): the stereo/archive streamers (stereo.rs, mp3.rs) skip this
-// same 44-byte header when reading a spool directly, and must agree with it
-// exactly rather than hard-coding the number a second time.
+// Stereo and archive readers skip the same header after decryption.
 pub(crate) const HEADER_LEN: u64 = 44;
 const BYTES_PER_SAMPLE: u64 = 2;
 /// The RIFF size field is a u32 that also counts 36 header bytes. At 16 kHz
@@ -113,8 +107,7 @@ impl SpoolWriter {
     pub fn create_encrypted(path: &Path, audio_key: &AudioKey) -> io::Result<Self> {
         let mut enc = ChunkedEncryptWriter::create(path, audio_key, SPOOL_CHUNK_SIZE, true)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        enc.write_plaintext(&header(0))
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        enc.write_all(&header(0))?;
         Ok(SpoolWriter {
             sink: Some(SpoolSink::Encrypted(enc)),
             samples: 0,
@@ -139,11 +132,9 @@ impl SpoolWriter {
                 *pair = s.to_le_bytes();
             }
             let flat = bytes[..batch.len()].as_flattened();
-            match self.sink_mut()? {
+            match self.sink_mut() {
                 SpoolSink::Plain(w) => w.write_all(flat)?,
-                SpoolSink::Encrypted(w) => w
-                    .write_plaintext(flat)
-                    .map_err(|e| io::Error::other(e.to_string()))?,
+                SpoolSink::Encrypted(w) => w.write_all(flat)?,
             }
             // Counted per batch, so after an I/O error the header still
             // covers exactly what was handed to the OS.
@@ -168,7 +159,7 @@ impl SpoolWriter {
     /// Push buffered samples to the OS, bounding what a crash can lose. The
     /// header is not patched: that is `close`'s job, or recovery's.
     pub fn flush(&mut self) -> io::Result<()> {
-        match self.sink_mut()? {
+        match self.sink_mut() {
             SpoolSink::Plain(w) => w.flush(),
             SpoolSink::Encrypted(w) => w.flush(),
         }
@@ -203,10 +194,8 @@ impl SpoolWriter {
         }
     }
 
-    fn sink_mut(&mut self) -> io::Result<&mut SpoolSink> {
-        self.sink
-            .as_mut()
-            .ok_or_else(|| io::Error::other("spool already closed"))
+    fn sink_mut(&mut self) -> &mut SpoolSink {
+        self.sink.as_mut().expect("close consumes the writer")
     }
 
     fn check_room(&self, more: usize) -> io::Result<()> {
@@ -247,18 +236,30 @@ pub enum Recovery {
     Unrecognized,
 }
 
+/// Only plaintext or missing files return `None`. Once the HARKENC1
+/// marker is present, a missing key or a failed open must stop the read.
+pub(crate) fn open_encrypted(
+    path: &Path,
+    audio_key: Option<&AudioKey>,
+) -> io::Result<Option<ChunkedDecryptReader>> {
+    if !is_encrypted_file(path)? {
+        return Ok(None);
+    }
+    let key = audio_key.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "encrypted audio requires a storage key",
+        )
+    })?;
+    ChunkedDecryptReader::open(path, key)
+        .map(Some)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+}
+
 /// Number of mono 16 kHz i16 samples in a spool file (encrypted `HARKENC1` or
 /// legacy plaintext WAV). Missing files return `Ok(0)`.
 pub fn sample_count_with_key(path: &Path, audio_key: Option<&AudioKey>) -> io::Result<u64> {
-    if is_encrypted_file(path)? {
-        let key = audio_key.ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "encrypted spool requires a storage key",
-            )
-        })?;
-        let reader = ChunkedDecryptReader::open(path, key)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+    if let Some(reader) = open_encrypted(path, audio_key)? {
         return Ok(reader.plaintext_len().saturating_sub(HEADER_LEN) / BYTES_PER_SAMPLE);
     }
     match std::fs::metadata(path) {

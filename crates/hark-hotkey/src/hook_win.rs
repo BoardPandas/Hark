@@ -11,9 +11,10 @@
 //!   send on the channel, done.
 //! - LLKHF_INJECTED events feed the tracker as `injected` so our own
 //!   synthesized Ctrl+V can never re-trigger PTT.
-//! - We always CallNextHookEx: Hark observes keys, it never swallows them.
-//!   (Holding Ctrl+Win marks the Win press as "used in a chord", so the
-//!   Start menu does not fire on release; no swallowing needed.)
+//! - Keys pass through `CallNextHookEx` except eligible key-downs in an
+//!   engaged chord: a push-to-talk lock key or the paste-last trigger.
+//!   Ctrl+Win passes through because Windows marks Win as used in a chord
+//!   and leaves the Start menu closed on release.
 //! - A hook does NOT see every release. Releases that happen on another
 //!   desktop (lock screen, UAC, Ctrl+Alt+Del), across a sleep/resume, or
 //!   after Windows quietly unhooks a callback that ran long simply never
@@ -25,11 +26,11 @@
 
 use crate::capture::{CaptureEvent, HeldScan};
 use crate::edges::{PttChord, PttEvent};
-use crate::keycode::PttKeyCode;
+use crate::keycode::{PttKeyCode, ALL_KEYS};
 use crate::shortcuts::{ShortcutEvent, ShortcutTracker};
-use crate::{CaptureTap, HotkeyError, ListenerHandle};
+use crate::{AliveGuard, CaptureTap, HotkeyError, ListenerHandle};
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::time::Instant;
@@ -62,134 +63,27 @@ use PttKeyCode as K;
 /// trailing audio, long enough to be free (a handful of key-state reads).
 const WATCHDOG_MS: u32 = 250;
 
-/// Map a Win32 virtual-key code to a chord-capable key. Pure; round-trip tested
-/// against [`key_to_vk`] over every key in `ALL_KEYS`.
+/// Invert the scanner's mapping at compile time so the low-level hook only
+/// needs a bounds check and an indexed read.
+static VK_TO_KEY: [Option<PttKeyCode>; 256] = {
+    let mut table = [None; 256];
+    let mut i = 0;
+    while i < ALL_KEYS.len() {
+        let key = ALL_KEYS[i];
+        table[key_to_vk(key).0 as usize] = Some(key);
+        i += 1;
+    }
+    table
+};
+
 fn vk_to_key(vk: u32) -> Option<PttKeyCode> {
-    let vk = VIRTUAL_KEY(vk as u16);
-    let key = match vk {
-        VK_LCONTROL => K::LCtrl,
-        VK_RCONTROL => K::RCtrl,
-        VK_LSHIFT => K::LShift,
-        VK_RSHIFT => K::RShift,
-        VK_LMENU => K::LAlt,
-        VK_RMENU => K::RAlt,
-        VK_LWIN => K::LWin,
-        VK_RWIN => K::RWin,
-        VK_CAPITAL => K::CapsLock,
-        VK_NUMLOCK => K::NumLock,
-        VK_SCROLL => K::ScrollLock,
-        VK_APPS => K::Apps,
-        VK_F1 => K::F1,
-        VK_F2 => K::F2,
-        VK_F3 => K::F3,
-        VK_F4 => K::F4,
-        VK_F5 => K::F5,
-        VK_F6 => K::F6,
-        VK_F7 => K::F7,
-        VK_F8 => K::F8,
-        VK_F9 => K::F9,
-        VK_F10 => K::F10,
-        VK_F11 => K::F11,
-        VK_F12 => K::F12,
-        VK_F13 => K::F13,
-        VK_F14 => K::F14,
-        VK_F15 => K::F15,
-        VK_F16 => K::F16,
-        VK_F17 => K::F17,
-        VK_F18 => K::F18,
-        VK_F19 => K::F19,
-        VK_F20 => K::F20,
-        VK_F21 => K::F21,
-        VK_F22 => K::F22,
-        VK_F23 => K::F23,
-        VK_F24 => K::F24,
-        VK_A => K::A,
-        VK_B => K::B,
-        VK_C => K::C,
-        VK_D => K::D,
-        VK_E => K::E,
-        VK_F => K::F,
-        VK_G => K::G,
-        VK_H => K::H,
-        VK_I => K::I,
-        VK_J => K::J,
-        VK_K => K::K,
-        VK_L => K::L,
-        VK_M => K::M,
-        VK_N => K::N,
-        VK_O => K::O,
-        VK_P => K::P,
-        VK_Q => K::Q,
-        VK_R => K::R,
-        VK_S => K::S,
-        VK_T => K::T,
-        VK_U => K::U,
-        VK_V => K::V,
-        VK_W => K::W,
-        VK_X => K::X,
-        VK_Y => K::Y,
-        VK_Z => K::Z,
-        VK_0 => K::Digit0,
-        VK_1 => K::Digit1,
-        VK_2 => K::Digit2,
-        VK_3 => K::Digit3,
-        VK_4 => K::Digit4,
-        VK_5 => K::Digit5,
-        VK_6 => K::Digit6,
-        VK_7 => K::Digit7,
-        VK_8 => K::Digit8,
-        VK_9 => K::Digit9,
-        VK_LEFT => K::Left,
-        VK_RIGHT => K::Right,
-        VK_UP => K::Up,
-        VK_DOWN => K::Down,
-        VK_INSERT => K::Insert,
-        VK_DELETE => K::Delete,
-        VK_HOME => K::Home,
-        VK_END => K::End,
-        VK_PRIOR => K::PageUp,
-        VK_NEXT => K::PageDown,
-        VK_TAB => K::Tab,
-        VK_SPACE => K::Space,
-        VK_RETURN => K::Enter,
-        VK_BACK => K::Backspace,
-        VK_NUMPAD0 => K::Numpad0,
-        VK_NUMPAD1 => K::Numpad1,
-        VK_NUMPAD2 => K::Numpad2,
-        VK_NUMPAD3 => K::Numpad3,
-        VK_NUMPAD4 => K::Numpad4,
-        VK_NUMPAD5 => K::Numpad5,
-        VK_NUMPAD6 => K::Numpad6,
-        VK_NUMPAD7 => K::Numpad7,
-        VK_NUMPAD8 => K::Numpad8,
-        VK_NUMPAD9 => K::Numpad9,
-        VK_ADD => K::NumpadAdd,
-        VK_SUBTRACT => K::NumpadSubtract,
-        VK_MULTIPLY => K::NumpadMultiply,
-        VK_DIVIDE => K::NumpadDivide,
-        VK_DECIMAL => K::NumpadDecimal,
-        VK_OEM_PLUS => K::Equals,
-        VK_OEM_COMMA => K::Comma,
-        VK_OEM_MINUS => K::Minus,
-        VK_OEM_PERIOD => K::Period,
-        VK_OEM_1 => K::Semicolon,
-        VK_OEM_2 => K::Slash,
-        VK_OEM_3 => K::Backtick,
-        VK_OEM_4 => K::LeftBracket,
-        VK_OEM_5 => K::Backslash,
-        VK_OEM_6 => K::RightBracket,
-        VK_OEM_7 => K::Quote,
-        VK_OEM_8 => K::Oem8,
-        VK_OEM_102 => K::Oem102,
-        _ => return None,
-    };
-    Some(key)
+    VK_TO_KEY.get(usize::from(vk as u16)).copied().flatten()
 }
 
 /// The inverse of [`vk_to_key`], for asking Windows whether a key is physically
 /// down. Both the 15 ms recording scanner and the push-to-talk watchdog resolve
 /// state through this, so a wrong entry here invents a press or loses a release.
-fn key_to_vk(key: PttKeyCode) -> VIRTUAL_KEY {
+const fn key_to_vk(key: PttKeyCode) -> VIRTUAL_KEY {
     match key {
         K::LCtrl => VK_LCONTROL,
         K::RCtrl => VK_RCONTROL,
@@ -327,9 +221,8 @@ enum HookState {
     Ptt {
         tracker: Box<ShortcutTracker>,
         tx: EventSink,
-        /// Published once, immediately after the hook installs. A `OnceLock`
-        /// rather than a plain `Arc` only because the tap needs the hook
-        /// thread's liveness flag, which does not exist until the thread does.
+        /// Set once after installation because `spawn_hook` creates the
+        /// liveness flag shared with the tap. Empty means "not recording".
         tap: Arc<std::sync::OnceLock<Arc<CaptureTap>>>,
     },
     /// Recording: forward every non-injected chord-capable key edge.
@@ -350,16 +243,6 @@ impl EventSink {
             },
             Self::Shared(tx) => tx.send(event).is_err(),
         }
-    }
-}
-
-/// Clears the handle's liveness flag on the way out of the hook thread,
-/// including an unwind, so `ListenerHandle::is_alive` is never optimistic.
-struct AliveGuard(Arc<AtomicBool>);
-
-impl Drop for AliveGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -413,9 +296,8 @@ fn watchdog_tick() {
 }
 
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Stack local, false by default: every path that is not the one exception
-    // below -- an unmapped VK, an armed capture tap, a lost receiver -- falls
-    // through to CallNextHookEx unchanged.
+    // Unmapped, injected and recorder-consumed events always pass through.
+    // The tracker decides suppression before any send to the receiver.
     let mut swallow = false;
     if code >= 0 {
         // lparam points at the event struct for keyboard LL hooks.
@@ -473,9 +355,7 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         }
     }
     if swallow {
-        // The ONE exception to "observe, never swallow": a lock key pressed as
-        // part of the running chord, so the dictation does not also flip Caps
-        // Lock or Scroll Lock. Non-zero tells Windows to discard the event.
+        // A nonzero return tells Windows to discard the event.
         return LRESULT(1);
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
@@ -483,10 +363,8 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 
 /// How often the scanner re-reads real key state while a recording is open.
 /// Fast enough that a deliberate tap of a shortcut cannot slip between ticks.
-/// Cost is 114 `GetAsyncKeyState` reads per tick; each is a light win32k
-/// transition (~1 us), NOT the user-mode lookup an earlier comment here
-/// claimed, so a tick is on the order of 100 us and the thread exists only
-/// while the settings recorder is open.
+/// At an estimated 1 us per `GetAsyncKeyState` read, scanning all 114 keys
+/// costs roughly 100 us per tick, only while the settings recorder is open.
 const SCAN_MS: u64 = 15;
 
 /// Watch real key state for as long as the tap is armed, feeding the recorder
@@ -554,9 +432,8 @@ fn spawn_routed(
     tx: EventSink,
 ) -> Result<ListenerHandle, HotkeyError> {
     let (capture_tx, capture_rx) = mpsc::channel();
-    // The tap needs the hook thread's liveness flag, and the flag is created
-    // inside spawn_hook, so the tap is built from the handle afterwards and
-    // the hook thread reads it through a shared cell set before it can fire.
+    // The hook can receive events before the handle returns its liveness
+    // flag. Until the tap is published those events go to the tracker.
     let shared: Arc<std::sync::OnceLock<Arc<CaptureTap>>> = Arc::new(std::sync::OnceLock::new());
     let mut handle = spawn_hook(
         "hark-hotkey",
@@ -691,15 +568,15 @@ mod tests {
         assert_eq!(vk_to_key(0x70), Some(PttKeyCode::F1));
         assert_eq!(vk_to_key(0x7C), Some(PttKeyCode::F13));
         assert_eq!(vk_to_key(0x87), Some(PttKeyCode::F24));
+        assert_eq!(vk_to_key(0x6A), Some(PttKeyCode::NumpadMultiply));
+        assert_eq!(vk_to_key(0x6F), Some(PttKeyCode::NumpadDivide));
     }
 
     #[test]
     fn vk_mapping_round_trips_for_every_chord_key() {
-        // Every key in ALL_KEYS, not a hand-picked dozen: the scanner reads
-        // key_to_vk for all 114 each tick, so a mismatch anywhere would invent a
-        // press or miss a release for that key. The watchdog only ever touched
-        // the handful in a configured chord, which is why 12 used to be enough.
-        for key in crate::keycode::ALL_KEYS {
+        // The scanner reads all 114 keys each tick. A shared VK would
+        // invent a press or lose a release for one of them.
+        for key in ALL_KEYS {
             assert_eq!(vk_to_key(u32::from(key_to_vk(key).0)), Some(key), "{key}");
         }
     }
@@ -714,6 +591,10 @@ mod tests {
         assert_eq!(vk_to_key(0x13), None); // Pause
         assert_eq!(vk_to_key(0xAD), None); // Volume Mute, and the media keys
         assert_eq!(vk_to_key(0x01), None); // a mouse button, not a key
+
+        // Keep VIRTUAL_KEY's 16-bit interpretation without aliasing the low byte.
+        assert_eq!(vk_to_key(0x1A2), None);
+        assert_eq!(vk_to_key(0x0001_00A2), Some(PttKeyCode::LCtrl));
 
         // The sideless modifier codes stay unmapped or a right-hand press would
         // engage a chord that names the left one: the hook and GetAsyncKeyState

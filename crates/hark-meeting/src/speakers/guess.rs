@@ -33,7 +33,8 @@ pub struct Guess {
     pub evidence_ms: u64,
 }
 
-const NAME_MAX_CHARS: usize = 40;
+/// Shared limit for speaker guesses, the user's name and every rename (spec §5.3).
+pub const NAME_MAX_CHARS: usize = 40;
 const NAME_MAX_WORDS: usize = 3;
 
 /// Words a name may never contain: the default labels' own words, and roles
@@ -61,7 +62,6 @@ const KEY_WORDS: &[&str] = &[
 /// Capitalized words that are not names: pronouns, greetings, days, months
 /// and conversation filler. Lowercase.
 const STOPLIST: &[&str] = &[
-    "i",
     "me",
     "you",
     "he",
@@ -174,7 +174,6 @@ const STOPLIST: &[&str] = &[
     "should",
     "will",
     "the",
-    "a",
     "an",
     "is",
     "are",
@@ -236,15 +235,17 @@ pub fn validate(
             rejected += 1;
             continue;
         };
-        let cited = lines.get(c.line);
-        if !guessable.contains(&c.key) || !cited.is_some_and(|l| says(l.text, &name)) {
+        let Some(line) = lines
+            .get(c.line)
+            .filter(|l| guessable.contains(&c.key) && says(l.text, &name))
+        else {
             rejected += 1;
             continue;
-        }
+        };
         let guess = Guess {
             key: c.key,
             name,
-            evidence_ms: cited.map_or(0, |l| l.start_ms),
+            evidence_ms: line.start_ms,
         };
         match by_key.iter_mut().find(|(k, _)| *k == c.key) {
             Some((_, list)) => list.push(guess),
@@ -273,8 +274,7 @@ fn clean_name(name: &str, your_name: &str) -> Option<String> {
     let ok_chars = name
         .chars()
         .all(|c| c.is_alphabetic() || is_mark(c) || matches!(c, ' ' | '-' | '\'' | '.'));
-    if words.is_empty()
-        || words.len() > NAME_MAX_WORDS
+    if words.len() > NAME_MAX_WORDS
         || name.chars().count() > NAME_MAX_CHARS
         || !ok_chars
         || !name.chars().any(char::is_alphabetic)
@@ -365,7 +365,7 @@ fn name_word(w: &Word) -> bool {
                 || (matches!(c, '\'' | '-') && rest.get(i + 1).is_some_and(|n| n.is_alphabetic()))
                 || (c.is_uppercase() && i > 0 && matches!(rest[i - 1], '\'' | '-'))
         });
-    shape && !STOPLIST.contains(&w.lower.trim_matches(['\'', '-']))
+    shape && !STOPLIST.contains(&w.lower.as_str())
 }
 
 /// A one- or two-word name starting at `at`: the name, and the index just

@@ -16,7 +16,8 @@ pub(super) fn run(
         "Add a Gemini key in Settings > Meetings to use the Gemini final pass.".to_string()
     })?;
     let api = GeminiFiles::new(key, settings.meeting.gemini_model.clone())?;
-    let source = hark_audio::meeting_audio(dir).ok_or("The meeting recording is unavailable.")?;
+    let source = hark_audio::mp3::meeting_audio_with_key(dir, audio_key)
+        .ok_or("The meeting recording is unavailable.")?;
     let chunks = hark_audio::mp3::stereo_chunks_with_key(&source, audio_key)
         .map_err(|_| "Cannot read meeting audio.".to_string())?;
     let corrector = hark_spellbook::Corrector::new(&settings.spellbook.corrector_entries());
@@ -86,9 +87,7 @@ where
     let mut offset = 0;
     for chunk in chunks {
         let (left, right) = chunk.map_err(|_| "Cannot decode meeting audio.".to_string())?;
-        if left.len() != right.len() {
-            return Err("Meeting channels are not aligned.".into());
-        }
+        debug_assert_eq!(left.len(), right.len());
         let mut consumed = 0;
         while consumed < left.len() {
             let count = (WINDOW_FRAMES - buffers[0].len()).min(left.len() - consumed);

@@ -72,25 +72,21 @@ pub enum Click {
 /// by the same [`hark_spellbook::snapped_text`] that painted it.
 pub fn selectable_text(
     ui: &mut Ui,
+    // The caller's stable key identifies the text. Positional widget IDs
+    // can refer to a different entry after a new dictation shifts the list.
     key: egui::Id,
     text: &str,
-    rich: RichText,
     state: &mut Option<Selection>,
     click: Click,
 ) -> Response {
     // `selectable(false)`: see the module note on not running two selection
     // models. `click_and_drag` so a drag can select, and a click can be either
     // a word selection or the caller's.
-    let (galley_pos, galley, response) = Label::new(rich)
+    let (galley_pos, galley, response) = Label::new(RichText::new(text))
         .selectable(false)
         .sense(Sense::click_and_drag())
         .layout_in_ui(ui);
     let response = response.on_hover_cursor(egui::CursorIcon::Text);
-    // Keyed on the caller's stable key, never on `response.id`: widget ids in a
-    // list are positional, so row 3 keeps the same id when a new dictation
-    // shifts a different entry into that slot -- and the live selection would
-    // silently start describing text it was never made against.
-    let id = key;
     let before = state.clone();
 
     let char_at = |pos| galley.cursor_from_pos(pos - galley_pos).index.0;
@@ -107,7 +103,7 @@ pub fn selectable_text(
         let press = ui.input(|i| i.pointer.press_origin());
         if let Some(c) = press.or(response.interact_pointer_pos()).map(char_at) {
             *state = Some(Selection {
-                owner: id,
+                owner: key,
                 anchor: c,
                 head: c,
             });
@@ -115,13 +111,13 @@ pub fn selectable_text(
     } else if response.dragged() {
         // The head is the live position, which is exactly what's wanted here.
         if let Some(c) = response.interact_pointer_pos().map(char_at) {
-            if let Some(sel) = state.as_mut().filter(|s| s.owned_by(id)) {
+            if let Some(sel) = state.as_mut().filter(|s| s.owned_by(key)) {
                 sel.head = c;
             }
         }
     } else if click == Click::PassesThrough
         && response.clicked()
-        && state.as_ref().is_some_and(|s| s.owned_by(id))
+        && state.as_ref().is_some_and(|s| s.owned_by(key))
     {
         // The click went to the caller; a highlight left behind would read as
         // still pending after the thing it was for has moved on.
@@ -130,16 +126,13 @@ pub fn selectable_text(
 
     let live = state
         .as_ref()
-        .filter(|s| s.owned_by(id))
+        .filter(|s| s.owned_by(key))
         .map(Selection::range);
     let snapped = live
         .clone()
         .and_then(|range| hark_spellbook::snap_to_tokens(text, range));
 
-    // Ctrl+C copies what is highlighted, which is the snapped span. Without
-    // this, switching egui's selection off would have taken copying away from
-    // text that could be copied before. Skipped while a text field has the
-    // keyboard, where Ctrl+C belongs to the field.
+    // Ctrl+C copies the snapped span unless a text field has the keyboard.
     if let Some(range) = live {
         let copy = !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)));
@@ -198,7 +191,6 @@ fn selection_rects(galley: &egui::Galley, range: Range<usize>) -> Vec<Rect> {
 pub(crate) mod rig {
     use super::*;
     use egui::{Color32, Context, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Vec2};
-    use std::cell::{Cell, RefCell};
 
     pub struct Rig {
         ctx: Context,
@@ -207,8 +199,8 @@ pub(crate) mod rig {
         click: Click,
         pub state: Option<Selection>,
         /// Left edge of each char boundary 0..=len, measured in the last frame.
-        xs: RefCell<Vec<f32>>,
-        origin: Cell<Pos2>,
+        xs: Vec<f32>,
+        origin: Pos2,
         /// Whether the label reported a click on the last frame.
         pub clicked: bool,
     }
@@ -223,8 +215,8 @@ pub(crate) mod rig {
                 text: text.to_owned(),
                 click,
                 state: None,
-                xs: RefCell::new(Vec::new()),
-                origin: Cell::new(Pos2::ZERO),
+                xs: Vec::new(),
+                origin: Pos2::ZERO,
                 clicked: false,
             };
             // Fonts installed by `theme::apply` only take effect on the pass
@@ -244,23 +236,17 @@ pub(crate) mod rig {
                     ..Default::default()
                 },
                 |ui| {
-                    self.origin.set(ui.next_widget_position());
+                    self.origin = ui.next_widget_position();
                     let font = egui::TextStyle::Body.resolve(ui.style());
                     let galley =
                         ui.painter()
                             .layout_no_wrap(self.text.clone(), font, Color32::WHITE);
-                    *self.xs.borrow_mut() = (0..=self.text.chars().count())
+                    self.xs = (0..=self.text.chars().count())
                         .map(|n| galley.pos_from_cursor(CCursor::new(n)).min.x)
                         .collect();
-                    clicked = selectable_text(
-                        ui,
-                        self.key,
-                        &self.text,
-                        RichText::new(&self.text),
-                        &mut self.state,
-                        self.click,
-                    )
-                    .clicked();
+                    clicked =
+                        selectable_text(ui, self.key, &self.text, &mut self.state, self.click)
+                            .clicked();
                 },
             );
             self.clicked = clicked;
@@ -280,10 +266,9 @@ pub(crate) mod rig {
 
         /// The middle of character `n`, where a user would aim.
         pub fn at(&self, n: usize) -> Pos2 {
-            let xs = self.xs.borrow();
             Pos2::new(
-                self.origin.get().x + (xs[n] + xs[n + 1]) / 2.0,
-                self.origin.get().y + 6.0,
+                self.origin.x + (self.xs[n] + self.xs[n + 1]) / 2.0,
+                self.origin.y + 6.0,
             )
         }
 

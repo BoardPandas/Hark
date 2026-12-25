@@ -42,13 +42,6 @@ fn completed(item_id: &str, transcript: &str) -> Value {
     })
 }
 
-fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
-}
-
 /// Exercise the real finalizer against a local WebSocket peer. No TLS,
 /// key or external service is involved. The peer reads the commit,
 /// sends `frames`, then reads until the client goes away and returns
@@ -64,7 +57,7 @@ fn finish_against(
     budget: Finalize,
     hang_up: bool,
 ) -> (Result<String, SttError>, bool) {
-    runtime().block_on(async {
+    current_thread_runtime().unwrap().block_on(async {
         tokio::time::timeout(Duration::from_secs(5), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
@@ -115,25 +108,13 @@ fn the_transcript_for_the_committed_item_finishes_the_turn() {
             event(committed("item_1")),
             event(json!({"type": "conversation.item.added", "item": {}})),
             event(json!({"type": "conversation.item.done", "item": {}})),
+            event(completed("item_other", "not what was said")),
             event(completed("item_1", "Hello there.")),
         ],
         Finalize::STREAM,
     );
     assert_eq!(result.unwrap(), "Hello there.");
     assert!(closed, "a finished session closes its socket");
-}
-
-#[test]
-fn another_items_completion_is_ignored() {
-    let (result, _) = finish_from_peer(
-        vec![
-            event(committed("item_ours")),
-            event(completed("item_other", "not what was said")),
-            event(completed("item_ours", "What was said.")),
-        ],
-        Finalize::STREAM,
-    );
-    assert_eq!(result.unwrap(), "What was said.");
 }
 
 #[test]
@@ -319,8 +300,7 @@ struct Seen {
     beta_header: bool,
     path_and_query: String,
     first: Option<Value>,
-    appended_samples: usize,
-    appends_before_ack: usize,
+    append_sizes: Vec<usize>,
 }
 
 /// The whole replay path — connect, update, append, commit, finish —
@@ -335,7 +315,7 @@ fn replay_against_peer(
     on_update: Vec<Message>,
     on_commit: Vec<Message>,
 ) -> (Result<String, SttError>, Seen) {
-    runtime().block_on(async {
+    current_thread_runtime().unwrap().block_on(async {
         tokio::time::timeout(Duration::from_secs(5), async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let address = listener.local_addr().unwrap();
@@ -386,11 +366,10 @@ fn replay_against_peer(
                                     let bytes = base64::engine::general_purpose::STANDARD
                                         .decode(value["audio"].as_str().unwrap())
                                         .unwrap();
-                                    seen.appended_samples += bytes.len() / 2;
+                                    seen.append_sizes.push(bytes.len() / 2);
                                     if acked {
                                         vec![]
                                     } else {
-                                        seen.appends_before_ack += 1;
                                         acked = true;
                                         vec![event(
                                             json!({"type": "session.updated", "session": {}}),
@@ -445,11 +424,7 @@ fn a_replay_speaks_the_whole_protocol_without_waiting_for_the_ack() {
         seen.first,
         Some(session_update("gpt-live-transcribe", &["Hark".to_string()]))
     );
-    assert_eq!(seen.appended_samples, CHUNK_SAMPLES * 2 + 100);
-    assert!(
-        seen.appends_before_ack >= 1,
-        "audio must not wait for session.updated"
-    );
+    assert_eq!(seen.append_sizes, [2_400, 2_400, 100]);
 }
 
 #[test]
@@ -460,13 +435,12 @@ fn a_short_replay_is_padded_to_the_minimum_commit() {
         vec![event(committed("item_1")), event(completed("item_1", ""))],
     );
     assert_eq!(result.unwrap(), "");
-    assert_eq!(seen.appended_samples, MIN_COMMIT_SAMPLES);
+    assert_eq!(seen.append_sizes, [MIN_COMMIT_SAMPLES]);
 }
 
 #[test]
 fn a_refused_key_is_an_auth_error_that_never_quotes_it() {
-    // CP0's shape: the handshake succeeds, the update is answered by
-    // an error event quoting a masked key, then close code 3000.
+    // The update error alone must identify the failure, even without close code 3000.
     let (result, _) = replay_against_peer(
         vec![0.25f32; CHUNK_SAMPLES],
         vec![event(json!({
@@ -478,12 +452,7 @@ fn a_refused_key_is_an_auth_error_that_never_quotes_it() {
                 "param": null,
             }
         }))],
-        // The close is held back to the commit, the client's last
-        // write: a peer that has sent Close rejects any data after it.
-        vec![Message::Close(Some(CloseFrame {
-            code: CloseCode::from(3000),
-            reason: "invalid_request_error.invalid_api_key".into(),
-        }))],
+        vec![],
     );
     let error = result.unwrap_err();
     match &error {
@@ -545,7 +514,7 @@ fn streamed_session(script: Script) -> (OpenAiLiveSession, std::thread::JoinHand
     let peer = std::thread::spawn(move || {
         let (stream, _) = listener.accept().unwrap();
         stream.set_nonblocking(true).unwrap();
-        runtime().block_on(async move {
+        current_thread_runtime().unwrap().block_on(async move {
             let stream = tokio::net::TcpStream::from_std(stream).unwrap();
             let mut socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
             for frame in script.on_connect {
@@ -567,7 +536,7 @@ fn streamed_session(script: Script) -> (OpenAiLiveSession, std::thread::JoinHand
             }
         })
     });
-    let runtime = Arc::new(runtime());
+    let runtime = Arc::new(current_thread_runtime().unwrap());
     let socket = runtime.block_on(async {
         let stream = tokio::net::TcpStream::connect(address).await.unwrap();
         WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(stream), Role::Client, None).await

@@ -92,16 +92,13 @@ pub(super) fn on_device_block(
 /// toggle that could never do anything.
 fn unavailable(ui: &mut Ui) {
     ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.label(theme::icon_text(theme::icons::WARNING).color(theme::warning(ui.visuals())));
-        ui.label(
-            RichText::new(
-                "This build of Hark does not include the on-device engine. \
-                 Install a build with on-device transcription to use it.",
-            )
-            .small(),
-        );
-    });
+    line(
+        ui,
+        theme::icons::WARNING,
+        theme::warning(ui.visuals()),
+        "This build of Hark does not include the on-device engine. \
+         Install a build with on-device transcription to use it.",
+    );
 }
 
 pub(super) fn card(ui: &mut Ui, draft: &mut Settings, download: &mut ModelDownload) {
@@ -135,21 +132,17 @@ pub(super) fn card(ui: &mut Ui, draft: &mut Settings, download: &mut ModelDownlo
 fn state_line(ui: &mut Ui, download: &ModelDownload, status: ModelStatus) {
     ui.add_space(4.0);
     match download.phase() {
-        Phase::Downloading {
-            done_bytes,
-            total_bytes,
-        } => {
-            let fraction = download.fraction().unwrap_or(0.0);
+        Phase::Downloading(progress) => {
             ui.add(
-                egui::ProgressBar::new(fraction)
+                egui::ProgressBar::new(progress.fraction())
                     .show_percentage()
                     .desired_width(ui.available_width()),
             );
             ui.label(
                 RichText::new(format!(
                     "{} of {}",
-                    format_bytes(*done_bytes),
-                    format_bytes(*total_bytes)
+                    format_bytes(progress.done_bytes),
+                    format_bytes(progress.total_bytes)
                 ))
                 .small()
                 .weak(),
@@ -162,7 +155,7 @@ fn state_line(ui: &mut Ui, download: &ModelDownload, status: ModelStatus) {
             theme::warning(ui.visuals()),
             "Download cancelled. Starting again resumes where it stopped.",
         ),
-        Phase::Idle | Phase::Done => match status {
+        Phase::Idle => match status {
             ModelStatus::Ready => line(
                 ui,
                 theme::icons::CHECK,
@@ -226,16 +219,13 @@ fn controls(ui: &mut Ui, draft: &mut Settings, download: &mut ModelDownload, sta
     // holding the chord and getting an error.
     if draft.local_stt.mode == LocalMode::Primary && status != ModelStatus::Ready {
         ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(theme::icon_text(theme::icons::WARNING).color(theme::warning(ui.visuals())));
-            ui.label(
-                RichText::new(
-                    "Dictation will not work until this finishes downloading, \
-                     because no cloud provider is used in this mode.",
-                )
-                .small(),
-            );
-        });
+        line(
+            ui,
+            theme::icons::WARNING,
+            theme::warning(ui.visuals()),
+            "Dictation will not work until this finishes downloading, \
+             because no cloud provider is used in this mode.",
+        );
     }
 }
 

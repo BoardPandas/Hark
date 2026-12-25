@@ -48,8 +48,6 @@ pub struct Memory {
     /// Seeded with the restored value so a run that never shows the window
     /// re-saves what it was given instead of forgetting it.
     last: Option<Geometry>,
-    /// Restored geometry, still to be applied to the freshly created window.
-    restore: Option<Geometry>,
     applied: bool,
 }
 
@@ -57,12 +55,10 @@ impl Memory {
     /// Read the stored geometry (absent, unparsable, or implausible values all
     /// mean "no memory", which opens the default window).
     pub fn load(storage: Option<&dyn Storage>) -> Memory {
-        let restore = storage
-            .and_then(|s| s.get_string(KEY))
-            .and_then(|text| parse(&text));
         Memory {
-            last: restore,
-            restore,
+            last: storage
+                .and_then(|s| s.get_string(KEY))
+                .and_then(|text| parse(&text)),
             applied: false,
         }
     }
@@ -72,7 +68,7 @@ impl Memory {
     pub fn tick(&mut self, ctx: &egui::Context) {
         if !self.applied {
             self.applied = true;
-            apply(ctx, self.restore);
+            apply(ctx, self.last);
             // The command reaches the window after this pass, so the rect we
             // could read now is the one eframe created, not the one we want.
             return;
@@ -129,9 +125,8 @@ fn on_a_monitor(ctx: &egui::Context, pos: egui::Pos2) -> bool {
     !unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) }.is_invalid()
 }
 
-/// Off Windows the platform has not been brought up yet (checkpoint 7), and
-/// egui alone cannot answer this: it exposes a monitor size but no origin
-/// (LL-G `egui-viewport-position-monitor-size`).
+/// Unchecked off Windows because egui exposes a monitor size without its
+/// origin (LL-G `egui-viewport-position-monitor-size`).
 #[cfg(not(windows))]
 fn on_a_monitor(_ctx: &egui::Context, _pos: egui::Pos2) -> bool {
     true
@@ -202,7 +197,7 @@ fn parse(text: &str) -> Option<Geometry> {
         _ => return None,
     };
     if !size.x.is_finite() || !size.y.is_finite() || size.x < MIN_SIZE.x || size.y < MIN_SIZE.y {
-        // Written by a Hark that had this bug, or hand-edited into nonsense.
+        // This could be hand-edited or belong to a smaller viewport.
         return None;
     }
     if pos.is_some_and(|p| !p.x.is_finite() || !p.y.is_finite()) {

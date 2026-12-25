@@ -7,11 +7,9 @@ license.workspace = true
 description = "Hark BYOK cloud speech-to-text: SttProvider trait with OpenAI-compatible, Deepgram, Gemini and live WebSocket adapters."
 
 [dependencies]
-# Static trust roots, no OS cert store: reqwest 0.13.2+ removed its
-# "webpki-roots" feature and made rustls-platform-verifier (the OS store) the
-# default, so the roots now come from webpki-root-certs and every client is
-# built with tls_certs_only (see static_trust_roots in lib.rs). Requesting the
-# old feature does not error; cargo silently pins reqwest to 0.13.1 instead
+# Use hark_crypto::tls::http_client_config() for static Mozilla roots in
+# every client. The rustls feature defaults to the OS cert store.
+# Requesting the removed "webpki-roots" feature silently pins reqwest to 0.13.1
 # (LL-G cargo-update-silent-holdback-on-feature-removal).
 # No "multipart" feature: reqwest streams multipart bodies, which masks
 # connect/timeout errors as opaque body errors; we assemble multipart by hand.
@@ -41,7 +39,6 @@ thiserror = "2"
 tokio = { version = "1.54", default-features = false, features = [
     "rt",
     "net",
-    "io-util",
     "time",
 ], optional = true }
 tokio-tungstenite = { version = "0.30", default-features = false, features = [
@@ -70,9 +67,6 @@ hound = "3.5"
 # The live probe turns on the adapter's own diagnostics; without a logger
 # installed its log lines go nowhere and the probe proves less than it could.
 env_logger = "0.11"
-# The Gemini spike reuses the tuned voice prompts and the expansion guard
-# rather than reinventing either inside the STT crate.
-hark-voice = { path = "../hark-voice" }
 
 # The live probe needs the async stack the `live` feature brings in; without
 # it the example would fail to compile for anyone running a plain `cargo test`.

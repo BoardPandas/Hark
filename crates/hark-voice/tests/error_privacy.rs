@@ -45,7 +45,11 @@ fn summary_and_stored_notes_errors_never_echo_content() {
     let invalid = format!(
         r#"{{"title":"safe","summary":"safe","key_points":[],"decisions":[],"action_items":[{{"text":"safe","done":"{PRIVATE}"}}]}}"#
     );
-    assert_private(MeetingNotes::from_json(&invalid).unwrap_err());
+    for (body, category) in [(PRIVATE, "JSON Syntax"), (invalid.as_str(), "JSON Data")] {
+        let error = MeetingNotes::from_json(body).unwrap_err();
+        assert!(error.to_string().contains(category));
+        assert_private(error);
+    }
 }
 
 #[test]

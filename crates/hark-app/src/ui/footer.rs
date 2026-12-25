@@ -35,11 +35,13 @@ pub fn show(
                 ui,
                 |ui| jump = state_side(ui, status, settings, intercepted),
                 |ui| {
+                    let line = provider_line(settings);
                     ui.add(
-                        egui::Label::new(RichText::new(provider_line(settings)).small().weak())
-                            .truncate(),
+                        egui::Label::new(RichText::new(&line).small().weak())
+                            .truncate()
+                            .show_tooltip_when_elided(false),
                     )
-                    .on_hover_text(provider_line(settings));
+                    .on_hover_text(line);
                 },
             );
         });
@@ -150,7 +152,7 @@ fn state_side(
     jump.then_some(Section::Dictation)
 }
 
-/// The hover text for an intercepted key (pure; the testable seam).
+/// The hover text for an intercepted key.
 fn intercepted_explanation(key: &str) -> String {
     format!(
         "You were holding {key}, but Windows reported it as not pressed. Another \

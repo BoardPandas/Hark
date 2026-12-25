@@ -2,19 +2,9 @@
 #
 # Two ways this file gets used, and they must both keep working:
 #
-#  1. release.yml builds it inside an archlinux:base-devel container against
-#     the checked-out tree, producing the .pkg.tar.zst attached to the GitHub
-#     release. That run sets HARK_SRCDIR, which empties `source` so makepkg
-#     does not go looking for a tarball of the tag it is in the middle of
-#     releasing, and points the build at the tree that is already there.
-#  2. An AUR consumer runs `makepkg` with no HARK_SRCDIR, which fetches the
-#     tagged source tarball from GitHub.
-#
-# HARK_SRCDIR changes where the SOURCE comes from and nothing else. The crate
-# dependencies are fetched from crates.io in both modes -- prepare() is not
-# conditional, and 0.36.0 shipped no Arch package because it once was.
-#
-# Everything below the `build()` line is identical either way.
+#  1. release.yml sets HARK_SRCDIR to reuse the checked-out tag in the
+#     Arch build container.
+#  2. Without HARK_SRCDIR, makepkg fetches the tagged tarball from GitHub.
 
 pkgname=hark
 pkgver=0.36.6
@@ -59,21 +49,13 @@ optdepends=('gnome-keyring: store the API key in the GNOME keyring'
 # ring_core_*". Verified on Arch 2026-08-24. This is a build-flag conflict, not
 # an lto-vs-no-lto performance choice -- cargo's own release profile settings
 # are untouched.
-# !debug: makepkg's default OPTIONS build a separate hark-debug package, and
-# there is nothing to put in it -- cargo's release profile emits no debug info
-# (no [profile.release] override, so debug = false), which is why 0.36.4's build
-# log carries "Error while writing index for .../usr/bin/hark: No debugging
-# symbols". An empty second package is not free: it is the extra .pkg.tar.zst
-# that made release.yml's `hark-*` copy glob ambiguous and failed that job after
-# the build had already succeeded.
+# Cargo's release profile emits no debug info. Disable the empty hark-debug package.
 options=(!lto !debug)
 
 install="${pkgname}.install"
 
-# The source array has to be EMPTY in the CI case, not merely unused: makepkg
-# downloads every entry before prepare() ever runs, and in a release job the
-# tag it would reach for does not exist yet -- the package is built from the
-# commit being released, at the moment it is released.
+# makepkg downloads every source before prepare(). Leave the list empty when
+# the tagged tree is already available.
 if [ -n "${HARK_SRCDIR:-}" ]; then
     source=()
     sha256sums=()
@@ -90,19 +72,8 @@ fi
 
 prepare() {
     cd "${_builddir}"
-    # --locked: the committed Cargo.lock is what CI tested. Resolving fresh
-    # here would ship a dependency set nothing has ever run.
-    #
-    # RUNS IN BOTH MODES, including the HARK_SRCDIR one. It used to return
-    # early there, on the reasoning that a tree which is already present has
-    # nothing to download -- but the tree is the only thing HARK_SRCDIR
-    # supplies. Its ~500 dependencies still come from crates.io either way, and
-    # `source=()` above is already what skips the tarball. Returning early left
-    # the registry empty and build()'s `--frozen` (which is --locked AND
-    # --offline) resolving against nothing, so 0.36.0's Arch job died one
-    # second in with "error: no matching package named `eframe` found /
-    # location searched: crates.io index". The AUR path never saw it, because
-    # that path is the one that still ran this.
+    # Both modes need the locked crates before the offline --frozen build.
+    # HARK_SRCDIR supplies only the source tree.
     cargo fetch --locked
 }
 
@@ -136,9 +107,7 @@ package() {
     install -Dm644 packaging/hark.svg \
         "${pkgdir}/usr/share/icons/hicolor/scalable/apps/${pkgname}.svg"
 
-    # Grants the `input` group write access to /dev/uinput, which is what lets
-    # Hark paste under Wayland. Reading keyboards needs no rule: /dev/input/
-    # event* is already root:input 0660.
+    # Wayland paste needs write access to /dev/uinput.
     install -Dm644 packaging/70-hark-uinput.rules \
         "${pkgdir}/usr/lib/udev/rules.d/70-hark-uinput.rules"
     install -Dm644 packaging/hark-uinput.conf \

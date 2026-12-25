@@ -2,9 +2,8 @@
 //!
 //! Cleanup is optional and fail-open: resolution never hard-errors. A
 //! non-Verbatim voice with no resolvable provider degrades to Verbatim with a
-//! warning marker the pipeline logs once at startup; the default config
-//! (Deepgram STT + Clean voice) must keep working out of the box, so a hard
-//! error here would break `Settings::load` on a missing file.
+//! warning the pipeline logs at startup. The default configuration
+//! (Deepgram STT + Clean voice) must work out of the box.
 
 use crate::{ConfigError, Provider, ProviderKind};
 use serde::{Deserialize, Serialize};
@@ -50,8 +49,7 @@ impl VoiceName {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Voice {
-    /// The default voice for every dictation; `hark-cli --voice` overrides
-    /// it per run.
+    /// The default voice for every dictation.
     pub default: VoiceName,
     /// The user's system prompt for `default = "custom"`; validated
     /// non-empty in that case.
@@ -94,8 +92,7 @@ pub struct VoiceProvider {
     /// Defaults per kind; required (validated) for `openai-compatible`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Defaults per kind (provisional research pins; live re-verification
-    /// deferred to Phase 4 with the BYOK UI).
+    /// Defaults to the model for this provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Serialized into the request only when present; the openai preset
@@ -112,7 +109,7 @@ pub struct VoiceProvider {
     pub key_account: Option<String>,
 }
 
-/// Per-kind default chat model (§2.4 of the Phase 3 plan; provisional).
+/// Per-provider default chat model.
 fn default_chat_model(kind: ProviderKind) -> &'static str {
     match kind {
         // OpenAI shut gpt-5-nano down on 2026-12-11 (every call is a 404) and
@@ -303,8 +300,7 @@ pub fn resolve_cleanup_provider(
         });
     }
     match stt.kind {
-        // One key covers both the transcription and the cleanup call, so
-        // selecting Gemini no longer silently drops the configured voice.
+        // One key covers both transcription and cleanup.
         // OpenAI with Live transcribe on is still OpenAI here: the realtime
         // model hands back a verbatim transcript, and gpt-6-luna cleans it.
         ProviderKind::Openai | ProviderKind::Gemini => {
@@ -349,19 +345,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_toml_yields_clean_voice_with_no_provider_table() {
-        let s = Settings::from_toml("").expect("empty TOML parses");
-        assert_eq!(s.voice.default, VoiceName::Clean);
-        assert_eq!(s.voice.skip_below_words, 5);
-        assert!(s.voice.custom_prompt.is_empty());
-        assert!(s.voice.provider.is_none());
-    }
-
-    #[test]
     fn default_config_degrades_to_verbatim_with_warning() {
         // Default config is Deepgram STT + Clean voice: must load fine and
         // resolve to a warning, never a hard error.
         let s = Settings::from_toml("").expect("defaults load");
+        assert_eq!(s.voice.default, VoiceName::Clean);
+        assert_eq!(s.voice.skip_below_words, 5);
+        assert!(s.voice.provider.is_none());
         match resolve(&s) {
             CleanupResolution::VerbatimWithWarning { reason } => {
                 assert!(reason.contains("deepgram"));
@@ -544,8 +534,7 @@ mod tests {
 
     #[test]
     fn cleanup_key_accounts_match_stable_provider_labels() {
-        // The keychain account derives from these labels (same slots the
-        // Phase 4 UI paste field will write); changing one orphans keys.
+        // Changing a label would orphan the corresponding keychain account.
         for (kind, label) in [
             (ProviderKind::Openai, "openai"),
             (ProviderKind::Gemini, "gemini"),

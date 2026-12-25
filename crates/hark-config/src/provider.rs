@@ -41,14 +41,13 @@ pub struct Provider {
     pub model: Option<String>,
     /// Gemini Live only: whether the provider hands back a literal transcript
     /// or one it has already cleaned up. Ignored by every other provider.
-    #[serde(default)]
     pub live_mode: LiveMode,
     /// OpenAI only; ignored by every other provider. Streams the dictation to
     /// the realtime `gpt-live-transcribe` model while the key is held, instead
     /// of uploading the clip to the batch model after release. A flag rather
     /// than a model name, so `model` keeps the user's batch pin, which comes
     /// back when the toggle goes off.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(skip_serializing_if = "is_false")]
     pub live: bool,
 }
 
@@ -226,8 +225,6 @@ mod tests {
                 .unwrap();
         assert!(!live.provider.uses_keywords_biasing());
     }
-
-    // --- OpenAI Live transcribe toggle ---
 
     #[test]
     fn live_defaults_off_and_is_not_written_when_off() {

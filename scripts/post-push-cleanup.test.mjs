@@ -6,7 +6,7 @@
 // Every fixture is a throwaway clone of a throwaway bare remote, so the pushes are
 // real and the reflog entries the hook reads are the ones git writes.
 //
-// Run with: npm test
+// Run with node --test scripts/post-push-cleanup.test.mjs
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";

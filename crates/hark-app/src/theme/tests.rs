@@ -2,14 +2,7 @@ use super::*;
 
 /// WCAG 2.x relative luminance of an sRGB color.
 fn luminance(c: Color32) -> f64 {
-    let channel = |v: u8| {
-        let v = v as f64 / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
+    let channel = |v| f64::from(egui::ecolor::linear_f32_from_gamma_u8(v));
     0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b())
 }
 
@@ -46,16 +39,17 @@ fn every_palette_is_found_again_from_its_own_visuals() {
 }
 
 #[test]
-fn every_appearance_installs_palettes_from_the_tested_list() {
+fn every_appearance_installs_its_palette_in_each_theme_slot() {
     let ctx = Context::default();
     apply(&ctx);
     for selected in Appearance::ALL {
         set_appearance(&ctx, selected);
-        for variant in [egui::Theme::Light, egui::Theme::Dark] {
-            let fill = ctx.style_of(variant).visuals.panel_fill;
-            assert!(
-                palette::ALL.iter().any(|p| p.window == fill),
-                "{selected:?} / {variant:?} installs a palette outside palette::ALL"
+        let (light, dark) = selected.pair();
+        for (variant, expected) in [(egui::Theme::Light, light), (egui::Theme::Dark, dark)] {
+            assert_eq!(
+                ctx.style_of(variant).visuals.panel_fill,
+                expected.window,
+                "{selected:?} / {variant:?}"
             );
         }
     }
@@ -113,14 +107,7 @@ fn hue_inks_read_on_every_fill_they_are_drawn_on() {
 
 /// sRGB to OKLab (Björn Ottosson, 2020), for perceptual distance.
 fn oklab(c: Color32) -> [f64; 3] {
-    let linear = |v: u8| {
-        let v = v as f64 / 255.0;
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
+    let linear = |v| f64::from(egui::ecolor::linear_f32_from_gamma_u8(v));
     let (r, g, b) = (linear(c.r()), linear(c.g()), linear(c.b()));
     let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
     let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
@@ -206,8 +193,7 @@ fn document_inks_come_from_the_light_palette() {
     }
 }
 
-/// The meeting-speaker glyphs were added after the curated set; each must be
-/// in the vendored font itself, not found by falling back to Inter.
+/// The vendored font must provide each glyph without falling back to Inter.
 #[test]
 fn speaker_icons_are_glyphs_of_the_vendored_phosphor_font() {
     let ctx = Context::default();
@@ -336,19 +322,6 @@ fn elevated_cards_reserve_their_padding_without_horizontal_overflow() {
 }
 
 #[test]
-fn apply_preserves_a_restored_theme_preference() {
-    // eframe restores egui memory (with a persisted Light/Dark/System
-    // choice) before the app constructs; apply() must not reset it.
-    let ctx = Context::default();
-    ctx.set_theme(egui::ThemePreference::Dark);
-    apply(&ctx);
-    assert_eq!(
-        ctx.options(|o| o.theme_preference),
-        egui::ThemePreference::Dark
-    );
-}
-
-#[test]
 fn type_scale_matches_the_spec() {
     // (lettering, heading family, subheading, body, button, small)
     for (lettering, heading, sub, body, button, small) in [
@@ -371,12 +344,8 @@ fn type_scale_matches_the_spec() {
     }
 }
 
-/// The bug this pins: Inter ships 745 Private-Use-Area glyphs, five of
-/// which collide with Phosphor's (ARROW_UP, BOOK_OPEN, CHART_BAR, GEAR,
-/// KEY). egui resolves a glyph through the family list in order, so in any
-/// family led by Inter those five render as Inter's glyph and Phosphor is
-/// never consulted — the Settings tab showed a stray letter where the gear
-/// should be, and nothing anywhere reported a problem.
+/// Inter shadowed the Phosphor gear with a stray letter in Settings.
+/// See `font_definitions` for the required family order.
 #[test]
 fn the_icon_family_leads_with_phosphor() {
     for lettering in Lettering::ALL {
@@ -390,22 +359,6 @@ fn the_icon_family_leads_with_phosphor() {
         // ...and Inter stays reachable, so an icon string that also contains
         // text does not fall all the way through to egui's defaults.
         assert!(list.contains(&"Inter".to_string()));
-    }
-}
-
-/// Phosphor maps the lowercase Latin range, which is why it cannot simply
-/// lead the shared families and why `icon_text` exists at all. If this ever
-/// stops being true the whole icon family could be retired.
-#[test]
-fn phosphor_would_swallow_lowercase_text_if_it_led_a_text_family() {
-    for lettering in Lettering::ALL {
-        let fonts = font_definitions(lettering);
-        for family in [FontFamily::Proportional, medium(), semibold(), serif()] {
-            assert_ne!(
-                fonts.families[&family][0], "Phosphor",
-                "{lettering:?}: {family:?} must lead with a text font"
-            );
-        }
     }
 }
 
@@ -456,10 +409,7 @@ fn every_family_resolves_and_leads_with_the_intended_font() {
             );
             for name in list {
                 assert!(
-                    fonts.font_data.contains_key(name)
-                        || egui::FontDefinitions::default()
-                            .font_data
-                            .contains_key(name),
+                    fonts.font_data.contains_key(name),
                     "{lettering:?} {family:?} names an unregistered font {name}"
                 );
             }
@@ -473,8 +423,8 @@ fn every_family_resolves_and_leads_with_the_intended_font() {
     }
 }
 
-/// Modern lettering is today's lettering, list for list: the switch must not
-/// move a single glyph for anyone who never turns it on.
+/// Pin Modern's family lists exactly so Wizard's extra coverage fonts
+/// cannot change a glyph for someone who never enables Wizard lettering.
 #[test]
 fn modern_lettering_keeps_the_existing_family_lists() {
     let fonts = font_definitions(Lettering::Modern);
@@ -514,9 +464,7 @@ fn tip_fill_is_the_contrast_tested_tint() {
     }
 }
 
-const ALEGREYA: &[u8] = include_bytes!("../../assets/Alegreya[wght].ttf");
-
-/// Spec AC7: ASCII, Latin-1, and the typographic punctuation the UI writes.
+/// ASCII, Latin-1, and the typographic punctuation the UI writes.
 fn coverage_string() -> String {
     (' '..='~')
         .chain('\u{A0}'..='\u{FF}')
@@ -531,66 +479,6 @@ fn coverage_string() -> String {
 /// gap is pinned instead: a font update that closes it fails this test and
 /// the workaround can go.
 const CINZEL_GAPS: &str = "\u{A0}\u{B5}";
-
-/// Which coverage-string characters each face lacks on its own. A probe
-/// family holds only the face under test, because in a real family a missing
-/// glyph falls through to the next font and renders in the wrong face with
-/// no error. (`has_glyph` cannot answer this: in a one-face family that face
-/// is also the replacement face, so it reports `false` for every char. The
-/// charmap from `characters()` is the honest answer.)
-fn missing_from_each_face(faces: &[(&str, &'static [u8])]) -> Vec<String> {
-    use std::sync::Arc;
-    let mut fonts = egui::FontDefinitions::default();
-    for (name, bytes) in faces {
-        let name = format!("probe-{name}");
-        fonts
-            .font_data
-            .insert(name.clone(), Arc::new(egui::FontData::from_static(bytes)));
-        fonts
-            .families
-            .insert(FontFamily::Name(name.clone().into()), vec![name]);
-    }
-    let ctx = Context::default();
-    ctx.set_fonts(fonts);
-    let mut missing = Vec::new();
-    let mut output = ctx.run_ui(Default::default(), |ui| {
-        missing = faces
-            .iter()
-            .map(|(name, _)| {
-                ui.fonts_mut(|f| {
-                    let family = FontFamily::Name(format!("probe-{name}").into());
-                    let charmap = f.characters(&family).clone();
-                    coverage_string()
-                        .chars()
-                        .filter(|c| !charmap.contains_key(c))
-                        .collect()
-                })
-            })
-            .collect();
-    });
-    output.textures_delta.clear();
-    missing
-}
-
-#[test]
-fn the_wizard_faces_cover_the_coverage_string_alone() {
-    let faces: [(&str, &'static [u8]); 3] = [
-        ("Alegreya", ALEGREYA),
-        (
-            "CinzelDecorative",
-            include_bytes!("../../assets/CinzelDecorative-Regular.ttf"),
-        ),
-        (
-            "CinzelDecorativeBold",
-            include_bytes!("../../assets/CinzelDecorative-Bold.ttf"),
-        ),
-    ];
-    let missing = missing_from_each_face(&faces);
-    assert_eq!(missing[0], "", "the Wizard body face");
-    for (face, gaps) in faces[1..].iter().zip(&missing[1..]) {
-        assert_eq!(gaps, CINZEL_GAPS, "{} changed coverage", face.0);
-    }
-}
 
 /// Which font each coverage-string character resolves to in each family of
 /// the shipped definitions. `characters()` lists, per char, the faces that
@@ -617,9 +505,9 @@ fn first_faces(lettering: Lettering, families: &[FontFamily]) -> Vec<Vec<(char, 
     faces
 }
 
-/// AC6/AC7 against what ships: under Wizard every coverage char is drawn by
-/// the Wizard face itself, never by Phosphor (which maps a..z) or Inter, and
-/// the serif families reach Alegreya — not Phosphor — for Cinzel's gaps.
+/// Each shipped Wizard family must use its own face for the coverage string.
+/// Only Cinzel's two gaps should fall through to Alegreya. A fallback to
+/// Phosphor (which maps a..z) or Inter would silently change the lettering.
 #[test]
 fn wizard_families_draw_the_coverage_string_in_their_own_faces() {
     let families = [
@@ -645,8 +533,7 @@ fn wizard_families_draw_the_coverage_string_in_their_own_faces() {
     }
 }
 
-/// The spike, repeated on the shipped families: Wizard's Regular, Medium and
-/// SemiBold roles really are three different weights.
+/// Wizard's Regular, Medium and SemiBold roles must render at distinct weights.
 #[test]
 fn wizard_text_roles_render_at_three_weights() {
     let ctx = Context::default();

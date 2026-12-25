@@ -10,8 +10,11 @@ use std::collections::VecDeque;
 const MAX_PENDING: usize = 4_000; // 250 ms of microphone audio
 const MAX_REFERENCE: usize = 32_000; // two seconds, independent of call length
 
+type Frame = [f32; FRAME_SAMPLES];
+
 pub(super) trait FrameProcessor {
-    fn process(&mut self, render: &[f32], mic: &[f32], out: &mut [f32]) -> bool;
+    /// Return true only after writing a complete frame of finite samples.
+    fn process(&mut self, render: &Frame, mic: &Frame, out: &mut Frame) -> bool;
     fn reset(&mut self) -> bool;
     fn delay(&self) -> usize {
         0
@@ -19,7 +22,7 @@ pub(super) trait FrameProcessor {
 }
 
 impl FrameProcessor for MeetingAec {
-    fn process(&mut self, render: &[f32], mic: &[f32], out: &mut [f32]) -> bool {
+    fn process(&mut self, render: &Frame, mic: &Frame, out: &mut Frame) -> bool {
         self.process_frame(render, mic, out).is_ok()
     }
 
@@ -138,10 +141,7 @@ impl<P: FrameProcessor> EchoReducer<P> {
                 if self.needs_reset && reset_ok {
                     self.warmup = processor.delay();
                 }
-                if reset_ok
-                    && processor.process(&reference, &capture, &mut cleaned)
-                    && cleaned.iter().all(|sample| sample.is_finite())
-                {
+                if reset_ok && processor.process(&reference, &capture, &mut cleaned) {
                     succeeded = true;
                     self.needs_reset = false;
                 } else {

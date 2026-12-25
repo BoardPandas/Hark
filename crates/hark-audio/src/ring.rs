@@ -63,6 +63,17 @@ impl Producer {
             .store(start + samples.len() as u64, Ordering::Release);
     }
 
+    /// Fill loopback gaps without allocating in the audio callback.
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub(crate) fn push_silence(&self, mut frames: u64) {
+        const SILENCE: [f32; 512] = [0.0; 512];
+        while frames > 0 {
+            let batch = frames.min(SILENCE.len() as u64);
+            self.push(&SILENCE[..batch as usize]);
+            frames -= batch;
+        }
+    }
+
     /// Downmix interleaved multi-channel frames to mono by taking the FIRST
     /// channel, then push. Allocation-free; a trailing partial frame
     /// (malformed input) is dropped.
@@ -237,27 +248,25 @@ mod tests {
     }
 
     #[test]
-    fn a_second_reader_sees_the_same_samples() {
-        // The streaming pump and the worker read the same ring; they must not
-        // be able to disagree about what was captured.
-        let (producer, consumer) = ring(1024);
-        producer.push(&[0.1, 0.2, 0.3, 0.4]);
-        let pump = consumer.reader();
-        assert_eq!(pump.total_written(), consumer.total_written());
-        assert_eq!(
-            pump.read_range(0, 4).unwrap(),
-            consumer.read_range(0, 4).unwrap()
-        );
+    fn loopback_silence_fills_whole_and_partial_batches_across_wrap() {
+        let (producer, consumer) = ring(520);
+        producer.push(&[1.0; 512]);
+        producer.push_silence(515);
+        assert_eq!(consumer.total_written(), 1027);
+        assert_eq!(consumer.read_range(511, 512).unwrap(), [1.0]);
+        assert_eq!(consumer.read_range(512, 1027).unwrap(), [0.0; 515]);
     }
 
     #[test]
     fn a_second_reader_follows_later_writes() {
         let (producer, consumer) = ring(1024);
-        let pump = consumer.reader();
         producer.push(&[1.0, 2.0]);
-        assert_eq!(pump.read_range(0, 2).unwrap(), vec![1.0, 2.0]);
+        let pump = consumer.reader();
         producer.push(&[3.0]);
         assert_eq!(pump.total_written(), 3);
+        let captured = consumer.read_range(0, 3).unwrap();
+        assert_eq!(captured, [1.0, 2.0, 3.0]);
+        assert_eq!(pump.read_range(0, 3).unwrap(), captured);
     }
 
     #[test]

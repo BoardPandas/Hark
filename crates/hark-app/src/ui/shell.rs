@@ -70,9 +70,8 @@ pub fn show(
         });
 }
 
-/// The update strip beneath the top bar: an accent-900 ground with accent-800
-/// bottom edge, accent-200 message, a ghost "Details" jump, an outlined
-/// primary action, and a dismiss. Status is icon + label, never color alone.
+/// The update strip beneath the top bar shows a message, Details, the
+/// current action, and a dismiss button. Pair each status icon with a label.
 fn banner(
     ui: &mut Ui,
     updater: &mut Updater,
@@ -138,8 +137,7 @@ fn banner(
         });
 }
 
-/// The banner's primary action, matched to the current phase. Outlined
-/// primary on the accent ground; "Details" is a ghost jump to Settings.
+/// The banner's primary action, matched to the current phase.
 fn banner_action(
     ui: &mut Ui,
     updater: &mut Updater,

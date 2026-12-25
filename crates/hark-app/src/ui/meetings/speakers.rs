@@ -6,19 +6,17 @@
 use crate::theme;
 use egui::{RichText, TextEdit, Ui};
 use hark_meeting::export::format_timestamp;
+use hark_meeting::speakers::NAME_MAX_CHARS;
 use hark_meeting::{default_label, Roster, SpeakerKey};
 use hark_store::{NameSource, SpeakerName};
 
+#[derive(Default)]
 pub(super) struct SpeakersCard {
     /// The key being renamed and its edit buffer.
     renaming: Option<(SpeakerKey, String)>,
 }
 
 impl SpeakersCard {
-    pub fn new() -> Self {
-        SpeakersCard { renaming: None }
-    }
-
     pub fn reset(&mut self) {
         self.renaming = None;
     }
@@ -101,9 +99,6 @@ impl SpeakersCard {
         save
     }
 }
-
-/// The settings field and every rename share this cap (spec §5.3).
-pub(super) const NAME_MAX_CHARS: usize = 40;
 
 fn name_row(names: &[SpeakerName], key: SpeakerKey) -> Option<&SpeakerName> {
     let text = key.to_string();
@@ -200,7 +195,7 @@ mod tests {
             let ctx = egui::Context::default();
             crate::theme::apply(&ctx);
             crate::theme::set_appearance(&ctx, appearance);
-            let mut card = SpeakersCard::new();
+            let mut card = SpeakersCard::default();
             let mut text = String::new();
             let mut output = ctx.run_ui(Default::default(), |ui| {
                 assert!(card.show(ui, &roster, &names).is_none());

@@ -32,31 +32,25 @@ The following files were used as evidence for this page:
 <!-- BEGIN:AUTOGEN hark_08b_invocations_overview -->
 ## Overview
 
-An invocation pairs a spoken trigger phrase with a block of canned text. When the pipeline hears the trigger, the canned text is injected exactly as the user authored it, rather than whatever the speech-to-text provider transcribed. It is a text-expander built on top of dictation: say "access granted", get the paragraph listing what a support tech has access to.
-
-The pass runs on the pipeline worker thread between spellbook pass 1 and the optional cleanup call, inside `shape_transcript` ([worker/shape.rs:23-57](../../crates/hark-pipeline/src/worker/shape.rs#L23-L57)). Running after pass 1 is deliberate: pass 1 canonicalizes the *spoken* words, which can only help a trigger match, and the expansion is inserted afterwards so the spellbook never rewrites it ([worker/shape.rs:157-164](../../crates/hark-pipeline/src/worker/shape.rs#L157-L164)).
+An invocation replaces a spoken trigger with text the user wrote. For example, saying “access granted” can insert a support checklist with its original line breaks. The worker corrects the transcript with the Spellbook **before** looking for triggers ([shape.rs:19-45](../../crates/hark-pipeline/src/worker/shape.rs#L19-L45), [invocations.rs:45-57](../../crates/hark-config/src/invocations.rs#L45-L57)).
 
 ```mermaid
 graph TD
     A["STT transcript"] --> B["Spellbook pass 1"]
-    B --> C["Invocation pass"]
-    C --> D{"Trigger fired?"}
-    D -->|"Yes"| E["Canned text verbatim"]
-    D -->|"No"| F["Cleanup voice"]
-    F --> G["Spellbook pass 2"]
-    G --> H["Inject at cursor"]
-    E --> H
-    E --> I["History badge"]
-    E --> J["Count spoken words"]
+    B --> C{"Trigger fired?"}
+    C -->|"Yes"| D["Insert expansion verbatim"]
+    C -->|"No"| E{"Cleanup accepted?"}
+    E -->|"Yes"| F["Spellbook pass 2"]
+    E -->|"No"| G["Keep corrected transcript"]
+    F --> H["Optional period removal"]
+    G --> H
+    H --> I["Inject at cursor"]
+    D --> I
 ```
 
-Three properties define the feature, and each is enforced by control flow rather than convention:
+A trigger can replace the entire dictation or just a phrase. Either way, Hark skips the separate cleanup call for the entire result. For delivered invocations, word totals count the source transcript so a two-word trigger still counts as two words even if it inserts a paragraph ([expander.rs:207-270](../../crates/hark-spellbook/src/expander.rs#L207-L270), [lib.rs:555-568](../../crates/hark-store/src/lib.rs#L555-L568)).
 
-- **Verbatim injection.** The expansion is moved into the result string untouched; nothing downstream rewrites it ([expander.rs:159-165](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L159-L165)).
-- **Cleanup is skipped entirely** when a trigger fires, so no model can reword the text and no request is billed ([worker/shape.rs:36-39](../../crates/hark-pipeline/src/worker/shape.rs#L36-L39), [worker/shape.rs:68-76](../../crates/hark-pipeline/src/worker/shape.rs#L68-L76)).
-- **Stats count what was spoken**, not what was pasted ([hark-store lib.rs:411-424](../../crates/hark-store/src/lib.rs#L411-L424)).
-
-Sources: [worker/shape.rs:23-76](../../crates/hark-pipeline/src/worker/shape.rs#L23-L76), [expander.rs:1-30](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L1-L30), [hark-store lib.rs:405-424](../../crates/hark-store/src/lib.rs#L405-L424)
+Sources: [shape.rs:19-45](../../crates/hark-pipeline/src/worker/shape.rs#L19-L45), [invocations.rs:45-57](../../crates/hark-config/src/invocations.rs#L45-L57), [expander.rs:207-270](../../crates/hark-spellbook/src/expander.rs#L207-L270), [lib.rs:555-568](../../crates/hark-store/src/lib.rs#L555-L568)
 <!-- END:AUTOGEN hark_08b_invocations_overview -->
 
 ---
@@ -64,33 +58,23 @@ Sources: [worker/shape.rs:23-76](../../crates/hark-pipeline/src/worker/shape.rs#
 <!-- BEGIN:AUTOGEN hark_08b_invocations_matching -->
 ## Trigger Matching and Scope
 
-`Expander` lives in the spellbook crate and is a second consumer of the same guarded phonetic matcher that powers term correction, not a parallel implementation of it ([expander.rs:1-12](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L1-L12)). Reuse is a safety decision: Double Metaphone code equality alone collides common words with proper nouns, so the >= 4-char / all-alphabetic gate, the digit/short-word exact-only path, and the Jaro-Winkler confirmation all have to stay on the path.
+`Expander` and the Spellbook share a matcher. Equal spellings pass immediately. For a phonetic match, a trigger word must have at least four letters, contain only letters and yield a nonempty Double Metaphone code. The codes must intersect and the words must pass a Jaro-Winkler similarity check ([matcher.rs:171-211](../../crates/hark-spellbook/src/matcher.rs#L171-L211), [matcher.rs:227-237](../../crates/hark-spellbook/src/matcher.rs#L227-L237)).
 
-The Spellbook adds one check that triggers do not get: it never rewrites a heard word that is already ordinary English ([known.rs](../../crates/hark-spellbook/src/known.rs)). A trigger is a phrase made of ordinary words, so that check would stop most near-misses from firing.
-
-Inside the shared matcher, the one thing the two consumers do differently is the confirmation threshold. `window_matches` takes it as a parameter, and each caller supplies its own ([matcher.rs:106-117](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/matcher.rs#L106-L117)):
-
-| Consumer | Threshold | Constant | Rationale |
-|---|---|---|---|
-| `Corrector` (spellbook) | 0.85 | `JW_CONFIRM_THRESHOLD` ([matcher.rs:21](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/matcher.rs#L21)) | A false positive corrupts one word |
-| `Expander` (invocations) | 0.90 | `INVOCATION_JW_THRESHOLD` ([expander.rs:26](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L26)) | A false positive pastes a whole paragraph |
-
-Each invocation can also carry exact alternate transcriptions. The primary trigger keeps the guarded phonetic behavior above; alternates match normalized words exactly, so an explicit phrase such as "come in and" can fire the "commit and" invocation without widening the fuzzy matcher. The invocation's scope and expansion apply to every alternate, and history still records the primary trigger rather than the misheard phrase.
-
-Scope is per-invocation and decides where a trigger may fire ([expander.rs:34-40](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L34-L40)):
-
-| Scope | Fires when | Result |
+| Consumer | Minimum similarity | Additional rule |
 |---|---|---|
-| `Utterance` (default) | The trigger accounts for every token in the dictation | The expansion replaces the entire text ([expander.rs:155-165](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L155-L165)) |
-| `Anywhere` | The trigger appears as a token window inside a longer dictation | The expansion is spliced over the matched byte span ([expander.rs:167-215](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L167-L215)) |
+| Spellbook | 0.85 ([matcher.rs:15-21](../../crates/hark-spellbook/src/matcher.rs#L15-L21)) | Protects familiar words from phonetic rewrites ([known.rs:48-67](../../crates/hark-spellbook/src/known.rs#L48-L67)) |
+| Invocations | 0.90 ([expander.rs:17-26](../../crates/hark-spellbook/src/expander.rs#L17-L26)) | Allows ordinary words in triggers. An accidental match could insert a whole paragraph. |
 
-`expand` tokenizes once, then runs the utterance pass before the anywhere pass. A whole-dictation hit returns immediately, because the trigger has consumed every spoken word and nothing else can apply ([expander.rs:151-165](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L151-L165)). The anywhere pass reuses `Corrector::correct`'s consume-and-splice algorithm over byte spans, so punctuation and casing surrounding a match survive without a reattachment step ([expander.rs:167-172](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L167-L172)).
+An alternate phrase matches **exactly** after tokenization and lowercasing. For example, “come in and” can trigger “commit and” without making other similar phrases match. The alternate inherits the original scope and expansion, and History names the primary trigger ([expander.rs:130-148](../../crates/hark-spellbook/src/expander.rs#L130-L148), [expander.rs:385-418](../../crates/hark-spellbook/src/expander.rs#L385-L418)).
 
-Entries are sorted longest-first so a multi-word trigger wins an overlap against a shorter one, matching the spellbook's ordering contract; the sort is stable, so equal-length triggers keep their configured order ([expander.rs:108-111](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L108-L111)).
+| Scope | When it fires | Result |
+|---|---|---|
+| `Utterance` (default) | The trigger covers every token | Immediately replaces the entire dictation, ignoring case and surrounding punctuation ([expander.rs:207-221](../../crates/hark-spellbook/src/expander.rs#L207-L221)) |
+| `Anywhere` | No whole-dictation rule fired and a token window matches | Splices each non-overlapping match into the original text, preserving surrounding punctuation ([expander.rs:223-270](../../crates/hark-spellbook/src/expander.rs#L223-L270)) |
 
-Because matching runs *after* spellbook pass 1, a trigger word the provider keeps mishearing can be repaired for free by adding it to the Spellbook — the transcript is corrected before the trigger is ever compared ([expander.rs:20-25](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L20-L25)).
+Within each scope, longer phrases have priority. At the same word count, exact alternates precede phonetic triggers. Remaining ties keep configuration order ([expander.rs:150-159](../../crates/hark-spellbook/src/expander.rs#L150-L159)).
 
-Sources: [expander.rs:14-215](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L14-L215), [matcher.rs:14-135](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/matcher.rs#L14-L135)
+Sources: [expander.rs:17-40](../../crates/hark-spellbook/src/expander.rs#L17-L40), [expander.rs:130-270](../../crates/hark-spellbook/src/expander.rs#L130-L270), [matcher.rs:171-237](../../crates/hark-spellbook/src/matcher.rs#L171-L237), [known.rs:48-67](../../crates/hark-spellbook/src/known.rs#L48-L67)
 <!-- END:AUTOGEN hark_08b_invocations_matching -->
 
 ---
@@ -98,47 +82,22 @@ Sources: [expander.rs:14-215](https://github.com/BoardPandas/Hark/blob/bcfcc3fef
 <!-- BEGIN:AUTOGEN hark_08b_invocations_cleanup -->
 ## Why a Fired Invocation Skips Cleanup
 
-When a trigger fires, `shape_transcript` nulls the cleanup plan before calling `cleaned_text`, which makes it hit its passthrough on the first line. The lines that do it, with the comments and the cancellation check between them left out ([worker/shape.rs:24-43](../../crates/hark-pipeline/src/worker/shape.rs#L24-L43)):
+The worker passes no cleanup plan to `cleaned_text` when a trigger fires or the provider has already cleaned the transcript. This keeps canned text out of the cleanup request, its response guards and the second Spellbook pass. A separate check preserves the final period of a one-word expansion such as `Ph.D.` ([shape.rs:19-38](../../crates/hark-pipeline/src/worker/shape.rs#L19-L38), [shape.rs:56-84](../../crates/hark-pipeline/src/worker/shape.rs#L56-L84)).
 
 ```rust
-let (text, pass_one_replacements) = corrected_text(&worker.corrector, &transcript.text);
-let expanded = expanded_text(&worker.expander, text);
-let provider_cleaned = transcript.cleaned.is_some();
-let plan = worker
-    .cleanup
-    .as_ref()
-    .filter(|_| should_run_cleanup(expanded.fired.is_some(), provider_cleaned));
-let mut cleaned = cleaned_text(plan, &worker.corrector, expanded.text);
+    let plan = worker
+        .cleanup
+        .as_ref()
+        .filter(|_| should_run_cleanup(expanded.fired.is_some(), provider_cleaned));
 ```
 
-`should_run_cleanup` is false when an invocation fired or when a fused provider already cleaned the text ([worker/shape.rs:68-76](../../crates/hark-pipeline/src/worker/shape.rs#L68-L76)). `shape_transcript` is the one path for both a live dictation and a retry of a held clip from History, so a recovered dictation that says a trigger phrase fires the invocation and skips cleanup in exactly the same way ([worker/shape.rs:11-20](../../crates/hark-pipeline/src/worker/shape.rs#L11-L20)).
+For an **Anywhere** match this also leaves filler words around the expansion untouched by the cleanup voice. The editor warns about this beside the scope control ([editor.rs:179-210](../../crates/hark-app/src/ui/invocations/editor.rs#L179-L210)).
 
-Sources: [worker/shape.rs:23-76](../../crates/hark-pipeline/src/worker/shape.rs#L23-L76)
+Both ordinary dictation and a History retry use `shape_transcript`. The worker caches the finished text for paste-last and checks cancellation before injecting. A recovered clip returns to History without automatically pasting it ([worker.rs:603-615](../../crates/hark-pipeline/src/worker.rs#L603-L615), [worker.rs:660-684](../../crates/hark-pipeline/src/worker.rs#L660-L684), [held.rs:105-131](../../crates/hark-pipeline/src/worker/held.rs#L105-L131)).
 
-That single `Option::filter` closes four failure modes at once ([worker/shape.rs:166-178](../../crates/hark-pipeline/src/worker/shape.rs#L166-L178)):
+The worker tests cover all four combinations of invocation and provider cleanup. A separate test uses a cleaner that would panic if called and checks both the exact expansion and the absence of cleanup timing ([tests.rs:200-216](../../crates/hark-pipeline/src/worker/tests.rs#L200-L216), [tests.rs:390-423](../../crates/hark-pipeline/src/worker/tests.rs#L390-L423)).
 
-| Failure mode | What would happen without the filter |
-|---|---|
-| Expansion guard | `hark_voice::over_expanded` allows `max(words * ratio, words + 3)`, so a 3-word utterance expanding to 60 words gets an allowance of 6 — the expansion would be **silently discarded** in favour of the literal spoken words, at any ratio. `hark_voice::reads_as_reply` can discard it too, since canned text usually keeps none of the trigger phrase's words |
-| Cost | A short, free, instant dictation would become a billed LLM round trip on the release-to-inject path |
-| Latency and failure surface | An HTTP call that can time out or error would sit on the hot path for text that needed no model at all |
-| Spellbook pass 2 | Phonetic post-correction would run over the expansion and could mangle URLs or product names inside the user's own authored text |
-
-The protection has to be control flow rather than persuasion. Every built-in voice already carries `LENGTH_DISCIPLINE_CLAUSE`, instructing the model not to expand a short remark into a paragraph, so a "leave this untouched" prompt clause would be fighting the rest of the prompt ([worker/shape.rs:180-183](../../crates/hark-pipeline/src/worker/shape.rs#L180-L183), [voices.rs:127-134](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-voice/src/voices.rs#L127-L134)).
-
-The regression test gives its `MockCleaner` an **empty script**, so any call to it panics — not panicking is the assertion. Its corrector is hostile in the same test, which simultaneously pins that spellbook pass 2 never runs over the expansion (`a_fired_invocation_never_calls_the_cleaner`, [worker/tests.rs:408-438](../../crates/hark-pipeline/src/worker/tests.rs#L408-L438)). A separate test pins the decision itself: `should_run_cleanup(true, _)` is false ([worker/tests.rs:219-230](../../crates/hark-pipeline/src/worker/tests.rs#L219-L230)).
-
-**Accepted cost:** an `Anywhere` trigger inside a longer sentence means that whole dictation loses its cleanup pass, so filler words around the inserted text survive as spoken. The editor states this next to the scope control rather than leaving it to be discovered ([editor.rs:176-186](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L176-L186)).
-
-Sources: [worker/shape.rs:23-76](../../crates/hark-pipeline/src/worker/shape.rs#L23-L76), [worker/shape.rs:157-196](../../crates/hark-pipeline/src/worker/shape.rs#L157-L196), [editor.rs:158-187](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L158-L187)
-A fired expansion also passes through cancellation admission immediately before injection and becomes the worker's cached `last_text` so the paste-last shortcut re-injects that verbatim expansion without re-running cleanup ([worker.rs:617-629](../../crates/hark-pipeline/src/worker.rs#L617-L629)). Stopping the pipeline while transcription or cleanup is outstanding prevents a late paste, including canned text. A live failure still consumes the single replay budget; none of these lifecycle checks rewrite an expansion or enable cleanup for it ([worker](../../crates/hark-pipeline/src/worker.rs), [injection admission](../../crates/hark-pipeline/src/lifecycle.rs), [live attempt accounting](../../crates/hark-pipeline/src/stream.rs)).
-Gemini Live (`gemini-transcribe-live-1`) must finish the transcription turn before its text reaches
-invocation matching. A premature socket close now takes the existing full-clip
-replay path instead of treating a transcript prefix as the complete utterance.
-Final text sharing a frame with the completion marker is retained. Once an
-invocation fires, its configured expansion still bypasses cleanup and rewriting
-([live finalization](../../crates/hark-stt/src/gemini_live/session.rs#L187-L293),
-[pipeline](../../crates/hark-pipeline/src/worker.rs)).
+Sources: [shape.rs:19-84](../../crates/hark-pipeline/src/worker/shape.rs#L19-L84), [editor.rs:179-210](../../crates/hark-app/src/ui/invocations/editor.rs#L179-L210), [worker.rs:603-684](../../crates/hark-pipeline/src/worker.rs#L603-L684), [held.rs:105-131](../../crates/hark-pipeline/src/worker/held.rs#L105-L131), [tests.rs:390-423](../../crates/hark-pipeline/src/worker/tests.rs#L390-L423)
 <!-- END:AUTOGEN hark_08b_invocations_cleanup -->
 
 ---
@@ -146,40 +105,31 @@ invocation fires, its configured expansion still bypasses cleanup and rewriting
 <!-- BEGIN:AUTOGEN hark_08b_invocations_config -->
 ## Configuration
 
-The `[invocations]` section has lived in its own module from the start, because `hark-config/src/lib.rs` was already over the project's 500-line guideline when it was added ([invocations.rs:1-11](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-config/src/invocations.rs#L1-L11)). Every other section now has its own module too ([Configuration](../core/CONFIGURATION.md#settings-schema)). It is the last field on `Settings`, because it is the only section holding a TOML array-of-tables and those must follow every scalar key ([lib.rs:153-158](../../crates/hark-config/src/lib.rs#L153-L158)).
+Each `[[invocations.entries]]` table defines one rule. Older entries default to whole-dictation scope with no alternates. The configuration tests also check that repeated saves preserve line breaks, quotes, tabs and trailing spaces ([invocations.rs:90-98](../../crates/hark-config/src/invocations.rs#L90-L98), [invocations.rs:120-159](../../crates/hark-config/src/invocations.rs#L120-L159)).
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `phrase` | string | `""` | What the user says; also the entry's identity ([invocations.rs:49](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-config/src/invocations.rs#L49)) |
-| `aliases` | string array | `[]` | Exact alternate transcriptions that fire this invocation |
-| `expansion` | string | `""` | What gets injected, byte for byte; multi-line permitted ([invocations.rs:51](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-config/src/invocations.rs#L51)) |
-| `scope` | `"utterance"` \| `"anywhere"` | `"utterance"` | Where the trigger may fire ([invocations.rs:20-27](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-config/src/invocations.rs#L20-L27)) |
+| `phrase` | string | `""` | The primary trigger and the identity of the entry |
+| `aliases` | string array | `[]` | Exact alternate transcriptions |
+| `expansion` | string | `""` | Text to insert, including any line breaks |
+| `scope` | `"utterance"` or `"anywhere"` | `"utterance"` | Where a trigger may fire |
+
+The sample configuration shows how to add an entry ([default-config.toml:137-161](../../config/default-config.toml#L137-L161)).
 
 ```toml
 [[invocations.entries]]
-phrase = "commit and"
-aliases = ["come in and", "coming and"]
+phrase = "access granted"
+aliases = ["a cess granted"]
 scope = "utterance"
 expansion = """
-Commit and push to main
+You have access to the Support Forge tools: ticketing, remote assist,
+and the asset inventory.
 """
 ```
 
-Sources: [default-config.toml:65-87](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/config/default-config.toml#L65-L87)
+At startup, `build_expander` calls `Expander::with_aliases`. A trigger needs at least two words, a nonempty expansion and a normalized phrase unclaimed by any earlier valid trigger or alternate. Invalid alternates are skipped individually. These checks leave the settings file usable so the user can repair the entry in the editor. The pipeline logs counts only ([invocations.rs:1-10](../../crates/hark-config/src/invocations.rs#L1-L10), [expander.rs:85-149](../../crates/hark-spellbook/src/expander.rs#L85-L149), [plan.rs:19-57](../../crates/hark-pipeline/src/plan.rs#L19-L57)).
 
-Adding `aliases` does not require another schema-version bump. The field is additive under `#[serde(default)]`, so existing invocation entries load with an empty alias list and older builds tolerate the unknown key ([invocations.rs](../../crates/hark-config/src/invocations.rs)).
-
-There is also **no `Settings::validate` rule** for invocations. Hard-rejecting a bad phrase would make a hand-edited config unloadable and strand the user with no UI to repair it, so malformed entries are skipped at build time by `Expander` instead ([invocations.rs:8-11](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-config/src/invocations.rs#L8-L11)). `Expander::new` skips and counts three classes of entry, never logging the text itself ([expander.rs:69-117](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L69-L117)):
-
-- a trigger tokenizing to fewer than `MIN_TRIGGER_WORDS` (2) words ([expander.rs:31](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L31));
-- an empty expansion;
-- a trigger phrase already claimed by an earlier primary trigger or alternate, compared as a normalized token sequence, where **first wins**.
-
-An invalid or duplicate alternate is skipped individually; it does not disable an otherwise valid primary trigger. The pipeline reports only skipped counts, never the user-authored phrases or expansions.
-
-The matcher itself is a derived artifact, rebuilt from the TOML on every pipeline start and cached nowhere, so the config file stays the single owner (`build_expander`, [pipeline plan.rs:11-57](../../crates/hark-pipeline/src/plan.rs#L11-L57)).
-
-Sources: [invocations.rs:1-60](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-config/src/invocations.rs#L1-L60), [hark-config lib.rs:128-159](../../crates/hark-config/src/lib.rs#L128-L159), [pipeline plan.rs:11-57](../../crates/hark-pipeline/src/plan.rs#L11-L57)
+Sources: [invocations.rs:14-63](../../crates/hark-config/src/invocations.rs#L14-L63), [invocations.rs:90-159](../../crates/hark-config/src/invocations.rs#L90-L159), [default-config.toml:137-161](../../config/default-config.toml#L137-L161), [expander.rs:28-31](../../crates/hark-spellbook/src/expander.rs#L28-L31), [expander.rs:85-149](../../crates/hark-spellbook/src/expander.rs#L85-L149), [plan.rs:19-57](../../crates/hark-pipeline/src/plan.rs#L19-L57)
 <!-- END:AUTOGEN hark_08b_invocations_config -->
 
 ---
@@ -187,39 +137,18 @@ Sources: [invocations.rs:1-60](https://github.com/BoardPandas/Hark/blob/bcfcc3fe
 <!-- BEGIN:AUTOGEN hark_08b_invocations_ui -->
 ## The Invocations Page
 
-Invocations sits with Spellbook in the sidebar’s personal tools group and uses the `LIGHTNING` glyph, drawn in the page’s Rose hue in the sidebar, the page header and before each phrase in the list ([navigation](../../crates/hark-app/src/ui/navigation.rs), [pages.rs `Page::hue`](../../crates/hark-app/src/ui/pages.rs)). The page splits the list, main editor, and alternate-phrase widget across sibling modules so no UI file crosses the hard size cap ([aliases.rs](../../crates/hark-app/src/ui/invocations/aliases.rs)).
+The list shows each trigger, scope and a single-line preview. The shared preview formatter flattens whitespace and truncates at a character boundary. A warning identifies a skipped rule or alternate, including a later duplicate ([mod.rs:113-183](../../crates/hark-app/src/ui/invocations/mod.rs#L113-L183), [format.rs:8-15](../../crates/hark-app/src/ui/format.rs#L8-L15), [mod.rs:267-323](../../crates/hark-app/src/ui/invocations/mod.rs#L267-L323)).
 
-The list uses a plain `ScrollArea::vertical().show()`, never `show_rows()`. Rows are non-uniform because a warning line appears only on entries that cannot fire, and `show_rows`'s `row_height * count` arithmetic desynchronizes the scrollbar and shifts rows under the cursor for heterogeneous lists ([mod.rs:83-95](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/mod.rs#L83-L95)).
+1. Set **When I say** and any alternate phrases. The editor uses the matcher's word count and normalized phrase to catch collisions. “Access-granted” and “access granted!” are the same two-word trigger ([aliases.rs:79-160](../../crates/hark-app/src/ui/invocations/aliases.rs#L79-L160), [expander.rs:296-312](../../crates/hark-spellbook/src/expander.rs#L296-L312)).
+2. Choose the scope under **Fire when** and enter the expansion in **Type this**. The six-row editor keeps line breaks ([editor.rs:179-225](../../crates/hark-app/src/ui/invocations/editor.rs#L179-L225)).
+3. Use **Try it** to test the draft. The editor caches an `Expander` until the trigger, alternates or scope change. A nonempty placeholder lets the preview test a phrase even before the expansion is written. A near-miss score above 70% is a hint only. It ignores scope and phonetic codes ([editor.rs:90-101](../../crates/hark-app/src/ui/invocations/editor.rs#L90-L101), [editor.rs:161-198](../../crates/hark-app/src/ui/invocations/editor.rs#L161-L198), [editor.rs:227-282](../../crates/hark-app/src/ui/invocations/editor.rs#L227-L282), [expander.rs:273-293](../../crates/hark-spellbook/src/expander.rs#L273-L293)).
+4. Choose **Save invocation**. Saving requires valid phrases and a nonempty expansion. It includes a pending alternate and preserves the expansion exactly ([editor.rs:115-141](../../crates/hark-app/src/ui/invocations/editor.rs#L115-L141)).
 
-Each row renders the trigger in monospace, a scope chip, and a whitespace-flattened one-line preview of the expansion, so a multi-line expansion cannot stretch a row ([mod.rs:96-127](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/mod.rs#L96-L127), [mod.rs:215-224](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/mod.rs#L215-L224)). An entry that will never arm carries an inline warning naming the reason; `skip_reason` mirrors the expander's gate and marks the *later* duplicate, matching the first-wins rule ([mod.rs:226-245](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/mod.rs#L226-L245)).
+After a save or deletion, Hark attempts to write the settings, displays any error, restarts the pipeline and updates the Settings draft. Mirroring the edit prevents a later Settings save from restoring deleted triggers ([pages.rs:288-309](../../crates/hark-app/src/ui/pages.rs#L288-L309)).
 
-The editor commits on an explicit **Save** and never on `lost_focus` the way the spellbook editor does. Focus is lost by clicking a scrollbar or alt-tabbing, and every commit runs `save_to_disk` plus a full `pipeline.start()` — hook, worker, and capture restart including a keychain read ([editor.rs:1-8](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L1-L8)).
+If the settings file failed to load or has since become invalid, saving first preserves the original bytes in a new backup. An unreadable file or failed backup prevents replacement ([load_save.rs:159-191](../../crates/hark-config/src/load_save.rs#L159-L191)).
 
-| Control | Behaviour |
-|---|---|
-| Trigger | Single-line field with inline validation that disables Save ([editor.rs:138-154](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L138-L154), [editor.rs:272-289](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L272-L289)) |
-| Also recognize | Add/remove exact alternate phrases; validation prevents one invocation's alternate from stealing another invocation's trigger ([aliases.rs](../../crates/hark-app/src/ui/invocations/aliases.rs)) |
-| Scope | Two radios; `Anywhere` adds the cleanup-skip consequence note ([editor.rs:158-187](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L158-L187)) |
-| Expansion | `TextEdit::multiline` at 6 rows, injected byte for byte ([editor.rs:189-205](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L189-L205)) |
-| Try it | Answers "Would fire" / "Would not fire" using the real matcher ([editor.rs:207-270](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L207-L270)) |
-
-The test panel builds its preview `Expander` only when a `preview_dirty` flag is set, never per frame, because construction encodes every trigger phonetically ([editor.rs:224-238](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L224-L238)). When a probe does not fire, `Expander::closest` supplies the near-miss hint — the nearest trigger and how close it got — because "close but rejected" is the confusing case ([expander.rs:217-241](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L217-L241), [editor.rs:255-269](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L255-L269)).
-
-Editor validation calls `hark_spellbook::phrase_word_count` and `normalized_phrase` rather than splitting on whitespace locally, so the editor, the row warnings, and the matcher can never disagree about what counts as a word — "access-granted" is two. Primary triggers and alternates share one collision namespace across invocations, preventing ambiguous rules ([aliases.rs](../../crates/hark-app/src/ui/invocations/aliases.rs)).
-
-Persistence carries four obligations in order, and the last one is load-bearing ([pages.rs:288-309](../../crates/hark-app/src/ui/pages.rs#L288-L309)):
-
-```rust
-if views.invocations.show(ui, &mut settings.invocations) {
-    views.invocations.set_notice(settings::save_to_disk(settings).err());
-    pipeline.start(settings, ui.ctx());
-    views.settings.draft.invocations = settings.invocations.clone();
-}
-```
-
-Without that final line the Settings page keeps its pre-edit copy of the whole `Settings` struct and writes it wholesale on Save, resurrecting every deleted invocation — silent data loss with no error surfaced.
-
-Sources: [mod.rs:1-302](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/mod.rs#L1-L302), [editor.rs:1-371](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-app/src/ui/invocations/editor.rs#L1-L371), [pages.rs:288-309](../../crates/hark-app/src/ui/pages.rs#L288-L309)
+Sources: [mod.rs:113-223](../../crates/hark-app/src/ui/invocations/mod.rs#L113-L223), [format.rs:8-15](../../crates/hark-app/src/ui/format.rs#L8-L15), [editor.rs:90-282](../../crates/hark-app/src/ui/invocations/editor.rs#L90-L282), [aliases.rs:79-160](../../crates/hark-app/src/ui/invocations/aliases.rs#L79-L160), [expander.rs:273-312](../../crates/hark-spellbook/src/expander.rs#L273-L312), [pages.rs:288-309](../../crates/hark-app/src/ui/pages.rs#L288-L309)
 <!-- END:AUTOGEN hark_08b_invocations_ui -->
 
 ---
@@ -227,35 +156,18 @@ Sources: [mod.rs:1-302](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f0225
 <!-- BEGIN:AUTOGEN hark_08b_invocations_edge -->
 ## Edge Cases
 
-**History and stats honesty.** `DictationRecord` carries the trigger that fired ([events.rs:27-31](../../crates/hark-pipeline/src/events.rs#L27-L31)), migration 003 adds a nullable `invocation` column with no backfill — every pre-003 row genuinely is "not an invocation" ([003_entries_invocation.sql:1-6](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-store/migrations/003_entries_invocation.sql#L1-L6)) — and the History row gains a badge plus a detail line naming the trigger ([row.rs:179-195](../../crates/hark-app/src/ui/history/row.rs#L179-L195), [row.rs:239-260](../../crates/hark-app/src/ui/history/row.rs#L239-L260)). An invocation row is also the one kind of History row that never offers text for the Spellbook: it holds canned text the user typed, not words anyone spoke, so there is nothing misheard in it to correct ([selection.rs:50-54](../../crates/hark-app/src/ui/history/selection.rs#L50-L54)).
+- **Empty or unmatched input** passes through unchanged. An empty rule set skips tokenization ([expander.rs:186-205](../../crates/hark-spellbook/src/expander.rs#L186-L205)).
+- **Multiple Anywhere matches** can insert several expansions. `fired` holds the first trigger found in matcher order, while the replacements are applied in text order ([expander.rs:229-270](../../crates/hark-spellbook/src/expander.rs#L229-L270)).
+- **Gemini Live Smart** supplies the same tidied string in `text` and `cleaned`, so the matcher sees tidied wording. Use Verbatim when exact trigger wording matters. A recognized Smart refusal fails before matching. A cloud replay requests Verbatim, and a ready Backup model can transcribe the clip locally first ([mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-131](../../crates/hark-pipeline/src/route.rs#L113-L131), [local.rs:245-263](../../crates/hark-pipeline/src/local.rs#L245-L263)).
+- **Logging** must exclude settings, phrases and expansions. The expansion step logs counts and elapsed time ([invocations.rs:38-45](../../crates/hark-config/src/invocations.rs#L38-L45), [shape.rs:172-184](../../crates/hark-pipeline/src/worker/shape.rs#L172-L184)).
 
-The stats counter is the subtle one. The Stats page values every word at 1500 ms ("time saved vs typing at 40 WPM"), so counting the injected text would let a two-word trigger producing a 300-word expansion fabricate roughly seven and a half minutes of saved time. `spoken_word_count` counts `raw_text` when an invocation fired ([hark-store lib.rs:411-424](../../crates/hark-store/src/lib.rs#L411-L424)):
+### History and Insights
 
-```rust
-fn spoken_word_count(d: &NewDictation) -> i64 {
-    match d.invocation {
-        Some(_) => word_count(&d.raw_text),
-        None => word_count(&d.final_text),
-    }
-}
-```
+With capture enabled, Hark encrypts the trigger alongside the source and final text. The nullable `invocation` column leaves older rows unmarked. History badges invocation rows and names the trigger. These rows cannot supply Spellbook corrections ([003_entries_invocation.sql:1-6](../../crates/hark-store/migrations/003_entries_invocation.sql#L1-L6), [lib.rs:267-296](../../crates/hark-store/src/lib.rs#L267-L296), [row.rs:173-189](../../crates/hark-app/src/ui/history/row.rs#L173-L189), [row.rs:231-247](../../crates/hark-app/src/ui/history/row.rs#L231-L247), [selection.rs:52-56](../../crates/hark-app/src/ui/history/selection.rs#L52-L56)).
 
-Sources: [hark-store lib.rs:419-424](../../crates/hark-store/src/lib.rs#L419-L424)
+Only delivered dictations update stats. For an invocation, the spoken-word total and optional local word analysis use `raw_text`. **Words in invocation output** counts all of `final_text`, including surrounding speech for an Anywhere match. Numeric Insights retain these counts for up to 366 days independently of transcript capture ([lib.rs:297-315](../../crates/hark-store/src/lib.rs#L297-L315), [lib.rs:555-568](../../crates/hark-store/src/lib.rs#L555-L568), [patterns.rs:32-50](../../crates/hark-store/src/insights/patterns.rs#L32-L50), [persistence.rs:7-37](../../crates/hark-store/src/insights/persistence.rs#L7-L37), [types.rs:7](../../crates/hark-store/src/insights/types.rs#L7)).
 
-Other behaviours worth knowing:
-
-- **Empty invocation set is a pure passthrough.** `expand` short-circuits before tokenizing when no entry is armed, mirroring `Corrector`'s fast path ([expander.rs:134-145](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L134-L145)).
-- **Casing and surrounding punctuation are irrelevant** to a whole-utterance hit, because they sit outside token spans ([expander.rs:151-155](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L151-L155)).
-- **Alternates are exact and report the primary trigger.** They normalize casing and punctuation but never gain phonetic reach; history therefore names the rule the user authored, not the provider's mishearing.
-- **Multiple different `Anywhere` triggers may fire in one dictation**; `fired` reports the first, which is enough to suppress cleanup and badge the row ([expander.rs:173-215](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-spellbook/src/expander.rs#L173-L215)).
-- **Never log phrases or expansions.** `Invocation` derives `Debug` because `Settings` does, so a stray `{settings:?}` would dump every expansion to disk; the pipeline logs only counts and millis ([invocations.rs:39-43](https://github.com/BoardPandas/Hark/blob/bcfcc3fef6f02252870fc3f06440d99992818ade/crates/hark-config/src/invocations.rs#L39-L43), [worker/shape.rs:184-196](../../crates/hark-pipeline/src/worker/shape.rs#L184-L196)).
-
-**Fused Gemini cleanup is already wired.** In Smart mode Gemini returns one tidied string in both `Transcript::text` and `Transcript::cleaned`; the pipeline matches invocations against `text` and uses `cleaned.is_some()` to suppress its separate cleanup call ([gemini_live/mode.rs:101-122](../../crates/hark-stt/src/gemini_live/mode.rs#L101-L122), [worker/shape.rs:31-39](../../crates/hark-pipeline/src/worker/shape.rs#L31-L39)). A fired invocation still wins after transcription: `expanded_text` replaces the provider string with the user-authored expansion, and `should_run_cleanup` prevents another model from rewriting it. The tradeoff is explicit: Smart-mode triggers are matched against Gemini's tidied wording rather than a guaranteed verbatim transcript, so Verbatim mode is preferable when literal trigger evidence matters. The one Smart output that is never matched is Gemini's canned refusal ("I'm just a language model and can't help with that."): `checked_text` rejects it before the pipeline sees it, and the Verbatim replay that follows is what the matcher checks ([gemini_live/mode.rs:49-99](../../crates/hark-stt/src/gemini_live/mode.rs#L49-L99)).
-
-**Deferred on purpose.** Placeholders or variables in expansions (`{date}`, `{cursor}`) are not supported: they would break the byte-for-byte invariant this design's safety argument rests on. Sending trigger phrases to the STT provider as bias or keyterm hints is also deferred — biasing raises recall but also raises the odds the provider hallucinates a trigger out of similar-sounding audio, the wrong direction when a false fire pastes a paragraph.
-
-Sources: [expander.rs:188-273](../../crates/hark-spellbook/src/expander.rs#L188-L273), [worker/shape.rs:23-76](../../crates/hark-pipeline/src/worker/shape.rs#L23-L76), [gemini_live/mode.rs:49-122](../../crates/hark-stt/src/gemini_live/mode.rs#L49-L122), [store/lib.rs](../../crates/hark-store/src/lib.rs), [003_entries_invocation.sql](../../crates/hark-store/migrations/003_entries_invocation.sql)
-Detailed Insights retain invocation flags and counts independently of transcript capture for up to 366 days. Dictated-word totals still use spoken `raw_text` for invocation dictations. The separate **Words in invocation output** metric counts the full final text inserted on those rows; an anywhere-scope invocation includes surrounding speech, so the metric does not claim to isolate only the canned expansion. Optional local word/phrase analysis also uses spoken raw text for invocation rows. None of these metrics rewrites an expansion or adds cleanup ([numeric persistence](../../crates/hark-store/src/insights/persistence.rs), [local analysis](../../crates/hark-store/src/insights/patterns.rs)).
+Sources: [expander.rs:186-270](../../crates/hark-spellbook/src/expander.rs#L186-L270), [mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-131](../../crates/hark-pipeline/src/route.rs#L113-L131), [local.rs:245-263](../../crates/hark-pipeline/src/local.rs#L245-L263), [shape.rs:172-184](../../crates/hark-pipeline/src/worker/shape.rs#L172-L184), [lib.rs:267-315](../../crates/hark-store/src/lib.rs#L267-L315), [row.rs:173-189](../../crates/hark-app/src/ui/history/row.rs#L173-L189), [selection.rs:52-56](../../crates/hark-app/src/ui/history/selection.rs#L52-L56), [persistence.rs:7-37](../../crates/hark-store/src/insights/persistence.rs#L7-L37), [patterns.rs:32-50](../../crates/hark-store/src/insights/patterns.rs#L32-L50)
 <!-- END:AUTOGEN hark_08b_invocations_edge -->
 
 ---

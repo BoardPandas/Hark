@@ -9,7 +9,7 @@
 //! ~670 MB rather than a few MB, so progress is reported continuously and the
 //! whole thing is cancellable and resumable.
 
-use hark_local_stt::{ModelSpec, ModelStatus, Progress};
+use hark_local_stt::{LocalSttError, ModelSpec, ModelStatus, Progress};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -23,12 +23,7 @@ const DOWNLOAD_STALL_TIMEOUT_MS: u64 = 30_000;
 pub enum Phase {
     /// Nothing running. The model may or may not be on disk; ask `status()`.
     Idle,
-    Downloading {
-        done_bytes: u64,
-        total_bytes: u64,
-    },
-    /// Finished this session (or found already complete).
-    Done,
+    Downloading(Progress),
     /// Cancelled by the user. Partial files are kept for resume.
     Cancelled,
     Failed(String),
@@ -36,8 +31,8 @@ pub enum Phase {
 
 /// Worker -> UI messages.
 enum Msg {
-    Progress(u64, u64),
-    Finished(Result<(), String>),
+    Progress(Progress),
+    Finished(Result<(), LocalSttError>),
 }
 
 pub struct ModelDownload {
@@ -74,7 +69,7 @@ impl ModelDownload {
     }
 
     pub fn is_busy(&self) -> bool {
-        matches!(self.phase, Phase::Downloading { .. })
+        matches!(self.phase, Phase::Downloading(_))
     }
 
     /// Re-stat the model directory. Call after a download, a delete, or when
@@ -114,24 +109,24 @@ impl ModelDownload {
         let spec = self.spec;
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
-        self.phase = Phase::Downloading {
+        self.phase = Phase::Downloading(Progress {
             done_bytes: 0,
             total_bytes: spec.total_bytes(),
-        };
+            current_file: "",
+        });
         self.rx = Some(rx);
 
         std::thread::Builder::new()
             .name("hark-model-download".to_string())
             .spawn(move || {
                 let mut on_progress = |p: Progress| {
-                    let _ = tx.send(Msg::Progress(p.done_bytes, p.total_bytes));
+                    let _ = tx.send(Msg::Progress(p));
                     // Wake the UI thread; the downloader already throttles
                     // these to ~10/s so this cannot become a repaint storm.
                     crate::app::wake_ui(&ctx);
                 };
                 let result =
-                    hark_local_stt::download(spec, &dir, &client, &cancel, &mut on_progress)
-                        .map_err(|e| e.to_string());
+                    hark_local_stt::download(spec, &dir, &client, &cancel, &mut on_progress);
                 let _ = tx.send(Msg::Finished(result));
                 crate::app::wake_ui(&ctx);
             })
@@ -165,23 +160,12 @@ impl ModelDownload {
         let mut finished = false;
         while let Ok(msg) = rx.try_recv() {
             match msg {
-                Msg::Progress(done, total) => {
-                    self.phase = Phase::Downloading {
-                        done_bytes: done,
-                        total_bytes: total,
-                    };
-                }
-                Msg::Finished(Ok(())) => {
-                    self.phase = Phase::Done;
-                    finished = true;
-                }
-                Msg::Finished(Err(e)) => {
-                    // Cancellation is a user action, not a failure to report
-                    // in red.
-                    self.phase = if e.contains("cancelled") {
-                        Phase::Cancelled
-                    } else {
-                        Phase::Failed(e)
+                Msg::Progress(p) => self.phase = Phase::Downloading(p),
+                Msg::Finished(result) => {
+                    self.phase = match result {
+                        Ok(()) => Phase::Idle,
+                        Err(LocalSttError::Cancelled) => Phase::Cancelled,
+                        Err(other) => Phase::Failed(other.to_string()),
                     };
                     finished = true;
                 }
@@ -192,15 +176,31 @@ impl ModelDownload {
             self.refresh_status();
         }
     }
+}
 
-    /// Fraction complete for the progress bar, or `None` when not downloading.
-    pub fn fraction(&self) -> Option<f32> {
-        match self.phase {
-            Phase::Downloading {
-                done_bytes,
-                total_bytes,
-            } if total_bytes > 0 => Some((done_bytes as f64 / total_bytes as f64) as f32),
-            _ => None,
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_user_cancellation_suppresses_a_download_error() {
+        let mut download = ModelDownload::new(&hark_local_stt::PARAKEET_V3_INT8);
+        let (tx, rx) = mpsc::channel();
+        download.rx = Some(rx);
+        let error = LocalSttError::Http {
+            file: "tokens.txt".into(),
+            detail: "connection cancelled by peer".into(),
+        };
+        let message = error.to_string();
+        tx.send(Msg::Finished(Err(error))).unwrap();
+        download.poll();
+        assert!(matches!(download.phase(), Phase::Failed(detail) if detail == &message));
+
+        let (tx, rx) = mpsc::channel();
+        download.rx = Some(rx);
+        tx.send(Msg::Finished(Err(LocalSttError::Cancelled)))
+            .unwrap();
+        download.poll();
+        assert!(matches!(download.phase(), Phase::Cancelled));
     }
 }

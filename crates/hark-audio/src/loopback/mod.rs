@@ -22,6 +22,10 @@ mod linux;
 #[cfg(windows)]
 mod win;
 
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use linux::roundtrip;
+
 use crate::ring::Consumer;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;

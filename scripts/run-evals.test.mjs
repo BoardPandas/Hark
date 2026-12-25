@@ -2,10 +2,10 @@
 //
 // run-evals.test.mjs -- assert the eval corpus validator still fires.
 //
-// Same premise as check-claude-wiring.test.mjs: a validator narrowed to match
-// nothing prints "all structurally valid" forever. The corpus is the thing most
-// likely to rot silently here -- cases accumulate, targets get renamed, and an
-// expectation-free case passes every run it is in.
+// Run with node --test scripts/run-evals.test.mjs
+//
+// A validator that matches nothing can silently accept renamed targets or
+// cases without expectations.
 //
 // Method: build a minimal corpus that PASSES --validate, then mutate one thing
 // at a time and assert the runner exits 1 naming the defect.

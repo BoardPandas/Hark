@@ -95,9 +95,7 @@ impl Expander {
     /// or alias (compared as normalized token sequences, first wins). Invalid
     /// aliases are skipped individually without disabling their invocation.
     /// The phrase is the identity — there are no hidden ids, so the TOML stays
-    /// hand-editable (LL-G
-    /// `sqlite/upsert-by-name-collision`: decide duplicate semantics before
-    /// users have data, not after).
+    /// hand-editable.
     pub fn with_aliases(invocations: &[(String, Vec<String>, String, Scope)]) -> Expander {
         let dm = rphonetic::DoubleMetaphone::default();
         let mut entries: Vec<Entry> = Vec::new();
@@ -557,15 +555,29 @@ mod tests {
     }
 
     #[test]
-    fn utterance_scope_is_checked_before_anywhere_scope() {
+    fn the_same_phrase_in_another_scope_is_still_a_duplicate() {
         let e = expander(&[
             ("access granted", "ANYWHERE", Scope::Anywhere),
             ("access granted", "WHOLE", Scope::Utterance),
         ]);
-        // Same trigger twice is a duplicate: first wins, so only the
-        // anywhere entry is armed and it still splices a bare utterance.
         assert_eq!(e.armed(), 1);
+        assert_eq!(e.skipped(), 1);
         assert_eq!(e.expand("access granted").text, "ANYWHERE");
+    }
+
+    #[test]
+    fn a_whole_utterance_wins_over_an_embedded_anywhere_trigger() {
+        let e = expander(&[
+            ("access granted", "ANYWHERE", Scope::Anywhere),
+            ("access granted today", PARAGRAPH, Scope::Utterance),
+        ]);
+        let out = e.expand("access granted today");
+        assert_eq!(out.text, PARAGRAPH);
+        assert_eq!(out.fired.as_deref(), Some("access granted today"));
+        assert_eq!(
+            e.expand("access granted tomorrow").text,
+            "ANYWHERE tomorrow"
+        );
     }
 
     #[test]
@@ -580,9 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_mismatch_leaves_the_text_completely_alone() {
-        // An anywhere-only set that matches nothing must not allocate a
-        // rewritten string or claim a trigger fired.
+    fn an_anywhere_trigger_that_does_not_match_changes_nothing() {
         let out = granted(Scope::Anywhere).expand("entirely unrelated words");
         assert_eq!(out.text, "entirely unrelated words");
         assert_eq!(out.fired, None);
@@ -609,6 +619,12 @@ mod tests {
     }
 
     // --- the near-miss hint
+
+    #[test]
+    fn closest_scores_exact_single_letter_words() {
+        let e = expander(&[("I need a ticket", PARAGRAPH, Scope::Utterance)]);
+        assert_eq!(e.closest("i need a ticket"), Some(("I need a ticket", 1.0)));
+    }
 
     #[test]
     fn closest_reports_the_nearest_trigger_and_its_score() {

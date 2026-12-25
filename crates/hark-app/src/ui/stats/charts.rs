@@ -1,4 +1,5 @@
 //! Bounded native charts with date/value tooltips and keyboard-readable data.
+//! The store fills every day in a nonempty range, including days with no words.
 use crate::theme;
 use crate::ui::format;
 use egui::{Align2, FontId, Rect, RichText, Sense, Stroke, Ui};
@@ -28,10 +29,6 @@ fn date_label(date: Date) -> String {
 
 pub fn daily(ui: &mut Ui, days: &[DailyActivity]) {
     let values = buckets(days);
-    if values.is_empty() {
-        ui.label("No dated activity is available.");
-        return;
-    }
     ui.label(
         RichText::new(format!(
             "{} – {} · words per {}",
@@ -179,9 +176,7 @@ pub fn activity(ui: &mut Ui, data: &Insights) {
     );
     ui.add_space(theme::ROW_GAP);
     let days = &data.activity[data.activity.len().saturating_sub(90)..];
-    let Some(first) = days.first() else {
-        return;
-    };
+    let first = &days[0];
     let leading = first.date.weekday().to_sunday_zero_offset() as usize;
     let weeks = (leading + days.len()).div_ceil(7);
     let width = ui.available_width();
@@ -269,34 +264,32 @@ mod tests {
     }
 
     #[test]
-    fn charts_handle_empty_and_zero_days_in_small_native_surfaces() {
+    fn charts_handle_a_zero_word_day_in_small_native_surfaces() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        let days = vec![DailyActivity {
+        let days = [DailyActivity {
             date: jiff::civil::date(2026, 9, 30),
             words: 0,
             dictations: 0,
         }];
-        for input in [&[][..], days.as_slice()] {
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(320.0, 500.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| {
-                    egui::CentralPanel::default().show(ui, |ui| daily(ui, input));
-                },
-            );
-            output.textures_delta.clear();
-            for shape in output.shapes {
-                // egui 0.38's CollapsingHeader paints a `Frame::NONE` rect, and an
-                // invisible rect reports `Rect::NOTHING` (±inf) as its bounds by design.
-                let bounds = shape.shape.visual_bounding_rect();
-                assert!(bounds == Rect::NOTHING || bounds.is_finite());
-            }
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320.0, 500.0),
+                )),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| daily(ui, &days));
+            },
+        );
+        output.textures_delta.clear();
+        for shape in output.shapes {
+            // egui 0.38's CollapsingHeader paints a `Frame::NONE` rect, and an
+            // invisible rect reports `Rect::NOTHING` (±inf) as its bounds by design.
+            let bounds = shape.shape.visual_bounding_rect();
+            assert!(bounds == Rect::NOTHING || bounds.is_finite());
         }
     }
 }

@@ -132,8 +132,6 @@ function runStandaloneCli() {
   const { mirrored, agyNotCarried } = generateAntigravityHooks({
     settings,
     bellRe: /^(printf|echo(\s+-e)?)\s+(['"])\\a\3$/,
-    gitRoot: "$(git rev-parse --show-toplevel)",
-    scriptOf: (c) => c.match(/(?:^|[\s"/])(\.claude\/[\w./-]+\.(?:sh|mjs|js|cjs|py))/)?.[1] ?? null,
     emit,
     failures,
   });

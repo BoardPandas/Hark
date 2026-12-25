@@ -1,16 +1,6 @@
 # Continuous integration: the gate for the standards CLAUDE.md calls mandatory.
 #
-# Until this file existed, `release.yml` was the repo's only workflow and it
-# triggers solely on a `v*` tag. Nothing ran fmt, clippy, or the test suite on a
-# push or a PR -- "cargo fmt + cargo clippy --all-targets -- -D warnings must
-# pass" was enforced by prose in CLAUDE.md and nothing else. A rule that matters
-# needs a mechanism, not a paragraph.
-#
-# DELIBERATELY NO TAG TRIGGER. release.yml owns `v*` tags and signs with Azure
-# Trusted Signing over OIDC; the OIDC subject claim is derived from the ref, so
-# workflows that touch tags are kept strictly separate (LL-G github-actions,
-# HIGH: "adding a tag trigger changes the OIDC subject and breaks Azure
-# signing"). CI must never be able to perturb the signing path.
+# release.yml owns v* tags and runs its own checks on the tagged tree.
 
 name: CI
 
@@ -57,14 +47,8 @@ jobs:
   # dead glob is indistinguishable from one that simply has not triggered. This
   # guard is the only thing that makes that failure mode observable.
   #
-  # ON BOTH PLATFORMS, on purpose. release.yml also runs this guard (on
-  # windows-latest until it moved to the ubuntu `version` job), and until
-  # 0.35.8 the guard had only ever executed on ubuntu
-  # -- so the release path depended on untested behaviour. Node's fs.globSync is
-  # where any divergence would show: the rule globs are forward-slash (required
-  # by node glob everywhere) but results come back with platform separators.
-  # Running it here on Windows too means a divergence surfaces on an ordinary
-  # push instead of on a release tag.
+  # Run the guard and hook tests on Windows too. Node's fs.globSync accepts
+  # forward-slash globs and returns paths with platform-specific separators.
   #
   # Dependency-free apart from Node, so there is nothing to install and nothing
   # to compile; it stays a fail-fast gate on both legs.
@@ -202,20 +186,11 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
-  # Dependency advisories. A separate job, not a step in `wiring`/`fmt`: those
-  # are meant to stay compilation-free and finish in seconds, and installing
-  # cargo-audit compiles. Runs on ubuntu because it only reads Cargo.lock -- no ALSA, X11 or
-  # GTK headers needed, unlike the build matrix below.
-  #
-  # This job CAN go red without anyone touching the repo, because advisories are
-  # published upstream. That is the point: before this existed, `.cargo/audit.toml`
-  # documented a careful triage that nothing ever ran, and RUSTSEC-2026-0257
-  # (webbrowser, argument injection via $BROWSER) sat unnoticed for three weeks.
-  #
-  # WHEN THIS FAILS: fix the dependency, or -- if the advisory genuinely does not
-  # reach a shipped target -- add it to `.cargo/audit.toml` WITH A REASON and a
-  # re-evaluation trigger, the way the three Linux-only wayland/ttf-parser entries
-  # already there are handled. Do not delete this job.
+  # cargo audit reads Cargo.lock without compiling the workspace. A newly
+  # published advisory can fail this job even when the repository is unchanged.
+  # Fix the dependency. Only ignore a vulnerability if it cannot reach a shipped
+  # target. Record the reason and review trigger in .cargo/audit.toml, as for
+  # the ttf-parser maintenance notice. Keep this gate enabled.
   audit:
     name: cargo audit
     runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
@@ -243,10 +218,8 @@ jobs:
       - name: cargo audit
         run: cargo audit
 
-  # Dependency licenses, bans and sources, from deny.toml. A separate job for the
-  # same reason as `audit` (installing cargo-deny compiles), and a separate job
-  # rather than a step in `audit` so a license failure and an advisory failure
-  # are told apart at a glance.
+  # Check deny.toml separately so license, ban and source failures are easy
+  # to distinguish from advisories.
   #
   # ADVISORIES ARE DELIBERATELY NOT CHECKED HERE: `cargo audit` and
   # .cargo/audit.toml own them. Running `cargo deny check advisories` as well
@@ -259,9 +232,7 @@ jobs:
   # WHEN THIS FAILS: read the license in the report, then fix deny.toml
   # deliberately (see its header) or drop the dependency. Do not delete this job.
   #
-  # Not mirrored in release.yml: that workflow does not re-run `cargo audit`
-  # either, so this follows that precedent. It does not touch release.yml's
-  # triggers or its signing path.
+  # release.yml repeats neither this check nor cargo audit.
   deny:
     name: cargo deny (licenses, bans, sources)
     runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
@@ -288,10 +259,7 @@ jobs:
       - name: cargo deny
         run: cargo deny check licenses bans sources
 
-  # Test coverage, measured and published but not yet gated: there is no
-  # baseline to set a floor from, and a guessed floor either blocks unrelated
-  # work or means nothing. Once a few green runs on main have produced a
-  # baseline, add a floor here (cargo llvm-cov report --fail-under-lines N).
+  # CI publishes coverage. A drop in coverage does not fail the job.
   #
   # Runs the whole workspace suite ONCE, instrumented, and derives both outputs
   # from that single run: the lcov file as an artifact, and the summary table on
@@ -394,16 +362,8 @@ jobs:
           retention-days: 14
           overwrite: true
 
-  # Build and test on the platforms Hark ships on -- all three of them since
-  # 0.36.0, when Linux became a ship target rather than a place the workspace
-  # merely happened to compile.
-  #
-  # ubuntu needs a dev-header install the other two do not (see the step
-  # below); that is the whole reason it used to be excluded here. It is not a
-  # reason to exclude it now that Linux is a shipped artifact: the platform
-  # with the most platform-specific code in it (evdev push-to-talk, uinput
-  # paste, XDG autostart, the GTK tray thread) was the one platform nothing
-  # compiled on in CI.
+  # Build and test on all three supported platforms. Only Ubuntu needs
+  # the extra development packages below.
   rust:
     name: clippy + tests (${{ matrix.os }})
     env:
@@ -434,23 +394,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The package list, and why each one is there, is in the action.
+      # PipeWire's bindings need clang for bindgen, and enigo's xkbcommon
+      # dependency links libxkbcommon. The action owns the package list.
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-packages
 
-      # `toolchain: stable` is a channel, not a version pin -- matching release.yml.
-      # The workspace rust-version = "1.100" floor makes cargo error if a runner's
-      # stable ever drifts below it. The action itself is SHA-pinned; see the gate
-      # job for why.
+      # Cargo enforces the workspace rust-version floor on the stable channel.
+      # See the fmt job for the toolchain action's SHA pin.
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
           components: clippy
 
-      # SHA-pinned like every other third-party action here. The trailing comment
-      # records which release the SHA is, so bumping it stays a reviewable diff.
-      #
       # shared-key, not key: release.yml's three check jobs restore this cache
       # on a tag (a tag run can read main's caches, never another tag's), and
       # `key` would fold in this job's id, which they cannot share. rust-cache

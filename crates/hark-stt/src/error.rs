@@ -86,8 +86,6 @@ fn auth_reason(body: &str) -> String {
     for field in ["code", "type"] {
         if let Some(slug) = err.get(field).and_then(|s| s.as_str()) {
             let slug = slug.trim();
-            // A provider can put arbitrary content in these fields too.
-            // Preserve only known diagnostic labels, never an unknown value.
             if matches!(
                 slug,
                 "invalid_api_key"

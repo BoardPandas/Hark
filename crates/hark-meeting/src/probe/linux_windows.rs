@@ -57,6 +57,7 @@ fn client_list(conn: &RustConnection, root: u32, name: &str) -> Option<Vec<u32>>
     if reply.type_ != u32::from(AtomEnum::WINDOW) {
         return None;
     }
+    // x11rb decodes the server's value_len independently of the request limit.
     let windows = reply.value32()?.take(MAX_WINDOWS).collect();
     Some(windows)
 }
@@ -72,7 +73,6 @@ fn enumerate(
         return windows
             .into_iter()
             .filter(|window| seen.insert(*window))
-            .take(MAX_WINDOWS)
             .collect();
     }
     let mut pending = VecDeque::from([(root, 0)]);

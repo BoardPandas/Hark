@@ -72,15 +72,12 @@ pub enum FailStage {
     /// transcribed. Informational: nothing is broken, and the audio after the
     /// user actually let go is whatever the room was doing.
     Abandoned,
-    /// The dictation panicked. Always a bug in Hark, never the user's doing,
-    /// and reported rather than swallowed because the alternative is what this
-    /// replaced: a dead worker thread and an app that sat on "Processing…"
-    /// until it was force-quit.
+    /// The dictation panicked due to a bug in Hark. Reporting it keeps the
+    /// UI from staying on "Processing…" until the user force-quits.
     Internal,
 }
 
-/// What the pipeline tells the UI. Events are advisory: emitting one never
-/// blocks, and no pipeline behavior depends on whether anyone listens.
+/// What the pipeline tells the UI.
 #[derive(Clone)]
 pub enum PipelineEvent {
     /// The chord went down; audio is being captured.

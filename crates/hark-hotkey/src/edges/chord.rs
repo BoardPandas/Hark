@@ -92,14 +92,17 @@ impl PttChord {
     /// Whether this chord is bare system paste (`Ctrl+V` on Windows/Linux,
     /// `Command+V` on macOS) with no extra modifier/key.
     pub fn is_bare_system_paste(&self) -> bool {
-        let has_paste_modifier = self.keys.iter().any(|k| {
+        self.keys.len() == 2 && self.has_paste_modifier() && self.keys.contains(&PttKeyCode::V)
+    }
+
+    fn has_paste_modifier(&self) -> bool {
+        self.keys.iter().any(|k| {
             if cfg!(target_os = "macos") {
                 matches!(k, PttKeyCode::LWin | PttKeyCode::RWin)
             } else {
                 matches!(k, PttKeyCode::LCtrl | PttKeyCode::RCtrl)
             }
-        });
-        self.keys.len() == 2 && has_paste_modifier && self.keys.contains(&PttKeyCode::V)
+        })
     }
 
     /// Whether a paste-last chord is safe to bind.
@@ -129,22 +132,7 @@ impl PttChord {
         {
             return None;
         }
-        let with_shift = self.keys.iter().any(|k| k.is_modifier());
-        if let Some(&key) = self
-            .keys
-            .iter()
-            .find(|k| matches!(k.class(), KeyClass::Typing))
-        {
-            return Some(Rejected::TypesText { key, with_shift });
-        }
-        if let Some(&key) = self
-            .keys
-            .iter()
-            .find(|k| matches!(k.class(), KeyClass::Navigation))
-        {
-            return Some(Rejected::MovesTheCaret { key, with_shift });
-        }
-        None
+        self.typing_or_navigation_rejection()
     }
 
     /// Why this chord cannot be bound, if it cannot.
@@ -167,21 +155,17 @@ impl PttChord {
                 return Some(Rejected::LoneModifier(only));
             }
         }
-        // Hark pastes with Ctrl+V (Command+V on macOS). A chord built on it fights its own
-        // injection — and V only became bindable when the key set opened up.
-        let has_paste_modifier = self.keys.iter().any(|k| {
-            if cfg!(target_os = "macos") {
-                matches!(k, PttKeyCode::LWin | PttKeyCode::RWin)
-            } else {
-                matches!(k, PttKeyCode::LCtrl | PttKeyCode::RCtrl)
-            }
-        });
-        if has_paste_modifier && self.keys.contains(&PttKeyCode::V) {
+        // A chord built on Hark's own Ctrl+V (Command+V on macOS) fights the paste.
+        if self.has_paste_modifier() && self.keys.contains(&PttKeyCode::V) {
             return Some(Rejected::CollidesWithInjection);
         }
         if self.keys.iter().any(|k| k.is_command_modifier()) {
             return None;
         }
+        self.typing_or_navigation_rejection()
+    }
+
+    fn typing_or_navigation_rejection(&self) -> Option<Rejected> {
         // No command modifier, so Shift is the only modifier that can be here,
         // which is why it is the only one worth naming in the message.
         let with_shift = self.keys.iter().any(|k| k.is_modifier());
@@ -251,7 +235,6 @@ mod tests {
     fn parse_is_case_insensitive_and_whitespace_tolerant() {
         assert_eq!(chord(" lctrl + lwin "), chord("LCtrl+LWin"));
         assert_eq!(chord("F13").keys(), &[PttKeyCode::F13]);
-        assert_eq!(chord("altgr").keys(), &[PttKeyCode::RAlt]);
     }
 
     #[test]
@@ -262,14 +245,6 @@ mod tests {
         );
         assert_eq!(PttChord::parse("").unwrap_err(), ChordParseError::Empty);
         assert_eq!(PttChord::parse(" + ").unwrap_err(), ChordParseError::Empty);
-        assert_eq!(
-            PttChord::parse("F0").unwrap_err(),
-            ChordParseError::UnknownKey("F0".to_string())
-        );
-        assert_eq!(
-            PttChord::parse("F25").unwrap_err(),
-            ChordParseError::UnknownKey("F25".to_string())
-        );
     }
 
     #[test]
@@ -281,9 +256,6 @@ mod tests {
         ));
     }
 
-    /// Shift is a *typing* modifier: holding it is how you write a capital, so
-    /// it must not lift a chord out of ordinary typing the way Ctrl/Alt/Win do.
-    /// Without this, Shift+A binds dictation to every capital A you type.
     #[test]
     fn shift_does_not_qualify_a_typing_chord() {
         assert!(matches!(
@@ -336,14 +308,13 @@ mod tests {
                 "{text} should be refused as navigation"
             );
         }
-        // Keys nothing competes for stay bindable alone, as they always were.
+        // Keys nothing competes for are bindable alone.
         for text in ["F13", "CapsLock", "NumLock", "ScrollLock"] {
             assert_eq!(chord(text).rejection(), None, "{text} should be allowed");
         }
     }
 
-    /// Hark pastes with Ctrl+V. Binding push-to-talk to it would have the
-    /// dictation fight its own injection -- newly reachable now that V binds.
+    /// Push-to-talk on Hark's own paste chord would fight the paste.
     #[test]
     fn platform_paste_chord_collides_with_harks_own_paste() {
         let left = if cfg!(target_os = "macos") {
@@ -364,7 +335,7 @@ mod tests {
             chord(right).rejection(),
             Some(Rejected::CollidesWithInjection)
         );
-        // Without Ctrl there is no collision.
+        // Alt alone with V does not trigger system paste.
         assert_eq!(chord("LAlt+V").rejection(), None);
     }
 
@@ -380,7 +351,7 @@ mod tests {
             let c = chord(text);
             // Round-trips through the config form...
             assert_eq!(PttChord::parse(&c.to_string()).unwrap(), c, "{text}");
-            // ...and only the lone bare modifier is refused, as before.
+            // ...and only the lone modifier is refused.
             let expected = if text == "RCtrl" {
                 Some(Rejected::LoneModifier(PttKeyCode::RCtrl))
             } else {
@@ -391,10 +362,25 @@ mod tests {
     }
 
     #[test]
-    fn from_keys_round_trips_through_parse() {
-        let c = PttChord::from_keys(vec![PttKeyCode::LCtrl, PttKeyCode::LWin]);
-        assert_eq!(c.to_string(), "LCtrl+LWin");
-        assert_eq!(PttChord::parse(&c.to_string()).unwrap(), c);
+    fn paste_last_rejects_a_lone_modifier_and_ordinary_typing_or_navigation() {
+        assert_eq!(
+            chord("RCtrl").paste_last_rejection(),
+            Some(Rejected::LoneModifier(PttKeyCode::RCtrl))
+        );
+        assert_eq!(
+            chord("LShift+A").paste_last_rejection(),
+            Some(Rejected::TypesText {
+                key: PttKeyCode::A,
+                with_shift: true
+            })
+        );
+        assert_eq!(
+            chord("Left").paste_last_rejection(),
+            Some(Rejected::MovesTheCaret {
+                key: PttKeyCode::Left,
+                with_shift: false
+            })
+        );
     }
 
     #[test]

@@ -17,7 +17,7 @@
 //! so a deaf one shows (about -96 dBFS is idle).
 
 use hark_audio::window::peak_window_rms;
-use hark_audio::{start_process_loopback, LoopbackTarget};
+use hark_audio::{start_process_loopback, Consumer, LoopbackTarget};
 use hark_meeting::detect::{
     capture_endpoint, root_pid, target_exe, them_source, tree_sessions, Endpoint, ThemSource,
     DEFAULT_APPS,
@@ -27,13 +27,18 @@ use std::time::Duration;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let secs: u64 = args
+    let secs: u32 = args
         .iter()
         .position(|a| a == "--secs")
         .and_then(|i| args.get(i + 1))
         .map(|v| v.parse().expect("--secs N"))
         .unwrap_or(3);
     let levels = !args.iter().any(|a| a == "--no-levels");
+    // Reserve one second for the read within Core Audio's 600-second ring limit.
+    if levels && !(1..600).contains(&secs) {
+        eprintln!("--secs must be between 1 and 599");
+        std::process::exit(2);
+    }
 
     let snapshot = probe::snapshot().expect("capture probe");
     let render = probe::render_snapshot().expect("render probe");
@@ -158,40 +163,40 @@ fn db(x: f32) -> f32 {
     }
 }
 
-/// The loudest 100 ms over `secs` of this microphone, opened by name.
-fn mic_level(name: &str, secs: u64) -> String {
-    match hark_audio::start(10, Some(name.to_string())) {
-        Ok((handle, consumer)) => {
-            std::thread::sleep(Duration::from_secs(secs));
-            let total = consumer.total_written();
-            let samples = consumer
-                .read_range(consumer.oldest_available(), total)
-                .unwrap_or_default();
-            format!(
-                "{:.1} dBFS over {} frames",
-                db(peak_window_rms(&samples, handle.sample_rate(), 100)),
-                samples.len()
-            )
-        }
+fn mic_level(name: &str, secs: u32) -> String {
+    match hark_audio::start(secs + 1, Some(name.to_string())) {
+        Ok((handle, consumer)) => level(handle.sample_rate(), &consumer, secs),
         Err(e) => format!("cannot open ({e})"),
     }
 }
 
-/// The loudest 100 ms over `secs` of one loopback target.
-fn loopback_level(target: LoopbackTarget, secs: u64) -> String {
-    match start_process_loopback(target, 10) {
-        Ok((handle, consumer)) => {
-            std::thread::sleep(Duration::from_secs(secs));
-            let total = consumer.total_written();
-            let samples = consumer
-                .read_range(consumer.oldest_available(), total)
-                .unwrap_or_default();
-            format!(
-                "{:.1} dBFS over {} frames",
-                db(peak_window_rms(&samples, handle.sample_rate(), 100)),
-                samples.len()
-            )
-        }
+fn loopback_level(target: LoopbackTarget, secs: u32) -> String {
+    match start_process_loopback(target, secs + 1) {
+        Ok((handle, consumer)) => level(handle.sample_rate(), &consumer, secs),
         Err(e) => format!("cannot start ({e})"),
     }
+}
+
+/// The loudest 100 ms over the entire measurement, including the first frames.
+fn level(rate: u32, consumer: &Consumer, secs: u32) -> String {
+    std::thread::sleep(Duration::from_secs(u64::from(secs)));
+    match consumer.read_range(0, consumer.total_written()) {
+        Ok(samples) if samples.is_empty() => "no frames received".into(),
+        Ok(samples) => format!(
+            "{:.1} dBFS over {} frames",
+            db(peak_window_rms(&samples, rate, 100)),
+            samples.len()
+        ),
+        Err(e) => format!("cannot read audio ({e})"),
+    }
+}
+
+#[test]
+fn missing_and_overwritten_audio_are_distinct_from_silence() {
+    let (producer, consumer) = hark_audio::ring::ring(4);
+    assert_eq!(level(16_000, &consumer, 0), "no frames received");
+    producer.push(&[0.0; 4]);
+    assert_eq!(level(16_000, &consumer, 0), "-120.0 dBFS over 4 frames");
+    producer.push(&[0.0]);
+    assert!(level(16_000, &consumer, 0).contains("samples already overwritten"));
 }

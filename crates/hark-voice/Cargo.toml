@@ -7,15 +7,11 @@ license.workspace = true
 description = "Hark BYOK voice layer: cleanup voices, prompt assembly, and the OpenAI-compatible chat-completions adapter."
 
 [dependencies]
-# Same reqwest surface as hark-stt; callers pass the process-wide client from
-# hark_stt::shared_client(), which pins the static trust roots.
-# No "multipart" feature: chat-completions is a plain buffered JSON POST.
+# Callers pass the shared client. Requests use pre-serialized JSON bodies.
 reqwest = { version = "0.13", default-features = false, features = [
     "blocking",
     "rustls",
-    "json",
 ] }
-log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

@@ -165,7 +165,7 @@ impl SettingsPage {
             ui.add_space(theme::ROW_GAP);
         }
         if local_available {
-            theme::tip(ui, theme::icons::WAVEFORM, |ui| {
+            theme::tip(ui, |ui| {
                 ui.label(
                     "No paid AI key? Choose on-device. \
                      You can add a cloud provider later in Settings.",

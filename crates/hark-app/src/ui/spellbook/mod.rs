@@ -22,7 +22,7 @@ mod edit;
 use crate::theme;
 use crate::ui::book::{Book, BookView};
 use crate::ui::widgets;
-use edit::{add_alias, add_entry, commit_edit, is_common_word, remove_alias, undo_add, Added};
+use edit::{add_alias, add_entry, commit_edit, is_common_word, undo_add, Added};
 use egui::text::{CCursor, CCursorRange};
 use egui::{Id, Key, RichText, TextEdit, Ui};
 use hark_config::SpellbookEntry;
@@ -31,6 +31,7 @@ fn view_id() -> Id {
     Id::unique("hark-spellbook-view-v1")
 }
 
+#[derive(Default)]
 pub struct SpellbookPage {
     add: String,
     /// Misheard spelling to store alongside the term being added. Filled by a
@@ -60,21 +61,7 @@ pub struct SpellbookPage {
 
 impl SpellbookPage {
     pub fn new() -> Self {
-        SpellbookPage {
-            add: String::new(),
-            add_alias: String::new(),
-            add_advanced: false,
-            edit: None,
-            edit_needs_focus: false,
-            expanded: None,
-            new_alias: String::new(),
-            notice: None,
-            primed_from: None,
-            add_needs_focus: false,
-            last_added: None,
-            return_to_history: false,
-            book: Book::default(),
-        }
+        Self::default()
     }
 
     pub fn set_notice(&mut self, notice: Option<String>) {
@@ -84,11 +71,7 @@ impl SpellbookPage {
     /// Arrive from a History selection: the misheard span becomes an **alias**
     /// and the term field waits for the correct spelling.
     ///
-    /// This is what aliases were added for. Without them the handoff could only
-    /// prefill the term with "Al Drazi" -- the spelling the provider got
-    /// *wrong* -- and the user had to type over it, throwing the misheard form
-    /// away. Now both are kept: the term is what gets injected, the alias is
-    /// what gets recognised, and the user types the one thing Hark cannot know.
+    /// Hark recognizes the alias and injects the term the user supplies.
     pub fn prime_add(&mut self, heard: String) {
         self.add.clear();
         self.add_alias = heard.clone();
@@ -140,12 +123,7 @@ impl SpellbookPage {
         changed |= self.undo_row(ui, entries);
 
         if let Some(error) = &self.notice {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    theme::icon_text(theme::icons::WARNING).color(theme::danger(ui.visuals())),
-                );
-                ui.label(RichText::new(error).small());
-            });
+            widgets::inline_error(ui, error);
         }
         ui.add_space(8.0);
 
@@ -351,7 +329,6 @@ impl SpellbookPage {
                             changed |= self.edit_term(ui, entries, width);
                             return;
                         }
-                        // A flat, full-row button: click to edit in place.
                         if ui
                             .add(
                                 egui::Button::new(
@@ -410,7 +387,6 @@ impl SpellbookPage {
                     if self.expanded == Some(index) {
                         changed |= self.alias_editor(ui, entries, index);
                     }
-                    // Nocturne fading rule under each term row.
                     theme::fading_rule(ui, theme::ROW_GAP);
                 }
             });
@@ -460,12 +436,13 @@ impl SpellbookPage {
             });
             alias_warning(ui, new_alias);
             if submit {
-                changed |= add_alias(entries, index, new_alias);
+                changed |= add_alias(&mut entries[index], new_alias);
                 new_alias.clear();
             }
         });
         if let Some(i) = remove {
-            changed |= remove_alias(entries, index, i);
+            entries[index].aliases.remove(i);
+            changed = true;
         }
         changed
     }

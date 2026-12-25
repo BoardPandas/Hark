@@ -6,6 +6,31 @@
 use crate::theme;
 use egui::{Id, Key, Modal, RichText, Ui};
 
+pub fn caption(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(RichText::new(text).small().weak());
+}
+
+pub fn small_warning(ui: &mut Ui, text: impl Into<String>) {
+    ui.label(
+        RichText::new(text)
+            .small()
+            .color(theme::warning(ui.visuals())),
+    );
+}
+
+pub fn inline_error(ui: &mut Ui, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(theme::icon_text(theme::icons::WARNING).color(theme::danger(ui.visuals())));
+        ui.label(RichText::new(text).small());
+    });
+}
+
+pub fn icon_button(ui: &mut Ui, glyph: &str, label: &str) -> egui::Response {
+    let response = ui.button(theme::icon_label_job(ui.style(), glyph, label));
+    theme::focus_ring(ui, &response);
+    response
+}
+
 /// Centered panel state: icon, one-line title, weak caption. Serves empty,
 /// gated, and error states alike (the icon and copy carry the difference).
 pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, caption: &str) {
@@ -71,7 +96,6 @@ impl Confirm {
                 ui.add_space(2.0);
                 ui.label(RichText::new(&self.body).weak());
                 ui.add_space(theme::SECTION_GAP);
-                // Right-aligned actions: secondary Cancel + danger-outlined confirm.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add(theme::danger_button(ui.visuals(), &self.action))
@@ -88,11 +112,12 @@ impl Confirm {
                         outcome = Some(false);
                     }
                 });
+                // Escape wins even if the destructive button fired in this frame.
                 if ui.input(|i| i.key_pressed(Key::Escape)) {
                     outcome = Some(false);
                 }
             });
-        // Backdrop click (and Esc, when the Modal consumed it first).
+        // A backdrop click also cancels.
         if outcome.is_none() && modal.should_close() {
             outcome = Some(false);
         }

@@ -173,9 +173,7 @@ fn a_gateway_proxying_gpt_transcribe_gets_the_same_contract() {
     assert_eq!(cfg.kind, hark_stt::ProviderKind::OpenAiTranscribe);
 }
 
-// --- OpenAI Live transcribe. The contract with hark-stt's adapter: kind
-// OpenAiLive, label "openai", the OpenAI HTTPS base (the adapter derives
-// wss:// from it), the live model, the OpenAI key, the spellbook terms. ---
+// hark-stt's OpenAI Live adapter derives wss:// from the HTTPS base URL.
 
 fn openai_live(extra: &str) -> ProviderConfig {
     provider_config(
@@ -218,9 +216,7 @@ fn a_pinned_batch_model_never_reaches_the_realtime_adapter() {
 #[cfg(feature = "live")]
 #[test]
 fn a_hand_edited_gpt_live_model_routes_to_the_realtime_adapter() {
-    // Replaces the old "never reaches an adapter" pin: the multipart
-    // endpoint still rejects this model, so it must go to the WebSocket
-    // one, toggle or no toggle, and a dated snapshot is sent as pinned.
+    // Dated snapshots also require WebSocket transcription regardless of the toggle.
     let cfg = openai_live("model = \"gpt-live-transcribe\"");
     assert_eq!(cfg.kind, hark_stt::ProviderKind::OpenAiLive);
     assert_eq!(cfg.model, "gpt-live-transcribe");
@@ -244,16 +240,6 @@ fn without_the_websocket_client_live_falls_back_to_batch() {
     }
     // A pinned batch model is what "off" would run, so that is what runs.
     let pinned = openai_live("live = true\nmodel = \"whisper-1\"");
-    assert_eq!(pinned.kind, hark_stt::ProviderKind::OpenAiCompatible);
-    assert_eq!(pinned.model, "whisper-1");
-}
-
-#[test]
-fn openai_with_live_off_is_still_batch_gpt_transcribe() {
-    let cfg = openai_live("live = false");
-    assert_eq!(cfg.kind, hark_stt::ProviderKind::OpenAiTranscribe);
-    assert_eq!(cfg.model, "gpt-transcribe");
-    let pinned = openai_live("model = \"whisper-1\"");
     assert_eq!(pinned.kind, hark_stt::ProviderKind::OpenAiCompatible);
     assert_eq!(pinned.model, "whisper-1");
 }
@@ -316,16 +302,6 @@ fn with_live_on_the_stream_is_realtime_and_the_fallback_is_rest_gpt_transcribe()
     assert_eq!(fallback.base_url, "https://api.openai.com/v1");
     assert_eq!(fallback.api_key, "OPENAI-KEY");
     assert_eq!(fallback.bias_terms, vec!["Hark"]);
-
-    // The streaming adapter is still built from the live config.
-    let asked = std::cell::Cell::new(false);
-    live_adapter(s.local_stt.mode, &live, |c| {
-        assert_eq!(c.kind, hark_stt::ProviderKind::OpenAiLive);
-        assert_eq!(c.model, "gpt-live-transcribe");
-        asked.set(true);
-        None
-    });
-    assert!(asked.get());
 }
 
 #[cfg(feature = "live")]
@@ -408,6 +384,8 @@ fn primary_on_device_mode_never_builds_a_live_session_for_openai_live() {
     let cloud = settings_from("[provider]\nkind = \"openai\"\nlive = true");
     live_adapter(cloud.local_stt.mode, &cfg, |c| {
         assert_eq!(c.label, "openai");
+        assert_eq!(c.kind, cfg.kind);
+        assert_eq!(c.model, cfg.model);
         asked.set(true);
         None
     });

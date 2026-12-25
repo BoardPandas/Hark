@@ -20,12 +20,6 @@ fn person(r: &Roster, key: SpeakerKey) -> Person {
 }
 
 #[test]
-fn the_menu_lists_me_then_people_in_slot_order_merged_by_name() {
-    let labels: Vec<String> = roster().people().into_iter().map(|p| p.label).collect();
-    assert_eq!(labels, ["Me", "sam", "Speaker 2"]);
-}
-
-#[test]
 fn choosing_the_transcribed_speaker_clears_the_override() {
     let r = roster();
     let me = SpeakerKey::Me;
@@ -112,13 +106,13 @@ fn lines_outside_the_visible_area_keep_their_space_but_are_not_laid_out() {
             start_ms: i * 1_000,
             text: format!("line {i}"),
             speaker_override: None,
-            ..template_clone(&template)
+            ..template
         })
         .collect();
     let roster = crate::storage::meetings::roster_of(&detail);
     let ctx = egui::Context::default();
     crate::theme::apply(&ctx);
-    let mut view = TranscriptView::new();
+    let mut view = TranscriptView::default();
     let input = || egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
@@ -152,18 +146,6 @@ fn lines_outside_the_visible_area_keep_their_space_but_are_not_laid_out() {
     );
 }
 
-fn template_clone(s: &hark_store::StoredSegment) -> hark_store::StoredSegment {
-    hark_store::StoredSegment {
-        id: s.id,
-        start_ms: s.start_ms,
-        end_ms: s.end_ms,
-        channel: s.channel,
-        speaker: s.speaker,
-        speaker_override: s.speaker_override.clone(),
-        text: s.text.clone(),
-    }
-}
-
 fn key(key: egui::Key) -> egui::Event {
     egui::Event::Key {
         key,
@@ -182,7 +164,7 @@ fn the_speaker_menu_works_from_the_keyboard() {
     let roster = crate::storage::meetings::roster_of(&detail);
     let ctx = egui::Context::default();
     crate::theme::apply(&ctx);
-    let mut view = TranscriptView::new();
+    let mut view = TranscriptView::default();
     let mut frame = |events: Vec<egui::Event>| {
         let input = egui::RawInput {
             events,
@@ -217,7 +199,7 @@ fn the_speaker_menu_works_from_the_keyboard() {
 #[test]
 fn six_gemini_windows_of_three_speakers_stay_usable() {
     let mut detail = detail();
-    let template = template_clone(&detail.segments[1]);
+    let template = &detail.segments[1];
     detail.segments = (0..18u32)
         .map(|n| {
             let (window, speaker) = (n / 3, n % 3);
@@ -226,7 +208,8 @@ fn six_gemini_windows_of_three_speakers_stay_usable() {
                 start_ms: i64::from(n) * 100_000,
                 speaker: Some(0x8000_0000 | (window << 10) | speaker),
                 text: format!("window line {n}"),
-                ..template_clone(&template)
+                speaker_override: None,
+                ..*template
             }
         })
         .collect();
@@ -243,8 +226,8 @@ fn six_gemini_windows_of_three_speakers_stay_usable() {
         .all(|p| theme::speaker_hue(p.slot) != theme::Hue::Blue));
     let ctx = egui::Context::default();
     crate::theme::apply(&ctx);
-    let mut view = TranscriptView::new();
-    let mut card = super::super::speakers::SpeakersCard::new();
+    let mut view = TranscriptView::default();
+    let mut card = super::super::speakers::SpeakersCard::default();
     let mut out = ctx.run_ui(Default::default(), |ui| {
         card.show(ui, &roster, &detail.speakers);
         view.show(ui, &detail, &roster);
@@ -272,7 +255,7 @@ fn the_transcript_renders_names_beside_every_rule_in_every_palette() {
         let ctx = egui::Context::default();
         crate::theme::apply(&ctx);
         crate::theme::set_appearance(&ctx, appearance);
-        let mut view = TranscriptView::new();
+        let mut view = TranscriptView::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             assert!(view.show(ui, &detail, &roster).is_none());
         });

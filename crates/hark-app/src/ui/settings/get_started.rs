@@ -2,9 +2,8 @@
 //! engine is set up is read from the draft's mode, never stored here, so the
 //! Speech to text card's toggle and callout can change it during Configure.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
-    #[default]
     Choose,
     Configure,
     Permissions,

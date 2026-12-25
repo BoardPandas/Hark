@@ -26,20 +26,15 @@
 //!
 //! Window titles are read in memory to test for a meeting marker and never
 //! stored, returned or logged.
-//!
-//! The `probe` facade dispatches to this on Windows, `linux.rs` on Linux,
-//! and `mac.rs` on macOS.
 
 use crate::detect::{
     title_has_meeting_marker, Endpoint, MicApp, MicUse, Proc, RenderSession, RenderSnapshot,
     Snapshot, BROWSERS,
 };
 use std::io;
-use windows::core::{Interface, BOOL, PWSTR};
+use windows::core::{Interface, Owned, BOOL, PWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, HANDLE, HWND, LPARAM, RPC_E_CHANGED_MODE,
-};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HANDLE, HWND, LPARAM, RPC_E_CHANGED_MODE};
 use windows::Win32::Media::Audio::{
     eCapture, eCommunications, eConsole, eRender, AudioSessionStateActive, EDataFlow, ERole,
     IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
@@ -59,18 +54,6 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
 };
-
-/// Closes a Win32 handle on drop.
-struct Owned(HANDLE);
-
-impl Drop for Owned {
-    fn drop(&mut self) {
-        // SAFETY: we own the handle; a failure means it is already gone.
-        unsafe {
-            let _ = CloseHandle(self.0);
-        }
-    }
-}
 
 /// COM for the calling thread, for one snapshot. Bind it before any COM
 /// interface in a scope, so it drops (CoUninitialize) after all of them.
@@ -271,21 +254,21 @@ fn app_of(pid: u32) -> Option<MicApp> {
     // SAFETY: query-only access to another process; the handle is closed by
     // `Owned`.
     let process =
-        Owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+        unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?) };
     if let Some(family) = package_family(&process) {
         return Some(MicApp::Packaged(family));
     }
     image_path(&process).map(MicApp::Desktop)
 }
 
-fn package_family(process: &Owned) -> Option<String> {
+fn package_family(process: &Owned<HANDLE>) -> Option<String> {
     // A family name is at most 64 + 1 + 13 characters plus the terminator.
     let mut buf = [0u16; 128];
     let mut len = buf.len() as u32;
     // SAFETY: `len` carries the buffer's capacity; the call writes at most
     // that many UTF-16 units, terminator included, and stores the count.
     let status =
-        unsafe { GetPackageFamilyName(process.0, &mut len, Some(PWSTR(buf.as_mut_ptr()))) };
+        unsafe { GetPackageFamilyName(**process, &mut len, Some(PWSTR(buf.as_mut_ptr()))) };
     // APPMODEL_ERROR_NO_PACKAGE for an ordinary desktop process.
     if status != ERROR_SUCCESS {
         return None;
@@ -294,13 +277,13 @@ fn package_family(process: &Owned) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len]))
 }
 
-fn image_path(process: &Owned) -> Option<String> {
+fn image_path(process: &Owned<HANDLE>) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: the buffer outlives the call and `len` carries its capacity.
     unsafe {
         QueryFullProcessImageNameW(
-            process.0,
+            **process,
             PROCESS_NAME_WIN32,
             PWSTR(buf.as_mut_ptr()),
             &mut len,
@@ -356,22 +339,21 @@ fn exe_name_of(pid: u32) -> Option<String> {
     // SAFETY: query-only access to another process; the handle is closed
     // by `Owned`.
     let process =
-        Owned(unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?);
+        unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?) };
     image_path(&process).map(|path| MicApp::Desktop(path).id())
 }
 
-/// Every running process, for [`crate::detect::root_pid`].
 pub fn processes() -> io::Result<Vec<Proc>> {
     // SAFETY: a ToolHelp snapshot this function owns and closes; the
     // entry struct is ours and carries its own size as the API requires.
     unsafe {
-        let snap = Owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
+        let snap = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
         let mut entry = PROCESSENTRY32W {
             dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
         let mut procs = Vec::new();
-        let mut more = Process32FirstW(snap.0, &mut entry).is_ok();
+        let mut more = Process32FirstW(*snap, &mut entry).is_ok();
         while more {
             let name = &entry.szExeFile;
             let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
@@ -380,7 +362,7 @@ pub fn processes() -> io::Result<Vec<Proc>> {
                 parent: entry.th32ParentProcessID,
                 exe: String::from_utf16_lossy(&name[..len]),
             });
-            more = Process32NextW(snap.0, &mut entry).is_ok();
+            more = Process32NextW(*snap, &mut entry).is_ok();
         }
         Ok(procs)
     }
