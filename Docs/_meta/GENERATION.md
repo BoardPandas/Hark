@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Live transcript measured rows (0.74.67, 2026-12-25)
+
+- Reviewed over `a4793bd`: `crates/hark-app/src/ui/meetings/{mod,transcript,rows,live}.rs` and `crates/hark-app/src/ui/meetings/live/tests.rs`.
+- Updated `features/MEETINGS.md`. The global baseline remains `784272c`.
+
 ## Off-UI-thread search (0.74.66, 2026-12-25)
 
 - Reviewed over `efde04f`: `crates/hark-store/src/{lib,meetings,search}.rs`, `crates/hark-store/tests/search.rs`, `crates/hark-app/src/storage/{mod,search,search_tests}.rs`, `crates/hark-app/src/ui/{mod,live_search}.rs`, `crates/hark-app/src/ui/history/{mod,search_tests}.rs`, and `crates/hark-app/src/ui/meetings/{mod,search_tests}.rs`.
