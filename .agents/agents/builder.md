@@ -37,6 +37,8 @@ git status --short                 # a clean tree you did not expect is the warn
 git log --oneline -1               # the commit your worktree branched from
 ```
 
+Then run `bash scripts/seed-target.sh` before your first `cargo` command. Your worktree starts with an empty `target/`, and this copies in the compiled dependencies that would otherwise all be rebuilt.
+
 If the brief describes changes you cannot find, say so and stop rather than reporting success against stale files. (LL-G `kb/claude-code/worktree-agents-miss-uncommitted-work.md`)
 
 ## Behavior
