@@ -546,3 +546,92 @@ fn stray_plaintext_healing_and_dual_read_rotation_compose_cleanly() {
     assert_eq!(entries[0].final_text, "stray plain");
     assert_eq!(entries[1].final_text, "old key row");
 }
+
+/// Names of the partial indexes behind the startup plaintext check.
+fn plaintext_indexes(conn: &rusqlite::Connection) -> Vec<String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT name FROM sqlite_master \
+             WHERE type = 'index' AND name GLOB 'idx_*_plaintext' ORDER BY name",
+        )
+        .unwrap();
+    let names = stmt
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    names
+}
+
+const PLANT_ENTRY: &str = "INSERT INTO entries (ts_ms, raw_text, final_text, voice, \
+     stt_provider, stt_model, stt_ms, total_ms) \
+     VALUES (2000, 'PLANTED_RAW', 'PLANTED_FINAL', 'v', 'p', 'm', 1, 1)";
+
+#[test]
+fn plaintext_indexes_are_added_without_a_schema_version_older_builds_would_refuse() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hark.db");
+    let key = ring();
+    drop(Store::open_encrypted(&db_path, &key).unwrap());
+
+    // A database as 0.74.12 leaves it: same version, no plaintext indexes,
+    // here with a plaintext row an even older build added.
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let names = plaintext_indexes(&conn);
+    assert_eq!(names.len(), 4);
+    for name in &names {
+        conn.execute_batch(&format!("DROP INDEX {name}")).unwrap();
+    }
+    conn.execute(PLANT_ENTRY, []).unwrap();
+
+    let store = Store::open_encrypted(&db_path, &key).unwrap();
+    assert_eq!(
+        store.entries(None, 1, 0).unwrap()[0].raw_text,
+        "PLANTED_RAW"
+    );
+    assert_eq!(plaintext_indexes(&conn), names);
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+}
+
+#[test]
+fn a_blocked_index_build_never_skips_the_plaintext_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hark.db");
+    let key = ring();
+    drop(Store::open_encrypted(&db_path, &key).unwrap());
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    for name in plaintext_indexes(&conn) {
+        conn.execute_batch(&format!("DROP INDEX {name}")).unwrap();
+    }
+    conn.execute(PLANT_ENTRY, []).unwrap();
+
+    // Another writer holds the lock, so neither the index build nor the repair
+    // can run. The scan still finds the row, and the open fails rather than
+    // carry on with plaintext in the database.
+    conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(matches!(
+        Store::open_encrypted(&db_path, &key),
+        Err(StoreError::Db(_))
+    ));
+    assert!(plaintext_indexes(&conn).is_empty());
+    conn.execute_batch("COMMIT").unwrap();
+
+    let store = Store::open_encrypted(&db_path, &key).unwrap();
+    assert_eq!(
+        store.entries(None, 1, 0).unwrap()[0].raw_text,
+        "PLANTED_RAW"
+    );
+    assert_eq!(plaintext_indexes(&conn).len(), 4);
+    let stored: String = conn
+        .query_row("SELECT raw_text FROM entries", [], |r| r.get(0))
+        .unwrap();
+    assert!(KeyRing::is_encrypted(&stored));
+}

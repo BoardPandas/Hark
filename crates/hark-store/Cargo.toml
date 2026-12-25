@@ -12,6 +12,7 @@ hark-crypto = { path = "../hark-crypto" }
 # either target OS, which matters for a self-contained desktop binary.
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 thiserror = "2"
+log = "0.4"
 jiff = "1"
 
 [dev-dependencies]

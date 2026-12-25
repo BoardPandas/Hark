@@ -12,7 +12,8 @@
 
 use crate::StoreError;
 use hark_crypto::aead::{KeyRing, ENVELOPE_PREFIX};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use std::time::Duration;
 
 pub(crate) const AAD_META_VERIFY: &[u8] = b"hark-store:v1:meta.key_verify";
 pub(crate) const AAD_ENTRIES_RAW: &[u8] = b"hark-store:v1:entries.raw_text";
@@ -135,6 +136,7 @@ pub(crate) fn ensure_encrypted(
             if plain != KEY_CHECK_SENTINEL {
                 return Err(StoreError::Crypto(hark_crypto::CryptoError::Decrypt));
             }
+            try_ensure_plaintext_indexes(conn)?;
             let healed = encrypt_unencrypted_rows(conn, ring)?;
             if used_legacy {
                 rotate_all_rows(conn, ring)?;
@@ -149,6 +151,7 @@ pub(crate) fn ensure_encrypted(
         ))),
         None => {
             migrate_plaintext_to_encrypted(conn, ring)?;
+            try_ensure_plaintext_indexes(conn)?;
             if file_backed {
                 purge_freelist(conn)?;
             }
@@ -252,27 +255,145 @@ fn migrate_plaintext_to_encrypted(conn: &mut Connection, ring: &KeyRing) -> Resu
     Ok(())
 }
 
-/// Fast read-only check for any plaintext cells (missing the `hark:enc:v1:`
+/// The encrypted columns of one table, and the partial index that lists the
+/// rows where any of them lacks the envelope prefix.
+struct PlaintextCheck {
+    table: &'static str,
+    index: &'static str,
+    columns: &'static [&'static str],
+}
+
+/// Every content column that must hold an envelope. A new encrypted column
+/// belongs here and in [`encrypt_unencrypted_rows`].
+const PLAINTEXT_CHECKS: [PlaintextCheck; 4] = [
+    PlaintextCheck {
+        table: "entries",
+        index: "idx_entries_plaintext",
+        columns: &["raw_text", "final_text", "invocation"],
+    },
+    PlaintextCheck {
+        table: "meetings",
+        index: "idx_meetings_plaintext",
+        columns: &["title", "notes_json"],
+    },
+    PlaintextCheck {
+        table: "meeting_segments",
+        index: "idx_meeting_segments_plaintext",
+        columns: &["text"],
+    },
+    PlaintextCheck {
+        table: "meeting_speaker_names",
+        index: "idx_meeting_speaker_names_plaintext",
+        columns: &["display_name"],
+    },
+];
+
+impl PlaintextCheck {
+    /// True for a row holding plaintext. The prefix is a literal because
+    /// SQLite rejects bound parameters in an index and cannot match a bound
+    /// one to it. A NULL cell compares as NULL, so it never matches.
+    fn predicate(&self) -> String {
+        let prefix_len = ENVELOPE_PREFIX.chars().count();
+        self.columns
+            .iter()
+            .map(|column| format!("substr({column}, 1, {prefix_len}) != '{ENVELOPE_PREFIX}'"))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    }
+
+    /// The key is the constant 1, so the index holds rowids and no row data.
+    fn create_index_sql(&self) -> String {
+        format!(
+            "CREATE INDEX {} ON {}(1) WHERE {}",
+            self.index,
+            self.table,
+            self.predicate()
+        )
+    }
+
+    /// Whether the index exists with exactly this build's definition. A
+    /// same-named index with another predicate could miss plaintext.
+    fn index_is_current(&self, conn: &Connection) -> Result<bool, StoreError> {
+        let sql: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                params![self.index],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(sql.is_some_and(|sql| sql == self.create_index_sql()))
+    }
+
+    /// `INDEXED BY` makes SQLite fail rather than quietly scan the table.
+    fn exists_sql(&self, indexed: bool) -> String {
+        let hint = if indexed {
+            format!(" INDEXED BY {}", self.index)
+        } else {
+            String::new()
+        };
+        format!(
+            "SELECT EXISTS(SELECT 1 FROM {}{hint} WHERE {})",
+            self.table,
+            self.predicate()
+        )
+    }
+}
+
+/// Create the plaintext indexes if any is missing or differs, all in one
+/// transaction. SQLite then maintains them on every write by any build, so a
+/// row written by an older Hark is listed the moment it is committed.
+///
+/// Not a numbered migration on purpose: builds from 0.74.3 on refuse a
+/// `user_version` above their own, so bumping it for an optimisation would
+/// lock out anyone who rolls back. Older builds ignore the extra indexes.
+fn ensure_plaintext_indexes(conn: &mut Connection) -> Result<(), StoreError> {
+    if plaintext_indexes_are_current(conn)? {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for check in &PLAINTEXT_CHECKS {
+        if !check.index_is_current(&tx)? {
+            tx.execute_batch(&format!(
+                "DROP INDEX IF EXISTS {}; {};",
+                check.index,
+                check.create_index_sql()
+            ))?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn plaintext_indexes_are_current(conn: &Connection) -> Result<bool, StoreError> {
+    for check in &PLAINTEXT_CHECKS {
+        if !check.index_is_current(conn)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// [`ensure_plaintext_indexes`], tolerating failure (a locked database, a full
+/// disk): [`has_unencrypted_rows`] then scans the tables instead, which is
+/// slower but finds the same rows, and the next open tries again. Does not
+/// wait for a lock, because this runs before the window appears.
+fn try_ensure_plaintext_indexes(conn: &mut Connection) -> Result<(), StoreError> {
+    conn.busy_timeout(Duration::ZERO)?;
+    let built = ensure_plaintext_indexes(conn);
+    conn.busy_timeout(crate::BUSY_TIMEOUT)?;
+    if let Err(e) = built {
+        log::warn!("storage: plaintext check indexes not built, scanning instead: {e}");
+    }
+    Ok(())
+}
+
+/// Read-only check for any plaintext cells (missing the `hark:enc:v1:`
 /// envelope prefix) or legacy plaintext shadow tables left behind when a
 /// pre-encryption build (`<= 0.72`) opened an already-migrated database.
 fn has_unencrypted_rows(conn: &Connection) -> Result<bool, StoreError> {
-    let prefix = ENVELOPE_PREFIX;
-    let prefix_len = prefix.chars().count() as i64;
-    let prefixed_checks = [
-        "SELECT EXISTS(SELECT 1 FROM entries \
-         WHERE substr(raw_text, 1, ?1) != ?2 \
-            OR substr(final_text, 1, ?1) != ?2 \
-            OR (invocation IS NOT NULL AND substr(invocation, 1, ?1) != ?2))",
-        "SELECT EXISTS(SELECT 1 FROM meetings \
-         WHERE (title IS NOT NULL AND substr(title, 1, ?1) != ?2) \
-            OR (notes_json IS NOT NULL AND substr(notes_json, 1, ?1) != ?2))",
-        "SELECT EXISTS(SELECT 1 FROM meeting_segments \
-         WHERE substr(text, 1, ?1) != ?2)",
-        "SELECT EXISTS(SELECT 1 FROM meeting_speaker_names \
-         WHERE substr(display_name, 1, ?1) != ?2)",
-    ];
-    for sql in prefixed_checks {
-        let found: i64 = conn.query_row(sql, params![prefix_len, prefix], |r| r.get(0))?;
+    for check in &PLAINTEXT_CHECKS {
+        let sql = check.exists_sql(check.index_is_current(conn)?);
+        let found: i64 = conn.query_row(&sql, [], |r| r.get(0))?;
         if found != 0 {
             return Ok(true);
         }
@@ -560,4 +681,129 @@ fn write_meta(tx: &rusqlite::Transaction<'_>, ring: &KeyRing) -> Result<(), Stor
 fn purge_freelist(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Store;
+    use hark_crypto::MasterKey;
+
+    fn ring() -> KeyRing {
+        KeyRing::from_master_keys(&MasterKey::generate().unwrap(), &[]).unwrap()
+    }
+
+    fn query_plan(conn: &Connection, sql: &str) -> String {
+        let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+        let steps = stmt
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        steps.join("; ")
+    }
+
+    /// One plaintext write per covered column, onto an encrypted row.
+    const PLANTS: [&str; 7] = [
+        "UPDATE entries SET raw_text = 'PLANTED'",
+        "UPDATE entries SET final_text = 'PLANTED'",
+        "UPDATE entries SET invocation = 'PLANTED'",
+        "UPDATE meetings SET title = 'PLANTED'",
+        "UPDATE meetings SET notes_json = 'PLANTED'",
+        "UPDATE meeting_segments SET text = 'PLANTED'",
+        "UPDATE meeting_speaker_names SET display_name = 'PLANTED'",
+    ];
+
+    fn seeded(ring: &KeyRing) -> Store {
+        let store = Store::open_in_memory_encrypted(ring).unwrap();
+        let enc = |aad: &[u8]| ring.encrypt_str("secret", aad).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO entries (ts_ms, raw_text, final_text, voice, stt_provider, \
+                 stt_model, stt_ms, total_ms) VALUES (1, ?1, ?2, 'v', 'p', 'm', 1, 1)",
+                params![enc(AAD_ENTRIES_RAW), enc(AAD_ENTRIES_FINAL)],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO meetings (id, started_ms, trigger, stt_provider) \
+                 VALUES ('m1', 1, 'manual', 'p');",
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO meeting_segments (meeting_id, start_ms, end_ms, channel, text) \
+                 VALUES ('m1', 0, 1, 0, ?1)",
+                params![enc(&aad_segment_text("m1"))],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO meeting_speaker_names (meeting_id, speaker_key, display_name) \
+                 VALUES ('m1', 'me', ?1)",
+                params![enc(&aad_speaker_name("m1", "me"))],
+            )
+            .unwrap();
+        store
+    }
+
+    #[test]
+    fn plaintext_check_reads_only_the_partial_indexes() {
+        let store = Store::open_in_memory_encrypted(&ring()).unwrap();
+        for check in &PLAINTEXT_CHECKS {
+            assert!(check.index_is_current(&store.conn).unwrap());
+            let plan = query_plan(&store.conn, &check.exists_sql(true));
+            assert!(
+                plan.contains(&format!("USING INDEX {}", check.index))
+                    || plan.contains(&format!("USING COVERING INDEX {}", check.index)),
+                "{}: {plan}",
+                check.table
+            );
+        }
+    }
+
+    #[test]
+    fn plaintext_in_any_covered_column_is_found_and_encrypted() {
+        let ring = ring();
+        for indexed in [true, false] {
+            for plant in PLANTS {
+                let mut store = seeded(&ring);
+                if !indexed {
+                    for check in &PLAINTEXT_CHECKS {
+                        store
+                            .conn
+                            .execute_batch(&format!("DROP INDEX {}", check.index))
+                            .unwrap();
+                    }
+                }
+                assert!(!has_unencrypted_rows(&store.conn).unwrap(), "{plant}");
+                assert_eq!(store.conn.execute(plant, []).unwrap(), 1);
+                assert!(has_unencrypted_rows(&store.conn).unwrap(), "{plant}");
+                assert!(encrypt_unencrypted_rows(&mut store.conn, &ring).unwrap());
+                assert!(!has_unencrypted_rows(&store.conn).unwrap(), "{plant}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_same_named_index_with_another_definition_is_not_trusted() {
+        let ring = ring();
+        let mut store = seeded(&ring);
+        store
+            .conn
+            .execute_batch(
+                "DROP INDEX idx_entries_plaintext; \
+                 CREATE INDEX idx_entries_plaintext ON entries(1) WHERE id < 0; \
+                 UPDATE entries SET raw_text = 'PLANTED';",
+            )
+            .unwrap();
+        assert!(has_unencrypted_rows(&store.conn).unwrap());
+        ensure_plaintext_indexes(&mut store.conn).unwrap();
+        assert!(plaintext_indexes_are_current(&store.conn).unwrap());
+        assert!(has_unencrypted_rows(&store.conn).unwrap());
+    }
 }

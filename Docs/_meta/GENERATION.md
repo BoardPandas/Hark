@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Startup plaintext scan indexes (0.74.62, 2026-12-25)
+
+- Reviewed over `06f61dd`: `crates/hark-store/Cargo.toml`, `crates/hark-store/src/crypto.rs`, and `crates/hark-store/tests/encryption.rs`.
+- Updated `core/DATA_STORAGE.md`. The global baseline remains `784272c`.
+
 ## Buffered WAV exports (0.74.61, 2026-12-25)
 
 - Reviewed over `b96459c`: `crates/hark-audio/src/mp3.rs`, `crates/hark-audio/src/mp3/excerpt.rs`, `crates/hark-audio/src/mp3/tests.rs`, and `crates/hark-audio/tests/wav_export_io.rs`.

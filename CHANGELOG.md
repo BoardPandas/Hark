@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.62] - 2026-12-25
+
+### Changed
+
+- Hark opens large histories faster at launch. The check that finds and encrypts any unencrypted text left by an older version no longer reads the whole database each time. With a small history you will not notice a difference. The first launch after updating does one last full read. The same text is still found and encrypted, and you can still go back to an earlier version.
+
 ## [0.74.61] - 2026-12-25
 
 ### Fixed
