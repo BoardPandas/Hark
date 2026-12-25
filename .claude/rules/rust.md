@@ -35,3 +35,11 @@ Loads whenever Rust source is touched. Full context: root `CLAUDE.md`, [`tasks/p
 - `cargo fmt` + `cargo clippy --all-targets -- -D warnings` clean before done.
 - **`rustup update stable` first, or a clean local clippy proves nothing.** CI pins the *action* by SHA but installs whatever stable is current, so a local toolchain even a few weeks behind silently lacks that release's new lints. This has already shipped a red build once (0.35.5: `clippy::manual_as_chunks` fired on 1.98.0 and not on 1.97.0). The `rust-version = "1.100"` floor is the MSRV, not the version to develop on.
 - Past ~500 lines, look for a seam worth splitting on — it is a smell, not a cap. Lookup tables (`hark-hotkey/src/keycode.rs`, `known.rs`) are exempt, and no file should ever be compressed just to get under the number.
+
+## Waiting on slow commands
+
+Agents here spent 43% to 67% of their time waiting on tools (measured 2026-11-09 to 2026-12-24). Most of the avoidable part was one habit: running something slow in the foreground.
+
+- **Run anything over about 20 seconds in the background** (`run_in_background: true` in Claude Code): cargo builds and tests, big downloads, long scripts. Keep working; you are told when it ends, so do not `sleep` for it.
+- **Never send a quick read after a slow command in the same message.** It waits for the slow one: 61 of 65 did, for 7,010 seconds in total. Start the slow one in the background first.
+- **Never watch CI in the foreground.** Two `gh run watch` calls blocked one session for 872 seconds. Use `watch_pull_request` for a PR if you have it; otherwise watch in the background.

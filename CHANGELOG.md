@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.45] - 2026-12-24
+
+### Changed
+
+- Agent instructions only: coding agents now run slow commands and CI watches in the background instead of waiting on them. The app is the same as 0.74.44.
+
 ## [0.74.44] - 2026-12-24
 
 ### Changed
