@@ -144,7 +144,7 @@ npm run check:claude
 npm run check:docs
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --lib --bins --tests
 ```
 
 If a full Rust gate is not appropriate for a documentation-only change, run the
