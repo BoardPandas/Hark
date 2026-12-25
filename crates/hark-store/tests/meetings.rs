@@ -3,6 +3,7 @@
 //! No test touches user data locations, and no test asserts on transcript
 //! text via `{:?}` (the meeting types deliberately do not derive `Debug`).
 
+use hark_crypto::{aead::KeyRing, MasterKey};
 use hark_store::{MeetingSegment, NewMeeting, Store};
 
 fn meeting(id: &str, started_ms: i64) -> NewMeeting {
@@ -239,26 +240,28 @@ fn cascade_delete_removes_segments_and_speakers() {
 
 #[test]
 fn set_and_clear_notes() {
-    let mut store = Store::open_in_memory().expect("open");
-    store.create_meeting(&meeting("m1", 1_000)).expect("create");
+    let key = MasterKey::generate().expect("generate key");
+    let ring = KeyRing::from_master_keys(&key, &[]).expect("key ring");
+    for mut store in [
+        Store::open_in_memory().expect("open plaintext store"),
+        Store::open_in_memory_encrypted(&ring).expect("open encrypted store"),
+    ] {
+        store.create_meeting(&meeting("m1", 1_000)).expect("create");
+        store.set_meeting_title("m1", "Planning").expect("title");
 
-    store
-        .set_meeting_notes("m1", Some("{\"summary\":\"ok\"}"))
-        .expect("set notes");
-    assert!(store.meetings(None).expect("list")[0].has_notes);
-    let detail = store.meeting("m1").expect("detail").expect("exists");
-    assert_eq!(detail.notes_json.as_deref(), Some("{\"summary\":\"ok\"}"));
-
-    store.set_meeting_notes("m1", None).expect("clear notes");
-    assert!(!store.meetings(None).expect("list")[0].has_notes);
-    assert_eq!(
-        store
-            .meeting("m1")
-            .expect("detail")
-            .expect("exists")
-            .notes_json,
-        None
-    );
+        for notes in [Some(r#"{"summary":"ok"}"#), Some(""), None] {
+            store.set_meeting_notes("m1", notes).expect("write notes");
+            let has_notes = notes.is_some();
+            assert_eq!(store.meetings(None).expect("list")[0].has_notes, has_notes);
+            assert_eq!(
+                store.meetings(Some("planning")).expect("search")[0].has_notes,
+                has_notes
+            );
+            let detail = store.meeting("m1").expect("detail").expect("exists");
+            assert_eq!(detail.summary.has_notes, has_notes);
+            assert_eq!(detail.notes_json.as_deref(), notes);
+        }
+    }
 }
 
 #[test]

@@ -92,6 +92,8 @@ The schema is an append-only sequence of nine embedded migrations. `PRAGMA user_
 
 Because encrypted ciphertexts are opaque to SQLite indexes, meeting search (`search_meetings`) and history search (`entries` / `entry_count`) decrypt rows in Rust and perform case-insensitive substring matching in memory rather than querying FTS5 or SQL `LIKE` over plaintext columns ([meetings.rs](../../crates/hark-store/src/meetings.rs), [lib.rs](../../crates/hark-store/src/lib.rs)).
 
+Meeting summaries read a notes-presence flag. SQL `NULL` means absent, and every stored value counts as present, including empty text. SQLite can compute the flag without reading the notes payload from overflow pages. Meeting detail reads the full notes separately, so corrupt notes can appear present in a summary and still produce an error when detail loads. ([Summary projection](../../crates/hark-store/src/meetings.rs#L130-L151), [detail read](../../crates/hark-store/src/meetings.rs#L578-L604))
+
 ```mermaid
 erDiagram
     ENTRIES {

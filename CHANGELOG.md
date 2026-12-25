@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.39] - 2026-12-24
+
+### Changed
+
+- The Meetings list loads less data when you have saved notes, which makes it faster to refresh large meeting histories.
+
 ## [0.74.38] - 2026-12-24
 
 ### Fixed

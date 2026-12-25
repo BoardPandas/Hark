@@ -603,3 +603,8 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 ## Linux tray shutdown (0.74.38, 2026-12-24)
 
 - On the builder's Linux tree, 282 hark-app tests and Rust 1.101 Clippy passed. A private X11/D-Bus harness exercised the tray module.
+
+## Meeting notes presence in summaries (0.74.39, 2026-12-24)
+
+- Updated the schema section of `core/DATA_STORAGE.md` and the storage section of `features/MEETINGS.md`. Existing AUTOGEN markers and the global baseline `784272c` are preserved.
+- `npm run check:claude` and `npm run check:docs` passed. The docs guard checked 17 mapped pages and found zero drift.
