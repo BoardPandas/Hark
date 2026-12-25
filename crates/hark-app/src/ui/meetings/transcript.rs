@@ -5,6 +5,7 @@
 //! (spec §2.5). Hues sit next to names only; the current speaker is a
 //! selected row, never a check glyph.
 
+use super::rows::MeasuredRows;
 use crate::theme;
 use egui::containers::menu::{MenuButton, MenuConfig};
 use egui::{PopupCloseBehavior, Rect, RichText, Sense, TextEdit, Ui, Vec2};
@@ -32,19 +33,13 @@ pub(super) enum Reassign {
 pub(super) struct TranscriptView {
     /// The open "New speaker…" field: its line and buffer.
     naming: Option<(i64, String)>,
-    /// Each line's height when last drawn (0: never drawn), at `width`.
-    /// Lines outside the visible area take their space from here instead of
-    /// being laid out: a 3 h meeting is ~2,500 wrapped lines, and laying out
-    /// all of them every frame cost ~75 ms (debug build). Rows vary in height,
-    /// so this is a measured cache, not `show_rows`.
-    heights: Vec<f32>,
-    width: f32,
+    rows: MeasuredRows,
 }
 
 impl TranscriptView {
     pub fn reset(&mut self) {
         self.naming = None;
-        self.heights.clear();
+        self.rows.clear();
     }
 
     pub fn show(
@@ -61,18 +56,10 @@ impl TranscriptView {
         let people = roster.people();
         let mut picked = None;
         let width = ui.available_width();
-        if self.heights.len() != detail.segments.len() || (self.width - width).abs() > 0.5 {
-            self.heights = vec![0.0; detail.segments.len()];
-            self.width = width;
-        }
-        let visible = ui.clip_rect();
-        let estimate = ui.spacing().interact_size.y;
+        self.rows.begin(ui, detail.segments.len());
+        let estimate = Vec2::new(width, ui.spacing().interact_size.y);
         for (i, s) in detail.segments.iter().enumerate() {
-            let known = self.heights[i];
-            let top = ui.cursor().top();
-            let height = if known > 0.0 { known } else { estimate };
-            if top > visible.bottom() || top + height < visible.top() {
-                ui.allocate_space(Vec2::new(width, height));
+            if self.rows.skip(ui, i, Some(estimate)) {
                 continue;
             }
             let transcribed = SpeakerKey::transcribed(s.channel, s.speaker);
@@ -107,7 +94,8 @@ impl TranscriptView {
                 (rule, body)
             });
             let (rule, body) = row.inner;
-            self.heights[i] = row.response.rect.height();
+            self.rows
+                .measured(i, Vec2::new(width, row.response.rect.height()));
             ui.painter().rect_filled(
                 Rect::from_x_y_ranges(rule.x_range(), body.y_range()),
                 1.0,

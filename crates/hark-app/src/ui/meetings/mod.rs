@@ -9,7 +9,9 @@
 
 mod assign;
 mod detail;
+mod live;
 mod notes;
+mod rows;
 #[cfg(test)]
 mod search_tests;
 mod share;
@@ -49,6 +51,7 @@ pub struct MeetingsPage {
     fetch_error: Option<String>,
     selected: Option<String>,
     detail: detail::DetailView,
+    live_pane: live::LivePane,
     tz: TimeZone,
 }
 
@@ -63,6 +66,7 @@ impl MeetingsPage {
             fetch_error: None,
             selected: None,
             detail: detail::DetailView::default(),
+            live_pane: live::LivePane::default(),
             tz: TimeZone::system(),
         }
     }
@@ -214,7 +218,8 @@ impl MeetingsPage {
                 if !system_audio {
                     widgets::small_warning(ui, "Only your microphone is being recorded.");
                 }
-                live_pane(ui, meetings);
+                let (id, lines) = meetings.live();
+                self.live_pane.show(ui, id, lines);
             }
         });
         if !meetings.finishing().is_empty() {
@@ -370,36 +375,6 @@ impl MeetingsPage {
             ui.add_space(theme::GAP);
         }
     }
-}
-
-fn live_pane(ui: &mut Ui, meetings: &MeetingController) {
-    let (_, lines) = meetings.live();
-    ui.add_space(theme::GAP);
-    if lines.is_empty() {
-        ui.label(
-            RichText::new("Lines appear here about half a minute after they are said.")
-                .small()
-                .weak(),
-        );
-        return;
-    }
-    ScrollArea::vertical()
-        .id_salt("meeting-live")
-        .max_height(220.0)
-        .stick_to_bottom(true)
-        .show(ui, |ui| {
-            for line in lines {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(hark_meeting::export::format_timestamp(line.start_ms))
-                            .small()
-                            .weak(),
-                    );
-                    ui.label(RichText::new(if line.channel == 0 { "Me" } else { "Them" }).strong());
-                    ui.label(&line.text);
-                });
-            }
-        });
 }
 
 fn consent_notice(ui: &mut Ui) -> Option<PageIntent> {

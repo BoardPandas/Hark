@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.67] - 2026-12-25
+
+### Fixed
+
+- The Meetings page stays smooth during long recordings. The live transcript no longer does work every frame for lines scrolled out of view, so scrolling and clicking around three hours into a meeting is as quick as at the start. As on the finished transcript, a screen reader now sees the lines in view, not the whole meeting; scroll to reach earlier ones.
+
 ## [0.74.66] - 2026-12-25
 
 ### Fixed
