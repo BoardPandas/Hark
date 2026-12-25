@@ -287,6 +287,21 @@ jobs:
           cargo clean --package sherpa-onnx-sys --target-dir target/llvm-cov-target
           rm -rf target/sherpa-onnx-prebuilt target/llvm-cov-target/sherpa-onnx-prebuilt
 
+      # Same cache as the `rust` job's Linux leg, which has the reasons.
+      - name: Read the sherpa-onnx version
+        id: sherpa
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^name = "sherpa-onnx-sys"\r?$/ { getline; print $2 }' Cargo.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the sherpa-onnx native libraries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/sherpa-onnx-prebuilt/*/lib
+          key: sherpa-onnx-${{ runner.os }}-${{ runner.arch }}-${{ steps.sherpa.outputs.version }}
+
       # Unpinned, like cargo-audit: cargo-llvm-cov must track the stable
       # toolchain's LLVM, so freezing it would break the job on a Rust release.
       - name: Install cargo-llvm-cov
@@ -390,6 +405,29 @@ jobs:
         run: |
           cargo clean --package sherpa-onnx-sys
           rm -rf target/sherpa-onnx-prebuilt
+
+      # The reset above made every job download and unpack sherpa's libraries
+      # again. On Windows that is a 124 MB bzip2 file that expands to 1 GB on one
+      # core: 33 s of the 55 s "cargo clippy" took on a warm cache. So the unpacked libraries get a cache of their own, which
+      # rust-cache's pruning never touches: this step's save runs before that one.
+      # The build script finds `lib` in place and returns without a download.
+      #
+      # Restored AFTER the reset, which would otherwise delete it. Keyed on the
+      # crate version, which is what picks the archive. release.yml's check jobs
+      # restore the same key; change path or key here and there together.
+      - name: Read the sherpa-onnx version
+        id: sherpa
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^name = "sherpa-onnx-sys"\r?$/ { getline; print $2 }' Cargo.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the sherpa-onnx native libraries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/sherpa-onnx-prebuilt/*/lib
+          key: sherpa-onnx-${{ runner.os }}-${{ runner.arch }}-${{ steps.sherpa.outputs.version }}
 
       # Verbatim the standard in CLAUDE.md, including --all-targets: without it
       # cargo skips test targets entirely, so lints in tests go unchecked

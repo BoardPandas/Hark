@@ -306,6 +306,22 @@ jobs:
           cargo clean --package sherpa-onnx-sys
           rm -rf target/sherpa-onnx-prebuilt
 
+      # ci.yml's cache of the unpacked libraries: restored, never saved, and only
+      # in the check jobs, like main's CI cache above.
+      - name: Read the sherpa-onnx version
+        id: sherpa
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^name = "sherpa-onnx-sys"\r?$/ { getline; print $2 }' Cargo.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the sherpa-onnx native libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/sherpa-onnx-prebuilt/*/lib
+          key: sherpa-onnx-${{ runner.os }}-${{ runner.arch }}-${{ steps.sherpa.outputs.version }}
+
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
@@ -739,6 +755,22 @@ jobs:
         run: |
           cargo clean --package sherpa-onnx-sys
           rm -rf target/sherpa-onnx-prebuilt
+
+      # ci.yml's cache of the unpacked libraries: restored, never saved, and only
+      # in the check jobs, like main's CI cache above.
+      - name: Read the sherpa-onnx version
+        id: sherpa
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^name = "sherpa-onnx-sys"\r?$/ { getline; print $2 }' Cargo.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the sherpa-onnx native libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/sherpa-onnx-prebuilt/*/lib
+          key: sherpa-onnx-${{ runner.os }}-${{ runner.arch }}-${{ steps.sherpa.outputs.version }}
 
       - name: cargo fmt
         run: cargo fmt --all -- --check
@@ -1276,6 +1308,22 @@ jobs:
         run: |
           cargo clean --package sherpa-onnx-sys
           rm -rf target/sherpa-onnx-prebuilt
+
+      # ci.yml's cache of the unpacked libraries: restored, never saved, and only
+      # in the check jobs, like main's CI cache above.
+      - name: Read the sherpa-onnx version
+        id: sherpa
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^name = "sherpa-onnx-sys"\r?$/ { getline; print $2 }' Cargo.lock)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the sherpa-onnx native libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/sherpa-onnx-prebuilt/*/lib
+          key: sherpa-onnx-${{ runner.os }}-${{ runner.arch }}-${{ steps.sherpa.outputs.version }}
 
       - name: cargo fmt
         run: cargo fmt --all -- --check

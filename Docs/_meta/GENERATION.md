@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Cached sherpa-onnx libraries (0.74.54, 2026-12-24)
+
+- Reviewed over `d0172a3`: the `sherpa-onnx` cache steps in `ci.yml` (`coverage`, `rust`) and the restore steps in `release.yml` (`windows-check`, `linux-check`, `macos-check`).
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Cached Ubuntu packages in CI (0.74.53, 2026-12-24)
 
 - Reviewed over `ef8a1b5`: the new `.github/actions/linux-packages` action and the two `ci.yml` jobs that use it. `_toc.yaml` maps the action.
