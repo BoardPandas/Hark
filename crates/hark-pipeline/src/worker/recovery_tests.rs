@@ -183,7 +183,7 @@ fn failed_live_open_or_mid_hold_send_allows_only_one_batch_replay() {
         if !refuse_start {
             assert!(turn.push_available().is_err());
         }
-        assert!(turn.pump.is_none());
+        assert!(!turn.is_streaming());
         dictate(
             &mut worker,
             16_000,
@@ -240,9 +240,12 @@ fn the_record_names_the_model_of_the_path_that_produced_the_text() {
     // OpenAI Live streams to gpt-live-transcribe and falls back to batch
     // gpt-transcribe. History crediting the realtime model with a batch
     // rescue would point a user at the wrong model for what they read.
-    for (delivers, model, text) in [
-        (true, "live-model", "streamed words"),
-        (false, "batch-model", "a completed test dictation"),
+    // A release can also cross the one-second limit between pump ticks.
+    // At the limit the live session can still include the configured tail.
+    for (delivers, up_abs, model, text) in [
+        (true, 32_000, "live-model", "streamed words"),
+        (false, 32_000, "batch-model", "a completed test dictation"),
+        (true, 32_001, "batch-model", "a completed test dictation"),
     ] {
         let mut worker = worker(
             Box::new(SuccessfulProvider),
@@ -250,6 +253,10 @@ fn the_record_names_the_model_of_the_path_that_produced_the_text() {
         );
         worker.stream_model = "live-model".into();
         worker.batch_model = "batch-model".into();
+        worker.window = WindowParams {
+            max_hold_s: 1,
+            ..Default::default()
+        };
         let (events, received) = mpsc::channel();
         worker.events = events;
         let adapter = ScriptedLive { delivers };
@@ -263,7 +270,7 @@ fn the_record_names_the_model_of_the_path_that_produced_the_text() {
         dictate(
             &mut worker,
             16_000,
-            32_000,
+            up_abs,
             PipelineState::Transcribing,
             turn,
             None,
@@ -279,7 +286,89 @@ fn the_record_names_the_model_of_the_path_that_produced_the_text() {
         assert_eq!(record.stt_model, model, "delivers={delivers}");
         assert_eq!(record.raw_text, text, "delivers={delivers}");
         assert_eq!(record.stt_provider, "test");
+        assert_eq!(record.audio_ms, 1_450, "pre-roll + capped hold + tail");
     }
+}
+
+#[test]
+fn overlong_live_hold_keeps_healthy_batch_ahead_of_ready_backup() {
+    let empty = tempfile::tempdir().unwrap();
+    for timer_tick in [false, true] {
+        let mut worker = worker(
+            Box::new(SuccessfulProvider),
+            Arc::new(RunControl::default()),
+        );
+        worker.window.max_hold_s = 1;
+        worker.batch_model = "batch".into();
+        let backup = LocalPlan::preloading_backup(empty.path().into());
+        assert!(backup.is_ready());
+        worker.local = Some(backup);
+        let (events, received) = mpsc::channel();
+        worker.events = events;
+        let mut turn = LiveTurn::start(
+            Some(&ScriptedLive { delivers: true }),
+            &worker.consumer,
+            16_000,
+            16_000,
+            &worker.window,
+        );
+        // The timer can notice expiry first, or the release can beat it.
+        if timer_tick {
+            turn.push_available().unwrap();
+        }
+        dictate(
+            &mut worker,
+            16_000,
+            48_000,
+            PipelineState::Transcribing,
+            turn,
+            None,
+            |_, _| Ok(()),
+        );
+        let PipelineEvent::Injected(record) = received.try_recv().unwrap() else {
+            panic!("expected batch injection without loading Backup (timer_tick={timer_tick})")
+        };
+        assert_eq!(record.stt_model, "batch");
+        assert_eq!(record.raw_text, "a completed test dictation");
+        assert_eq!(record.audio_ms, 1_000);
+    }
+}
+
+#[test]
+fn overlong_live_hold_replays_the_most_recent_second_only_once() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let mut worker = worker(
+        Box::new(TimeoutProvider(calls.clone())),
+        Arc::new(RunControl::default()),
+    );
+    worker.window.max_hold_s = 1;
+    let (producer, consumer) = hark_audio::ring::ring(48_000);
+    worker.consumer = consumer;
+    let mut turn = LiveTurn::start(
+        Some(&ScriptedLive { delivers: true }),
+        &worker.consumer,
+        0,
+        16_000,
+        &worker.window,
+    );
+    producer.push(&vec![0.25; 16_000]);
+    turn.push_available().unwrap();
+    producer.push(&vec![0.5; 16_000]);
+    turn.push_available().unwrap();
+    dictate(
+        &mut worker,
+        0,
+        32_000,
+        PipelineState::Transcribing,
+        turn,
+        None,
+        |_, _| panic!("the overlong stream must not be injected"),
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let held = worker.held.unwrap();
+    assert_eq!(held.audio_ms, 1_000);
+    assert_eq!(held.samples.len(), 16_000);
+    assert!(held.samples.iter().all(|&sample| sample == 0.5));
 }
 
 struct RetiringCleaner(Arc<RunControl>);

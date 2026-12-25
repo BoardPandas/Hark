@@ -242,22 +242,12 @@ fn worker_loop(
             | StorageCmd::ResetStats => (true, false),
             StorageCmd::GetInsights { .. }
             | StorageCmd::GetRecentEntries { .. }
+            | StorageCmd::Meeting(meetings::MeetingCmd::AssignSpeaker { .. })
             | StorageCmd::Meeting(meetings::MeetingCmd::Delete { .. }) => (false, true),
             StorageCmd::Meeting(_) => (false, false),
         };
-        match apply(&mut store, meetings_dir, cmd) {
-            Ok(changed) => {
-                if changed {
-                    if affects_dictation || dictation_awaits_refresh {
-                        generations.dictation.fetch_add(1, Ordering::Release);
-                        dictation_awaits_refresh = false;
-                    }
-                    generations.all.fetch_add(1, Ordering::Release);
-                }
-                if changed || wakes_on_reply {
-                    crate::app::wake_ui(&ctx);
-                }
-            }
+        let changed = match apply(&mut store, meetings_dir, cmd) {
+            Ok(changed) => changed,
             // Log labels and causes only; a failed history write must never
             // disturb dictation (the hot path finished before this ran).
             Err(error) => {
@@ -271,7 +261,19 @@ fn worker_loop(
                     }
                 };
                 log::error!("storage write failed: {error}");
+                false
             }
+        };
+        if changed {
+            if affects_dictation || dictation_awaits_refresh {
+                generations.dictation.fetch_add(1, Ordering::Release);
+                dictation_awaits_refresh = false;
+            }
+            generations.all.fetch_add(1, Ordering::Release);
+        }
+        // A failed speaker move still has a reply waiting for the UI.
+        if changed || wakes_on_reply {
+            crate::app::wake_ui(&ctx);
         }
     }
 }
@@ -409,6 +411,53 @@ mod tests {
             no_meetings().to_path_buf(),
             egui::Context::default(),
         )
+    }
+
+    #[test]
+    fn missing_and_failed_speaker_moves_wake_root_without_invalidating_caches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hark.db");
+        let mut store = Store::open(&path).unwrap();
+        apply(&mut store, dir.path(), insights_tests::start_meeting()).unwrap();
+        apply(&mut store, dir.path(), insights_tests::meeting_segment()).unwrap();
+        let line = store.meeting("test-meeting").unwrap().unwrap().segments[0].id;
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_move BEFORE UPDATE ON meeting_segments
+             BEGIN SELECT RAISE(ABORT, 'test move failure'); END;",
+            )
+            .unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let (reply, answers) = mpsc::channel();
+        for segment_id in [i64::MAX, line] {
+            tx.send(StorageCmd::Meeting(meetings::MeetingCmd::AssignSpeaker {
+                id: "test-meeting".into(),
+                segment_id,
+                key: Some("them:0".into()),
+                reply: reply.clone(),
+            }))
+            .unwrap();
+        }
+        drop(tx);
+        let ctx = egui::Context::default();
+        let (wake, wakes) = mpsc::channel();
+        ctx.set_repaint_observer(move |info| wake.send(info.viewport_id).unwrap());
+        let generations = Arc::new(Generations::default());
+        worker_loop(store, rx, generations.clone(), dir.path(), ctx);
+        assert_eq!(
+            wakes.try_iter().collect::<Vec<_>>(),
+            [egui::ViewportId::ROOT; 2]
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                answers.try_recv().unwrap(),
+                Err(meetings::ASSIGN_FAILED.to_owned())
+            );
+        }
+        assert_eq!(generations.all.load(Ordering::Acquire), 0);
+        assert_eq!(generations.dictation.load(Ordering::Acquire), 0);
     }
 
     #[test]

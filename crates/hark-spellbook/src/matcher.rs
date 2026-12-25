@@ -8,7 +8,7 @@
 //!   either side) confirmed by a Jaro-Winkler score, the false-positive
 //!   guard.
 
-use crate::tokenize::{tokenize, Token};
+use crate::tokenize::{separator, tokenize, Token};
 use rphonetic::{DoubleMetaphone, Encoder};
 
 /// Jaro-Winkler confirmation threshold after a phonetic-code match.
@@ -72,7 +72,7 @@ pub(crate) fn encode(dm: &DoubleMetaphone, lower: &str) -> Codes {
 
 /// One comparable word of a term.
 struct TermWord {
-    lower: String,
+    token: Token,
     /// `None` routes the word down the exact-only path.
     codes: Option<Codes>,
 }
@@ -82,6 +82,7 @@ pub(crate) struct TermEntry {
     /// The replacement text, verbatim: canonical spelling includes its own
     /// casing, and that is the point of the spellbook.
     pub canonical: String,
+    pub alias: bool,
     words: Vec<TermWord>,
 }
 
@@ -93,7 +94,32 @@ impl TermEntry {
 
     /// The term's words, lowercased, in window order.
     pub fn word_texts(&self) -> impl Iterator<Item = &str> {
-        self.words.iter().map(|w| w.lower.as_str())
+        self.words.iter().map(|w| w.token.lower.as_str())
+    }
+
+    /// An alias can supply missing punctuation ("see sharp" -> "C#").
+    /// Otherwise the symbols in a term must already be present, including
+    /// inside phrases such as "C# SDK". Keep ignoring incidental commas
+    /// and spacing, as in "hark, stt" for "hark-stt".
+    pub fn punctuation_matches(&self, text: &str, tokens: &[Token], end: usize) -> bool {
+        if self.alias {
+            return true;
+        }
+        let last = self.words.len() - 1;
+        let prefix = &self.canonical[..self.words[0].token.start];
+        let suffix = &self.canonical[self.words[last].token.end..];
+        if !text[..tokens[0].start].ends_with(prefix) || !text[end..].starts_with(suffix) {
+            return false;
+        }
+        let incidental = |c| separator(c) || c == ',';
+        self.words
+            .windows(2)
+            .zip(tokens.windows(2))
+            .all(|(term, heard)| {
+                let expected = &self.canonical[term[0].token.end..term[1].token.start];
+                let actual = &text[heard[0].end..heard[1].start];
+                expected.trim_matches(incidental) == actual.trim_matches(incidental)
+            })
     }
 }
 
@@ -107,13 +133,14 @@ pub(crate) fn build_entries(dm: &DoubleMetaphone, terms: &[String]) -> Vec<TermE
         .filter_map(|term| {
             let words: Vec<TermWord> = tokenize(term)
                 .into_iter()
-                .map(|t| term_word(dm, t.lower))
+                .map(|t| term_word(dm, t))
                 .collect();
             if words.is_empty() {
                 return None;
             }
             Some(TermEntry {
                 canonical: term.clone(),
+                alias: false,
                 words,
             })
         })
@@ -149,16 +176,14 @@ pub(crate) fn build_alias_entries(entries: &[(String, Vec<String>)]) -> Vec<Term
             aliases.iter().filter_map(move |alias| {
                 let words: Vec<TermWord> = tokenize(alias)
                     .into_iter()
-                    .map(|t| TermWord {
-                        lower: t.lower,
-                        codes: None,
-                    })
+                    .map(|token| TermWord { token, codes: None })
                     .collect();
                 if words.is_empty() {
                     return None;
                 }
                 Some(TermEntry {
                     canonical: term.clone(),
+                    alias: true,
                     words,
                 })
             })
@@ -168,17 +193,18 @@ pub(crate) fn build_alias_entries(entries: &[(String, Vec<String>)]) -> Vec<Term
     aliases
 }
 
-fn term_word(dm: &DoubleMetaphone, lower: String) -> TermWord {
+fn term_word(dm: &DoubleMetaphone, token: Token) -> TermWord {
+    let lower = &token.lower;
     let phonetic_eligible = lower.chars().count() >= 4 && lower.chars().all(|c| c.is_alphabetic());
     let codes = if phonetic_eligible {
-        let codes = encode(dm, &lower);
+        let codes = encode(dm, lower);
         // An unencodable word (empty code) degrades to exact-only rather
         // than matching everything else that encodes to "".
         (!codes.primary.is_empty()).then_some(codes)
     } else {
         None
     };
-    TermWord { lower, codes }
+    TermWord { token, codes }
 }
 
 /// Does this term match the token window? `token_codes` is parallel to
@@ -190,24 +216,47 @@ pub(crate) fn window_matches(
     token_codes: &[Codes],
     min_jw: f64,
 ) -> bool {
-    debug_assert_eq!(entry.words.len(), tokens.len());
-    entry
-        .words
-        .iter()
-        .zip(tokens.iter().zip(token_codes))
-        .all(|(word, (token, codes))| word_matches(word, token, codes, min_jw))
+    matched_end(entry, tokens, token_codes, min_jw, false).is_some()
 }
 
-fn word_matches(word: &TermWord, token: &Token, token_codes: &Codes, min_jw: f64) -> bool {
+/// Only the final word of a spelling correction may match by its stem.
+/// Stopping the splice there keeps the original suffix bytes. An interior
+/// possessive would be swallowed by the splice, so it must match literally.
+pub(crate) fn matched_end(
+    entry: &TermEntry,
+    tokens: &[Token],
+    token_codes: &[Codes],
+    min_jw: f64,
+    allow_possessive: bool,
+) -> Option<usize> {
+    debug_assert_eq!(entry.words.len(), tokens.len());
+    let mut end = tokens.last()?.end;
+    for (word, (token, codes)) in entry.words.iter().zip(tokens.iter().zip(token_codes)) {
+        let mut heard = token.lower.as_str();
+        if allow_possessive && !entry.alias && token.end == end && word.token.lower != heard {
+            heard = token.stem();
+            end -= token.lower.len() - heard.len();
+        }
+        if !word_matches(word, heard, codes, min_jw) {
+            return None;
+        }
+    }
+    Some(end)
+}
+
+fn word_matches(word: &TermWord, heard: &str, token_codes: &Codes, min_jw: f64) -> bool {
     // Equal spellings match on either path (and need no JW confirm).
-    if word.lower == token.lower {
+    if word.token.lower == heard {
         return true;
     }
     let Some(term_codes) = &word.codes else {
         return false; // exact-only, and equality already failed
     };
+    // A path or compound like "granted/denied" can share the prefix's
+    // entire phonetic code. Never let a fuzzy hit consume the rest.
     codes_intersect(term_codes, token_codes)
-        && strsim::jaro_winkler(&word.lower, &token.lower) >= min_jw
+        && heard.chars().all(char::is_alphabetic)
+        && strsim::jaro_winkler(&word.token.lower, heard) >= min_jw
 }
 
 /// Mean Jaro-Winkler similarity between this term's words and a same-length
@@ -219,7 +268,7 @@ pub(crate) fn window_similarity(entry: &TermEntry, tokens: &[Token]) -> f64 {
         .words
         .iter()
         .zip(tokens)
-        .map(|(word, token)| strsim::jaro_winkler(&word.lower, &token.lower))
+        .map(|(word, token)| strsim::jaro_winkler(&word.token.lower, &token.lower))
         .sum();
     total / entry.words.len() as f64
 }

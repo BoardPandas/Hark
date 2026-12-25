@@ -133,6 +133,12 @@ pub(crate) fn build_cleanup(
         }
     };
 
+    // Local Primary can start without a speech key. Inheriting that empty
+    // credential must not send transcripts to an unauthenticated endpoint.
+    if api_key.trim().is_empty() {
+        log::warn!("cleanup key missing; running verbatim");
+        return None;
+    }
     let config = cleanup_config(settings, &resolved, settings.voice.default, api_key);
     let voice = config.voice;
     let adapter = match hark_voice::openai_compatible::OpenAiCompatibleChat::new(&config, client) {

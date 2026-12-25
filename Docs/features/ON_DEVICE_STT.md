@@ -60,20 +60,21 @@ Weights are **not** bundled. They download on demand into
 `<data_dir>/models/<model-id>/` from an immutable commit-pinned Hugging Face URL
 (`2bda32ec70b097a55adaa07d9a7173915b43cc78`, no auth token), with `Range`-based
 resume, live progress, cancel, and a mandatory **SHA-512** (CNSA 2.0) integrity
-check on every file, including `tokens.txt` ([download.rs:250-270](../../crates/hark-local-stt/src/download.rs#L250-L270),
+check on every file, including `tokens.txt` ([download.rs:73-94](../../crates/hark-local-stt/src/download.rs#L73-L94),
 [model.rs:116-143](../../crates/hark-local-stt/src/model.rs#L116-L143)). Pinning the commit hash
 prevents upstream `main` weight changes from breaking fresh downloads while
 matching existing users' 2026-07-21 baseline weights byte for byte.
 
-A server that stays connected but sends nothing for 30 s ends the download with
-"The server stopped responding", and the partial file is kept, so one click on
-**Resume download** continues it
-([model_download.rs:17-20](../../crates/hark-app/src/model_download.rs#L17-L20)).
-There is no limit on the whole transfer, so a slow link can take as long as it
-needs. Cancel is immediate while data is arriving. During a silence it takes
-effect when the 30 s run out, because the worker cannot see the flag while it
-waits for the network; the result is still reported as cancelled, not as a
-failure ([download.rs:227-248](../../crates/hark-local-stt/src/download.rs#L227-L248)).
+**Verify and repair** checks the installed files against their pinned digests.
+Hark downloads only missing or damaged files. It [checks a complete partial file](../../crates/hark-local-stt/src/download.rs#L118-L151)
+before requesting more data and keeps the installed copy until a replacement
+passes verification. Retrying a repair reuses the files that already passed.
+
+A [30-second stall timeout](../../crates/hark-app/src/model_download.rs#L17-L20)
+limits how long the server can stay silent. **Cancel** stops the writer even
+while it is [waiting for headers or data](../../crates/hark-local-stt/src/download/transport.rs#L19-L91).
+An outstanding read may finish later. It cannot change the partial file.
+**Resume download** continues from the saved offset when the server supports it.
 
 `greedy_search` is not a tuning choice ([engine.rs:73](../../crates/hark-local-stt/src/engine.rs#L73)). `modified_beam_search` with hotwords is
 the open [sherpa-onnx #3267](https://github.com/k2-fsa/sherpa-onnx/issues/3267)

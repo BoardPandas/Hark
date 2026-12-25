@@ -633,3 +633,9 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 - All 17 mapped pages passed the documentation guard. The pages retained all 96 AUTOGEN marker pairs. All 2,236 relative file links resolved and all 1,389 source line ranges fell within their files.
 - Checked the 15 Mermaid blocks in source form. Eight pages had diagram changes. The Mermaid CLI was unavailable, so rendering remains unverified.
 - The Linux workspace suite passed 1,536 tests with one model-dependent test ignored. Isolated X11 and simulated Wayland checks covered clipboard preservation. Native desktop validation remains separate.
+
+## Audit remediation (0.74.64, 2026-12-25)
+
+- Reviewed changes over `c4bc5be` across 17 pages covering setup, overview, glossary, architecture, configuration, storage, audio, desktop UI, invocations, meetings, local recognition, spellbook, injection, transcription, updates, cleanup and release packaging. Corrected the manual on-device download instructions and refreshed generated sections without adding or removing any markers.
+- The documentation guard passed. All 96 AUTOGEN marker pairs were preserved, 2,459 relative file links resolved and 1,617 source line references were in range. Of the 15 Mermaid blocks, only the update flow changed. Checked its source. Rendering was not verified because the Mermaid CLI was unavailable.
+- The Linux workspace suite passed 1,623 tests with one model-dependent test ignored. Device replacement and recovery tests used simulated keyboards. The signing rehearsal used temporary keys and a local substitute for uploads.

@@ -107,6 +107,19 @@ pub fn duration(ms: i64) -> String {
     format!("{secs} s")
 }
 
+/// "1 day" / "2 days" / "3 matches" / "5 entries".
+pub fn plural(n: u64, noun: &str) -> String {
+    let formatted = count(n as i64);
+    if n == 1 {
+        return format!("{formatted} {noun}");
+    }
+    match noun {
+        "match" => format!("{formatted} matches"),
+        "entry" => format!("{formatted} entries"),
+        _ => format!("{formatted} {noun}s"),
+    }
+}
+
 /// Thousands-separated integer for stat cards.
 pub fn count(n: i64) -> String {
     let digits = n.unsigned_abs().to_string();
@@ -232,6 +245,14 @@ mod tests {
         assert_eq!(duration(3_600_000 + 4 * 60_000), "1 h 4 m");
         assert_eq!(duration(2 * 3_600_000), "2 h");
         assert_eq!(duration(-5), "0 s", "negative input clamps");
+    }
+
+    #[test]
+    fn only_one_day_is_singular() {
+        assert_eq!(plural(0, "day"), "0 days");
+        assert_eq!(plural(1, "day"), "1 day");
+        assert_eq!(plural(2, "day"), "2 days");
+        assert_eq!(plural(1, "active day"), "1 active day");
     }
 
     #[test]

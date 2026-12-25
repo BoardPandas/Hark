@@ -25,7 +25,7 @@ pub enum TrayState {
     Recording,
     /// Accent disc: request in flight.
     Processing,
-    /// Amber disc + "!": key missing or rejected (Settings fixes it).
+    /// Amber disc + "!": key missing, unreadable, or rejected.
     NeedsKey,
     /// Red disc + "!": the last dictation failed (network, provider,
     /// injection); the pipeline is still listening.
@@ -45,7 +45,7 @@ pub fn state(status: &PipelineStatus) -> TrayState {
             key_related: true, ..
         }
         | PipelineStatus::Stopped {
-            key_related: true, ..
+            key_issue: Some(_), ..
         } => TrayState::NeedsKey,
         PipelineStatus::Errored { .. } => TrayState::Error,
         PipelineStatus::Stopped { .. } => TrayState::Stopped,
@@ -57,7 +57,7 @@ pub fn state(status: &PipelineStatus) -> TrayState {
 /// One honest line per state. `chord` is the configured PTT chord.
 pub fn tooltip(status: &PipelineStatus, chord: &str) -> String {
     let line = match status {
-        PipelineStatus::Idle => format!("Hark: listening for {chord}"),
+        PipelineStatus::Idle => format!("Hark: listening for {}", hark_hotkey::pretty_chord(chord)),
         PipelineStatus::Recording => "Hark: recording".to_string(),
         PipelineStatus::Processing => "Hark: processing".to_string(),
         PipelineStatus::LoadingModel => "Hark: loading the on-device model".to_string(),
@@ -66,8 +66,9 @@ pub fn tooltip(status: &PipelineStatus, chord: &str) -> String {
         }
         PipelineStatus::Hint { detail } => format!("Hark: {detail}"),
         PipelineStatus::Stopped {
-            key_related: true, ..
-        } => "Hark: no STT key. Open Settings from the tray menu.".to_string(),
+            key_issue: Some(issue),
+            ..
+        } => format!("Hark: {} Open Settings from the tray menu.", issue.label()),
         PipelineStatus::Stopped { detail, .. } => format!("Hark: stopped. {detail}"),
     };
     truncate(line)
@@ -217,14 +218,14 @@ mod tests {
             (
                 PipelineStatus::Stopped {
                     detail: detail.clone(),
-                    key_related: true,
+                    key_issue: Some(crate::pipeline::KeyIssue::Missing),
                 },
                 TrayState::NeedsKey,
             ),
             (
                 PipelineStatus::Stopped {
                     detail,
-                    key_related: false,
+                    key_issue: None,
                 },
                 TrayState::Stopped,
             ),
@@ -236,8 +237,13 @@ mod tests {
 
     #[test]
     fn tooltips_name_the_state_and_the_chord() {
-        let idle = tooltip(&PipelineStatus::Idle, "Ctrl+Alt+Space");
-        assert!(idle.contains("Ctrl+Alt+Space"), "{idle}");
+        let idle = tooltip(&PipelineStatus::Idle, "LCtrl+LWin");
+        let expected = if cfg!(target_os = "macos") {
+            "Left Ctrl + Left Command"
+        } else {
+            "Left Ctrl + Left Win"
+        };
+        assert!(idle.contains(expected), "{idle}");
         let errored = tooltip(
             &PipelineStatus::Errored {
                 detail: "request to deepgram timed out".to_string(),
@@ -249,11 +255,30 @@ mod tests {
     }
 
     #[test]
+    fn a_locked_keychain_is_not_a_missing_key() {
+        use hark_keychain::KeyError;
+        let missing = PipelineStatus::key_failure(&KeyError::Missing {
+            account: "deepgram".into(),
+            env_var: "HARK_STT_KEY".into(),
+        });
+        let locked = PipelineStatus::key_failure(&KeyError::Backend {
+            account: "deepgram".into(),
+            detail: "locked".into(),
+        });
+        assert!(tooltip(&missing, "F9").contains("No STT key yet"));
+        assert!(tooltip(&locked, "F9").contains("Can't read the STT key"));
+        assert_eq!(state(&locked), TrayState::NeedsKey);
+        assert!(matches!(locked, PipelineStatus::Stopped {
+            key_issue: Some(crate::pipeline::KeyIssue::Unreadable), detail
+        } if detail.contains("locked")));
+    }
+
+    #[test]
     fn long_details_truncate_to_the_windows_tooltip_cap() {
         let long = tooltip(
             &PipelineStatus::Stopped {
                 detail: "x".repeat(300),
-                key_related: false,
+                key_issue: None,
             },
             "F13",
         );

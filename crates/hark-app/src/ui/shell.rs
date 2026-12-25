@@ -9,7 +9,7 @@ use crate::ui::{footer, navigation, pages};
 use crate::update::{Phase, Updater};
 use hark_config::Settings;
 
-use egui::{Frame, Layout, Margin, Panel, RichText, Stroke, Ui};
+use egui::{Frame, Margin, Panel, RichText, Sides, Stroke, Ui};
 
 #[allow(clippy::too_many_arguments)]
 pub fn show(
@@ -88,39 +88,38 @@ fn banner(
                 .inner_margin(Margin::symmetric(20, 9)),
         )
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let version = updater
-                    .release()
-                    .map(|r| r.version.clone())
-                    .unwrap_or_default();
-                let tint = theme::accent(ui.visuals());
-
-                match updater.phase() {
-                    Phase::Installing(_) => {
-                        ui.add(egui::Spinner::new().size(15.0).color(tint));
-                        ui.label(
-                            RichText::new(format!("Downloading Hark {version}\u{2026}"))
-                                .color(tint),
-                        );
+            let tint = theme::accent(ui.visuals());
+            let (icon, text, color) = match updater.phase() {
+                Phase::Installing(r) => (None, format!("Updating Hark to {}…", r.version), tint),
+                Phase::Ready { release, .. } => (
+                    Some(theme::icons::CHECK),
+                    format!("Hark {} is ready to install", release.version),
+                    tint,
+                ),
+                Phase::Available(r) => (
+                    Some(theme::icons::ARROW_UP),
+                    format!("Hark {} is available.", r.version),
+                    tint,
+                ),
+                Phase::Failed(error) => (
+                    Some(theme::icons::WARNING),
+                    format!("Update failed. {error}"),
+                    theme::danger(ui.visuals()),
+                ),
+                _ => return,
+            };
+            // Reserve room for Details and Dismiss even on a long failure.
+            Sides::new().shrink_left().show(
+                ui,
+                |ui| {
+                    if let Some(icon) = icon {
+                        ui.label(theme::icon_text(icon).color(color));
+                    } else {
+                        ui.add(egui::Spinner::new().size(15.0).color(color));
                     }
-                    Phase::Ready { .. } => {
-                        ui.label(theme::icon_text(theme::icons::CHECK).color(tint));
-                        ui.label(
-                            RichText::new(format!("Hark {version} is ready to install"))
-                                .color(tint),
-                        );
-                    }
-                    _ => {
-                        ui.label(theme::icon_text(theme::icons::ARROW_UP).color(tint));
-                        ui.label(
-                            RichText::new(format!("Hark {version} is available.")).color(tint),
-                        );
-                    }
-                }
-
-                // Actions pin to the right edge.
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(text).color(color)).truncate());
+                },
+                |ui| {
                     if ui
                         .add(
                             egui::Button::new(theme::icon_text(theme::icons::X).color(tint))
@@ -132,8 +131,8 @@ fn banner(
                         updater.dismiss_banner();
                     }
                     banner_action(ui, updater, page, settings);
-                });
-            });
+                },
+            );
         });
 }
 
@@ -168,7 +167,7 @@ fn banner_action(
                     ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
             }
-            // "Details" jumps to the Settings section with the release notes.
+            // Details opens the full release notes or failure message.
             if ui
                 .add(
                     egui::Button::new(RichText::new("Details").color(theme::accent(ui.visuals())))
@@ -197,6 +196,65 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    fn labels(mut draw: impl FnMut(&mut Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        // Allow the initial sizing pass to finish before inspecting text.
+        let mut output = ctx.run_ui(egui::RawInput::default(), &mut draw);
+        output.textures_delta.clear();
+        let mut output = ctx.run_ui(egui::RawInput::default(), draw);
+        output.textures_delta.clear();
+        let mut labels = Vec::new();
+        for clipped in &output.shapes {
+            text_shapes(&clipped.shape, &mut |text| {
+                labels.push(text.galley.text().to_owned())
+            });
+        }
+        labels
+    }
+
+    #[test]
+    fn home_and_empty_history_use_the_platform_shortcut_label() {
+        let settings = Settings::default();
+        let chord = &settings.hotkey.ptt_key;
+        let expected = hark_hotkey::pretty_chord(chord);
+        let mut home = crate::ui::home::HomePage::new();
+        let home_labels = labels(|ui| {
+            let _ = home.show(
+                ui,
+                &settings,
+                &crate::pipeline::PipelineStatus::Idle,
+                None,
+                None,
+            );
+        });
+        assert!(home_labels.contains(&expected));
+
+        let (_dir, storage) =
+            crate::storage::insights_tests::encrypted_worker(egui::Context::default());
+        let mut history = crate::ui::history::HistoryPage::new();
+        let history_labels = labels(|ui| {
+            let _ = history.show(ui, Some(&storage), None, chord, None);
+        });
+        assert!(history_labels.iter().any(|label| label.contains(&expected)));
+    }
+
+    #[test]
+    fn keychain_read_errors_are_visible_in_the_footer_without_hover() {
+        let status =
+            crate::pipeline::PipelineStatus::key_failure(&hark_keychain::KeyError::Backend {
+                account: "deepgram".into(),
+                detail: "locked".into(),
+            });
+        let shown = labels(|ui| {
+            let _ = footer::show(ui, &status, &Settings::default(), None);
+        });
+        assert!(shown
+            .iter()
+            .any(|label| label.contains("Can't read the STT key")));
+        assert!(shown.iter().any(|label| label == "Open Settings"));
     }
 
     #[test]

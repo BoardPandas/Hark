@@ -137,8 +137,9 @@ pub fn daily(ui: &mut Ui, days: &[DailyActivity]) {
     ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(format!(
-                "{} words/day on average · {active} active days",
-                format::count(sum / days.len() as i64)
+                "{} words/day on average · {}",
+                format::count(sum / days.len() as i64),
+                format::plural(active as u64, "active day")
             ))
             .small()
             .weak(),
@@ -168,7 +169,9 @@ pub fn daily(ui: &mut Ui, days: &[DailyActivity]) {
 
 pub fn activity(ui: &mut Ui, data: &Insights) {
     ui.label(RichText::new("Showing up adds up.").text_style(theme::subheading()));
-    ui.label(RichText::new(format!("{} days", data.current_streak)).font(theme::hero_font()));
+    ui.label(
+        RichText::new(format::plural(data.current_streak.into(), "day")).font(theme::hero_font()),
+    );
     ui.label(
         RichText::new("Current streak · today or yesterday")
             .small()
@@ -223,7 +226,7 @@ pub fn activity(ui: &mut Ui, data: &Insights) {
         ));
     }
     ui.add_space(theme::GAP);
-    ui.label(RichText::new(format!("Last 90 days · color intensity shows word count. Best observed streak: {} days in retained activity.", data.longest_streak)).small().weak());
+    ui.label(RichText::new(format!("Last 90 days · color intensity shows word count. Best observed streak: {} in retained activity.", format::plural(data.longest_streak.into(), "day"))).small().weak());
     ui.label(
         RichText::new("Missing historical days may shorten observed streaks.")
             .small()

@@ -1,4 +1,4 @@
-//! Well-known Windows/app shortcuts, so the recorder can tell the user what
+//! Well-known system/app shortcuts, so the recorder can tell the user what
 //! else their chosen chord does.
 //!
 //! Rows warn about other actions a chord can trigger. Windows normally
@@ -24,15 +24,14 @@ pub enum Tier {
     /// one was refuted (see the module notes in the spec). Kept so that adding
     /// a properly-evidenced one later is a data change, not a code change.
     Unreceivable,
-    /// Windows itself acts on it. Both happen.
+    /// The operating system may also act on it.
     SystemTaken,
-    /// A common app acts on it. Both happen, in that app.
+    /// A common app may also act on it.
     AppTaken,
 }
 
 impl Tier {
-    /// Only `Unreceivable` refuses. The other two warn: the shortcut works
-    /// fine, something else fires too.
+    /// Only `Unreceivable` refuses. Other collisions are advisory.
     pub const fn refuses(self) -> bool {
         matches!(self, Tier::Unreceivable)
     }
@@ -53,19 +52,12 @@ impl KnownShortcut {
             Tier::Unreceivable => "Windows keeps this shortcut for itself and never passes \
                  it to Hark, so it would never start a dictation. Pick another one."
                 .to_string(),
-            Tier::SystemTaken => format!(
-                "{} uses this shortcut too — it {}. Hark never swallows keys, so \
-                 dictating will do both.",
-                if cfg!(target_os = "macos") {
-                    "macOS"
-                } else {
-                    "Windows"
-                },
+            Tier::SystemTaken if self.app == "Linux" => format!(
+                "Depending on your Linux desktop settings, this shortcut also {}.",
                 self.action
             ),
-            Tier::AppTaken => format!(
-                "{} uses this shortcut too — it {}. Hark never swallows keys, so while that \
-                 app is running, dictating will do both.",
+            Tier::SystemTaken | Tier::AppTaken => format!(
+                "In {}, this shortcut {}. You may trigger both actions.",
                 self.app, self.action
             ),
         }
@@ -87,11 +79,8 @@ const fn sideless(key: PttKeyCode) -> &'static str {
 }
 
 /// What else this chord does, if anything well-known does.
-/// A lock key toggles whatever else is held down with it: Scroll Lock flips
-/// on Ctrl+Alt+ScrollLock exactly as it does on its own. That side effect
-/// belongs to the KEY, not the combination, so it must be reported for any
-/// chord containing one — unlike an app shortcut, where Ctrl+Shift+A genuinely
-/// is not Ctrl+A and exact matching is right.
+/// Lock keys can toggle even inside a larger chord. The Windows hook can
+/// prevent that in some press orders, so the warning remains conditional.
 fn lock_key_in(
     keys: &[PttKeyCode],
     table: &'static [KnownShortcut],
@@ -104,10 +93,20 @@ fn lock_key_in(
 
 pub fn lookup(keys: &[PttKeyCode]) -> Option<&'static KnownShortcut> {
     #[cfg(target_os = "macos")]
-    let table = crate::known_mac::KNOWN_MAC;
-    #[cfg(not(target_os = "macos"))]
-    let table = KNOWN;
-    lookup_in(keys, table)
+    {
+        lookup_in(keys, crate::known_mac::KNOWN_MAC)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Linux desktops differ. Keep common desktop and lock-key warnings,
+        // then reuse portable app bindings without inheriting Windows hotkeys.
+        lookup_in(keys, KNOWN_LINUX)
+            .or_else(|| lookup_in(keys, KNOWN).filter(|row| LINUX_APP_CHORDS.contains(&row.chord)))
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        lookup_in(keys, KNOWN)
+    }
 }
 
 pub(crate) fn lookup_in(
@@ -160,6 +159,107 @@ fn row_matches(row: &str, mine: &[&str], wildcards: bool) -> bool {
     row_len == mine.len()
 }
 
+#[cfg(target_os = "linux")]
+const KNOWN_LINUX: &[KnownShortcut] = {
+    const fn desktop(chord: &'static str, action: &'static str) -> KnownShortcut {
+        KnownShortcut {
+            chord,
+            tier: SystemTaken,
+            app: "Linux",
+            action,
+        }
+    }
+
+    const fn app(chord: &'static str, app: &'static str, action: &'static str) -> KnownShortcut {
+        KnownShortcut {
+            chord,
+            tier: AppTaken,
+            app,
+            action,
+        }
+    }
+
+    &[
+        desktop("CapsLock", "toggles Caps Lock"),
+        desktop("NumLock", "toggles Num Lock"),
+        desktop("ScrollLock", "toggles Scroll Lock"),
+        desktop("Alt+Tab", "switches windows"),
+        desktop("Alt+F4", "closes the active window"),
+        desktop("Alt+Space", "opens the window menu"),
+        desktop("Shift+F10", "opens the context menu"),
+        desktop("Apps", "opens the context menu"),
+        app(
+            "Ctrl+Shift+Space",
+            "Slack",
+            "mutes or unmutes you in a huddle",
+        ),
+        app("Ctrl+Shift+M", "Discord", "toggles your microphone"),
+        app("Ctrl+Shift+D", "Discord", "toggles deafen"),
+        app("Ctrl+Shift+P", "VS Code", "opens the command palette"),
+        app(
+            "Ctrl+Shift+T",
+            "Chrome and Firefox",
+            "reopens the last closed tab",
+        ),
+        app(
+            "Ctrl+Shift+W",
+            "Chrome and Firefox",
+            "closes the browser window and all its tabs",
+        ),
+    ]
+};
+
+// Share app descriptions that apply on Linux without importing Windows
+// shortcuts, Windows Terminal or Office-specific combinations.
+#[cfg(target_os = "linux")]
+const LINUX_APP_CHORDS: &[&str] = &[
+    "Ctrl+T",
+    "Ctrl+W",
+    "Ctrl+N",
+    "Ctrl+L",
+    "Ctrl+F",
+    "Ctrl+D",
+    "Ctrl+S",
+    "Ctrl+H",
+    "Ctrl+J",
+    "Ctrl+E",
+    "Ctrl+K",
+    "Ctrl+G",
+    "Ctrl+U",
+    "Ctrl+O",
+    "Ctrl+P",
+    "Ctrl+R",
+    "Ctrl+B",
+    "Ctrl+M",
+    "Ctrl+Q",
+    "Ctrl+Tab",
+    "Ctrl+Backtick",
+    "Ctrl+Backslash",
+    "Ctrl+Quote",
+    "Ctrl+Minus",
+    "Ctrl+Equals",
+    "Ctrl+Digit",
+    "Ctrl+Shift+Z",
+    "Ctrl+Shift+Tab",
+    "Ctrl+Shift+Delete",
+    "Ctrl+Shift+PageUp",
+    "Ctrl+Shift+PageDown",
+    "Alt+A",
+    "Alt+V",
+    "Alt+S",
+    "Alt+R",
+    "Alt+M",
+    "Alt+Y",
+    "Alt+Q",
+    "Alt+H",
+    "Alt+U",
+    "Alt+Shift+S",
+    "Alt+Shift+Up",
+    "Ctrl+Alt+Shift",
+    "Ctrl+Alt+Shift+C",
+    "Ctrl+Alt+Shift+V",
+];
+
 pub const KNOWN: &[KnownShortcut] = &[
     // ---- Most likely picks: natural push-to-talk grips, or shortcuts that
     // ---- fire even when the owning app is in the background. ----
@@ -170,9 +270,9 @@ pub const KNOWN: &[KnownShortcut] = &[
     KnownShortcut { chord: "Alt+Space", tier: SystemTaken, app: "Windows, ChatGPT desktop, Windows Terminal", action: "opens the window's system menu, and opens the ChatGPT desktop companion window over whatever you're in" },
     KnownShortcut { chord: "Ctrl+Alt+Shift", tier: AppTaken, app: "Zoom", action: "moves focus to the Zoom meeting controls, and can be turned into a Zoom global shortcut that fires from any app" },
     KnownShortcut { chord: "Alt+Shift", tier: SystemTaken, app: "Windows", action: "switches your input language when more than one is installed" },
-    KnownShortcut { chord: "CapsLock", tier: SystemTaken, app: "Windows", action: "toggles Caps Lock, so every dictation flips your capitalisation" },
+    KnownShortcut { chord: "CapsLock", tier: SystemTaken, app: "Windows", action: "toggles Caps Lock unless you press it last in an eligible push-to-talk shortcut with lock suppression enabled" },
     KnownShortcut { chord: "NumLock", tier: SystemTaken, app: "Windows", action: "toggles Num Lock, changing what your numpad types — and holding it about five seconds can switch on Toggle Keys" },
-    KnownShortcut { chord: "ScrollLock", tier: SystemTaken, app: "Windows", action: "toggles Scroll Lock, which still changes the arrow keys in Excel and some terminals" },
+    KnownShortcut { chord: "ScrollLock", tier: SystemTaken, app: "Windows", action: "toggles Scroll Lock unless you press it last in an eligible push-to-talk shortcut with lock suppression enabled" },
     KnownShortcut { chord: "Apps", tier: SystemTaken, app: "Windows", action: "opens the context menu, the same as a right-click" },
     KnownShortcut { chord: "Shift+F10", tier: SystemTaken, app: "Windows", action: "opens the context menu, the same as a right-click" },
     KnownShortcut { chord: "Win+Backtick", tier: AppTaken, app: "Windows Terminal", action: "drops down the quake-mode terminal from any app, whenever Windows Terminal is running" },
@@ -555,6 +655,42 @@ mod tests {
                 "{text} reported {:?}, which does not mention the toggle",
                 hit.action
             );
+        }
+    }
+
+    #[test]
+    fn windows_lock_warnings_explain_when_the_toggle_can_be_prevented() {
+        for text in ["LCtrl+LShift+CapsLock", "RCtrl+ScrollLock"] {
+            let warning = chord(text).windows_shortcut().unwrap().message();
+            assert!(warning.contains("press it last"), "{warning}");
+            assert!(warning.contains("lock suppression enabled"), "{warning}");
+            assert!(!warning.contains("never swallows"), "{warning}");
+        }
+        let num = chord("LCtrl+NumLock").windows_shortcut().unwrap().message();
+        assert!(num.contains("toggles Num Lock"));
+        assert!(!num.contains("suppression"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_keeps_local_warnings_without_windows_shortcuts() {
+        for text in ["LCtrl+LWin+V", "RWin+RCtrl+V", "LWin+P", "LWin+Backtick"] {
+            let chord = chord(text);
+            assert!(chord.windows_shortcut().is_some());
+            assert!(chord.known_shortcut().is_none(), "{text}");
+        }
+        for text in ["RCtrl+CapsLock", "RAlt+Tab", "LAlt+F4"] {
+            let warning = chord(text).known_shortcut().unwrap().message();
+            assert!(warning.contains("Linux"), "{warning}");
+            assert!(!warning.contains("suppression"), "{warning}");
+        }
+        for text in ["RCtrl+T", "LCtrl+3", "LShift+RCtrl+M"] {
+            assert_eq!(chord(text).known_shortcut().unwrap().tier, AppTaken);
+        }
+        for name in LINUX_APP_CHORDS {
+            let row = KNOWN.iter().find(|row| row.chord == *name).unwrap();
+            assert_eq!(row.tier, AppTaken);
+            assert!(!row.message().contains("Windows"), "{name}");
         }
     }
 

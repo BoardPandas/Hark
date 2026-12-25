@@ -55,7 +55,6 @@ struct Entry {
     term: TermEntry,
     expansion: String,
     scope: Scope,
-    exact: bool,
 }
 
 /// Expands user-authored trigger phrases into canned text.
@@ -123,7 +122,6 @@ impl Expander {
                 term,
                 expansion: expansion.clone(),
                 scope: *scope,
-                exact: false,
             });
             armed += 1;
 
@@ -143,7 +141,6 @@ impl Expander {
                     term,
                     expansion: expansion.clone(),
                     scope: *scope,
-                    exact: true,
                 });
             }
         }
@@ -155,7 +152,7 @@ impl Expander {
             b.term
                 .word_count()
                 .cmp(&a.term.word_count())
-                .then_with(|| b.exact.cmp(&a.exact))
+                .then_with(|| b.term.alias.cmp(&a.term.alias))
         });
         Expander {
             dm,
@@ -370,6 +367,52 @@ mod tests {
     fn anywhere_scope_splices_inline_and_preserves_punctuation() {
         let out = granted(Scope::Anywhere).expand("I confirmed (access granted), thanks.");
         assert_eq!(out.text, format!("I confirmed ({PARAGRAPH}), thanks."));
+        assert_eq!(out.fired.as_deref(), Some("access granted"));
+    }
+
+    #[test]
+    fn unspaced_dashes_separate_words_and_keep_their_original_bytes() {
+        let whole = granted(Scope::Utterance);
+        let inline = granted(Scope::Anywhere);
+        for dash in ["-", "‐", "‑", "–", "—", "−"] {
+            let extra = format!("access granted{dash}thanks");
+            let out = whole.expand(&extra);
+            assert_eq!(out.fired, None);
+            assert_eq!(out.text, extra);
+            let text = format!("access granted{dash}call me");
+            let out = inline.expand(&text);
+            assert_eq!(out.text, format!("{PARAGRAPH}{dash}call me"));
+            assert_eq!(out.fired.as_deref(), Some("access granted"));
+            assert_eq!(
+                whole.expand(&format!("access{dash}granted")).text,
+                PARAGRAPH
+            );
+        }
+    }
+
+    #[test]
+    fn fuzzy_triggers_cannot_consume_extra_text_in_a_compound_token() {
+        for scope in [Scope::Utterance, Scope::Anywhere] {
+            let e = granted(scope);
+            for text in [
+                "access granted/denied",
+                "access granted,thanks",
+                "access granted's",
+                "access granted.example",
+            ] {
+                let out = e.expand(text);
+                assert_eq!(out.fired, None, "{text}");
+                assert_eq!(out.text, text);
+            }
+        }
+        let e = expander_with_aliases(&[(
+            "access granted",
+            &["read/write enabled"],
+            "  First line.\nSecond line.\n",
+            Scope::Anywhere,
+        )]);
+        let out = e.expand("read/write enabled—thanks");
+        assert_eq!(out.text, "  First line.\nSecond line.\n—thanks");
         assert_eq!(out.fired.as_deref(), Some("access granted"));
     }
 

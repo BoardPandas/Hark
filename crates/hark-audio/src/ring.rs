@@ -1,17 +1,15 @@
-//! Lock-free SPSC ring buffer with an absolute sample counter.
+//! Lock-free, single-producer ring buffer with independent readers.
 //!
-//! The producer is the cpal input callback: `push*` performs only relaxed
-//! atomic stores plus one release store of the counter. No allocation, no
-//! locks, no syscalls (cpal #970: blocking or allocating in the callback can
-//! silently stop the stream). Samples are stored as `AtomicU32` bit patterns
-//! so concurrent overwrite during a consumer copy is a detected stale read,
-//! never undefined behavior.
+//! The cpal input callback reserves a batch, writes relaxed `AtomicU32` sample
+//! bits, then publishes the batch. Ordering costs are per batch. No allocation,
+//! locks or syscalls (cpal #970: blocking or allocating in the callback can
+//! silently stop the stream).
 //!
 //! The absolute counter (total samples ever written) lets any subsystem ask
 //! for "samples [start_abs .. end_abs)" regardless of wrapping. The consumer
 //! detects both "not produced yet" and "already overwritten".
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{fence, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -27,7 +25,9 @@ pub enum RangeError {
 
 struct Ring {
     data: Box<[AtomicU32]>,
-    /// Total samples ever pushed. The ring holds [written - capacity, written).
+    /// Exclusive end of the latest batch, including any write in progress.
+    reserved: AtomicU64,
+    /// Exclusive end of the last fully published batch.
     written: AtomicU64,
 }
 
@@ -38,6 +38,7 @@ pub fn ring(capacity: usize) -> (Producer, Consumer) {
     let data: Box<[AtomicU32]> = (0..capacity).map(|_| AtomicU32::new(0)).collect();
     let ring = Arc::new(Ring {
         data,
+        reserved: AtomicU64::new(0),
         written: AtomicU64::new(0),
     });
     (Producer { ring: ring.clone() }, Consumer { ring })
@@ -52,15 +53,23 @@ pub struct Producer {
 impl Producer {
     /// Push mono samples. Allocation-free and lock-free.
     pub fn push(&self, samples: &[f32]) {
+        self.push_samples(samples.iter().copied());
+    }
+
+    fn push_samples(&self, samples: impl ExactSizeIterator<Item = f32>) {
         let cap = self.ring.data.len() as u64;
         let start = self.ring.written.load(Ordering::Relaxed);
-        for (i, &s) in samples.iter().enumerate() {
+        let end = start + samples.len() as u64;
+        // Invalidate every slot this batch will reuse before touching any of
+        // them. A reader that sees a replacement must also see its reservation
+        // (see the matching acquire fence in read_range).
+        self.ring.reserved.store(end, Ordering::Relaxed);
+        fence(Ordering::Release);
+        for (i, s) in samples.enumerate() {
             let idx = ((start + i as u64) % cap) as usize;
             self.ring.data[idx].store(s.to_bits(), Ordering::Relaxed);
         }
-        self.ring
-            .written
-            .store(start + samples.len() as u64, Ordering::Release);
+        self.ring.written.store(end, Ordering::Release);
     }
 
     /// Fill loopback gaps without allocating in the audio callback.
@@ -92,15 +101,7 @@ impl Producer {
         if channels == 1 {
             return self.push(interleaved);
         }
-        let cap = self.ring.data.len() as u64;
-        let start = self.ring.written.load(Ordering::Relaxed);
-        let mut frames = 0u64;
-        for frame in interleaved.chunks_exact(channels) {
-            let idx = ((start + frames) % cap) as usize;
-            self.ring.data[idx].store(frame[0].to_bits(), Ordering::Relaxed);
-            frames += 1;
-        }
-        self.ring.written.store(start + frames, Ordering::Release);
+        self.push_samples(interleaved.chunks_exact(channels).map(|frame| frame[0]));
     }
 }
 
@@ -115,12 +116,9 @@ pub struct Consumer {
 impl Consumer {
     /// Take an additional read handle onto the same ring.
     ///
-    /// Reading is genuinely concurrent-safe: the ring has exactly one producer,
-    /// every read is bounded by the `written` counter loaded with `Acquire`,
-    /// and [`read_range`](Self::read_range) already re-checks that counter
-    /// afterwards so a reader lapped mid-copy gets a clean `Overwritten` error
-    /// rather than torn samples. Readers hold no state of their own and never
-    /// mutate the ring, so N of them cannot interfere with each other.
+    /// Readers hold no cursor state and never mutate the ring. Each one
+    /// checks publication before copying and reservations afterwards, so
+    /// a reader lapped mid-copy gets an `Overwritten` error.
     ///
     /// This exists for the streaming pump, which reads the same samples the
     /// worker will later assemble into the clip — deliberately, since the clip
@@ -135,15 +133,18 @@ impl Consumer {
         self.ring.written.load(Ordering::Acquire)
     }
 
-    /// The oldest absolute index still guaranteed present.
+    /// First published index outside the producer's current reservation.
+    /// A batch larger than the ring can leave no published samples available.
     pub fn oldest_available(&self) -> u64 {
         let written = self.total_written();
-        written.saturating_sub(self.ring.data.len() as u64)
+        let reserved = self.ring.reserved.load(Ordering::Relaxed);
+        reserved
+            .saturating_sub(self.ring.data.len() as u64)
+            .min(written)
     }
 
     /// Copy samples [start_abs, end_abs). Fails cleanly when the range is not
-    /// yet produced, already overwritten, or overwritten mid-copy (the
-    /// producer lapped us while we read; detected by re-checking the counter).
+    /// yet produced, already overwritten, or reserved for reuse mid-copy.
     pub fn read_range(&self, start_abs: u64, end_abs: u64) -> Result<Vec<f32>, RangeError> {
         if start_abs > end_abs {
             return Err(RangeError::Backwards);
@@ -159,7 +160,7 @@ impl Consumer {
         if start_abs < written.saturating_sub(cap) {
             return Err(RangeError::Overwritten {
                 requested_start: start_abs,
-                oldest: written - cap,
+                oldest: self.oldest_available(),
             });
         }
         let mut out = Vec::with_capacity((end_abs - start_abs) as usize);
@@ -167,13 +168,16 @@ impl Consumer {
             let idx = (abs % cap) as usize;
             out.push(f32::from_bits(self.ring.data[idx].load(Ordering::Relaxed)));
         }
-        // The producer may have wrapped past our start while we copied; the
-        // copy would then contain a mix of old and new audio. Detect and fail.
-        let written_after = self.total_written();
-        if start_abs < written_after.saturating_sub(cap) {
+        // Acquiring `written` above rules out older samples. If any relaxed
+        // load saw a newer sample, that store/load pair synchronizes the
+        // producer's release fence with this acquire fence. The reservation
+        // below must then cover that overwrite, even before publication.
+        fence(Ordering::Acquire);
+        let oldest = self.oldest_available();
+        if start_abs < oldest {
             return Err(RangeError::Overwritten {
                 requested_start: start_abs,
-                oldest: written_after - cap,
+                oldest,
             });
         }
         Ok(out)
@@ -245,6 +249,65 @@ mod tests {
                 oldest: 12
             }
         );
+    }
+
+    #[test]
+    fn wrapped_samples_cannot_be_read_under_old_indexes_before_publication() {
+        let (p, c) = ring(4);
+        p.push(&indexed(4));
+        let pump = c.reader();
+        p.push_samples((4..6).map(|i| {
+            if i == 5 {
+                // Slot 0 has been replaced, but this batch is still being written.
+                assert_eq!(c.total_written(), 4);
+                assert_eq!(
+                    c.read_range(0, 4),
+                    Err(RangeError::Overwritten {
+                        requested_start: 0,
+                        oldest: 2,
+                    })
+                );
+                assert_eq!(
+                    pump.read_range(pump.oldest_available(), 4).unwrap(),
+                    [2., 3.]
+                );
+                assert_eq!(
+                    pump.read_range(4, 5),
+                    Err(RangeError::NotYetProduced {
+                        requested_end: 5,
+                        written: 4,
+                    })
+                );
+            }
+            i as f32
+        }));
+        assert_eq!(c.read_range(2, 6).unwrap(), [2., 3., 4., 5.]);
+    }
+
+    #[test]
+    fn oversized_batch_leaves_an_empty_published_range_until_complete() {
+        let (p, c) = ring(3);
+        p.push(&indexed(3));
+        p.push_samples((3..8).map(|i| {
+            if i == 4 {
+                // A recorder retrying from the oldest sample must still be
+                // able to drain up to the published end without going backwards.
+                let end = c.total_written();
+                assert_eq!(end, 3);
+                assert_eq!(c.oldest_available(), end);
+                assert_eq!(c.read_range(end, end).unwrap(), Vec::<f32>::new());
+                assert_eq!(
+                    c.read_range(0, end),
+                    Err(RangeError::Overwritten {
+                        requested_start: 0,
+                        oldest: end,
+                    })
+                );
+            }
+            i as f32
+        }));
+        assert_eq!(c.oldest_available(), 5);
+        assert_eq!(c.read_range(5, 8).unwrap(), [5., 6., 7.]);
     }
 
     #[test]

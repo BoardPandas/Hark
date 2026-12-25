@@ -124,7 +124,7 @@ pub fn model_endpoint_section(ui: &mut Ui, draft: &mut Settings, bufs: &mut Form
     bufs.force_endpoint_open = false;
     let custom = draft.provider.kind == ProviderKind::OpenaiCompatible;
     // egui ids a header by its label; the salt keeps the open state when it changes.
-    CollapsingHeader::new(super::provider_help::model_header(custom))
+    CollapsingHeader::new(super::provider_help::model_header(draft.provider.kind))
         .id_salt("stt-model-endpoint")
         .default_open(custom)
         .open(force_open)
@@ -158,6 +158,13 @@ pub fn model_endpoint_section(ui: &mut Ui, draft: &mut Settings, bufs: &mut Form
                 draft.provider.model = none_if_empty(&bufs.model);
             }
 
+            if draft.provider.kind == ProviderKind::Gemini {
+                crate::ui::widgets::caption(
+                    ui,
+                    "Gemini Live always connects directly to Google. Change the chat address under Cleanup provider.",
+                );
+                return;
+            }
             ui.label(RichText::new("Base URL").weak());
             let hint = if custom {
                 "https://host/v1 (required)".to_string()

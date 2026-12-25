@@ -35,13 +35,13 @@
 //!   it (`evdev_nodes.rs`).
 
 use crate::capture::CaptureEvent;
-use crate::edges::{ChordTracker, PttChord, PttEvent};
+use crate::edges::{PttChord, PttEvent};
 use crate::evdev_nodes::{self, Nodes};
 use crate::keycode::{PttKeyCode, ALL_KEYS};
 use crate::shortcuts::{ShortcutEvent, ShortcutTracker};
 use crate::{AliveGuard, CaptureTap, HotkeyError, ListenerHandle};
-use evdev::{Device, EventType, KeyCode};
-use std::io::{PipeReader, PipeWriter, Write};
+use evdev::{AttributeSetRef, Device, EventType, KeyCode};
+use std::io::{ErrorKind, PipeReader, PipeWriter, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -242,13 +242,9 @@ fn unmappable(chord: &PttChord) -> Vec<PttKeyCode> {
 /// excluding mice, lid switches and power buttons (whose only `EV_KEY` codes
 /// are `BTN_*` / `KEY_POWER`, none of them chord-capable).
 fn is_chord_capable(device: &Device) -> bool {
-    let Some(keys) = device.supported_keys() else {
-        return false;
-    };
-    ALL_KEYS
-        .iter()
-        .filter_map(|k| key_to_evdev(*k))
-        .any(|code| keys.contains(code))
+    device
+        .supported_keys()
+        .is_some_and(|keys| keys.iter().any(|code| evdev_to_key(code).is_some()))
 }
 
 /// Is this the virtual keyboard `hark-inject` pastes through?
@@ -320,25 +316,39 @@ impl Stopper {
     }
 }
 
-/// What the listener thread is doing with the edges it reads.
+enum EventSink {
+    Dictation(Sender<PttEvent>),
+    Shared(Sender<ShortcutEvent>),
+}
+
+impl EventSink {
+    fn disconnected_after(&self, event: ShortcutEvent) -> bool {
+        match (self, event) {
+            (Self::Dictation(tx), ShortcutEvent::Dictation(event)) => tx.send(event).is_err(),
+            (Self::Shared(tx), event) => tx.send(event).is_err(),
+            _ => false,
+        }
+    }
+}
+
+/// Both listener entry points use the same buffered edges and release checks.
 enum Mode {
-    /// Push-to-talk: feed a `ChordTracker` and emit engage/disengage edges,
-    /// unless the settings recorder has armed the tap.
-    Ptt {
-        tracker: ChordTracker,
-        tx: Sender<PttEvent>,
-        tap: Arc<std::sync::OnceLock<Arc<CaptureTap>>>,
-    },
-    /// Push-to-talk plus the optional meeting chord, routed like the Windows
-    /// shared hook: dictation keeps its full edge stream, the meeting chord
-    /// toggles once per physical engage edge.
     Shortcuts {
         tracker: Box<ShortcutTracker>,
-        tx: Sender<ShortcutEvent>,
+        tx: EventSink,
         tap: Arc<std::sync::OnceLock<Arc<CaptureTap>>>,
     },
     /// Recording a shortcut: forward every chord-capable edge raw.
     Capture { tx: Sender<CaptureEvent> },
+}
+
+impl Mode {
+    fn engaged(&self) -> bool {
+        match self {
+            Self::Shortcuts { tracker, .. } => tracker.engaged(),
+            Self::Capture { .. } => false,
+        }
+    }
 }
 
 pub(crate) fn spawn_listener(
@@ -346,42 +356,9 @@ pub(crate) fn spawn_listener(
     swallow_locks: bool,
     tx: Sender<PttEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    if swallow_locks {
-        // Not silently ignored: a user who set this and still sees Caps Lock
-        // flip deserves to find out why from the log rather than from
-        // guessing. (Module docs: EVIOCGRAB is the only lever, and it takes
-        // the whole device.)
-        log::info!(
-            "hark-hotkey: hotkey.swallow_locks has no effect on Linux; the kernel \
-             offers no way to suppress one key without grabbing the whole device"
-        );
-    }
-    for key in unmappable(&chord) {
-        log::warn!(
-            "hark-hotkey: the chord contains {key}, which has no evdev equivalent; \
-             push-to-talk cannot see that key on Linux"
-        );
-    }
-    let (capture_tx, capture_rx) = mpsc::channel();
-    let shared: Arc<std::sync::OnceLock<Arc<CaptureTap>>> = Arc::new(std::sync::OnceLock::new());
-    let mut handle = spawn_loop(
-        "hark-hotkey",
-        Mode::Ptt {
-            tracker: ChordTracker::with_lock_suppression(chord, swallow_locks),
-            tx,
-            tap: shared.clone(),
-        },
-    )?;
-    let tap = Arc::new(CaptureTap::new(capture_tx, handle.alive.clone()));
-    let _ = shared.set(tap.clone());
-    handle.tap = Some(tap);
-    handle.capture_rx = Some(capture_rx);
-    Ok(handle)
+    spawn_routed(chord, swallow_locks, None, None, EventSink::Dictation(tx))
 }
 
-/// The shared listener, mirroring `hook_win.rs`: one evdev loop, two chord
-/// trackers, meeting toggles on engage edges only. The capture tap rides the
-/// same loop exactly as the dictation listener's does.
 pub(crate) fn spawn_shared_listener(
     chord: PttChord,
     swallow_locks: bool,
@@ -389,9 +366,24 @@ pub(crate) fn spawn_shared_listener(
     paste_last: Option<PttChord>,
     tx: Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
+    spawn_routed(
+        chord,
+        swallow_locks,
+        meeting,
+        paste_last,
+        EventSink::Shared(tx),
+    )
+}
+
+fn observed_shortcuts(
+    chord: PttChord,
+    swallow_locks: bool,
+    meeting: Option<PttChord>,
+    paste_last: Option<PttChord>,
+) -> ShortcutTracker {
     if swallow_locks {
         log::info!(
-            "hark-hotkey: hotkey.swallow_locks has no effect on Linux; the kernel \
+            "hark-hotkey: hotkey.swallow_lock_keys has no effect on Linux; the kernel \
              offers no way to suppress one key without grabbing the whole device"
         );
     }
@@ -407,12 +399,23 @@ pub(crate) fn spawn_shared_listener(
             );
         }
     }
+    // Every lock press reaches the kernel, so the watchdog must check it too.
+    ShortcutTracker::new(chord, false, meeting, paste_last)
+}
+
+fn spawn_routed(
+    chord: PttChord,
+    swallow_locks: bool,
+    meeting: Option<PttChord>,
+    paste_last: Option<PttChord>,
+    tx: EventSink,
+) -> Result<ListenerHandle, HotkeyError> {
     let (capture_tx, capture_rx) = mpsc::channel();
     let shared: Arc<std::sync::OnceLock<Arc<CaptureTap>>> = Arc::new(std::sync::OnceLock::new());
     let mut handle = spawn_loop(
         "hark-hotkey",
         Mode::Shortcuts {
-            tracker: Box::new(ShortcutTracker::new(
+            tracker: Box::new(observed_shortcuts(
                 chord,
                 swallow_locks,
                 meeting,
@@ -500,7 +503,6 @@ fn run(
     stopping: &AtomicBool,
 ) {
     let mut last_scan = Instant::now();
-    let mut engaged = false;
 
     while !stopping.load(Ordering::SeqCst) {
         // The stop pipe is always fd 0 of the set, so index 0 needs no lookup.
@@ -519,13 +521,17 @@ fn run(
         }
 
         // A held chord is the only thing that needs sub-second attention.
-        let timeout = if engaged { WATCHDOG_MS } else { RESCAN_MS };
+        let timeout = if mode.engaged() {
+            WATCHDOG_MS
+        } else {
+            RESCAN_MS
+        };
         // SAFETY: `fds` is a live, correctly sized array of pollfd; every fd in
         // it is owned by this thread for the duration of the call.
         let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
         if ready < 0 {
             let e = std::io::Error::last_os_error();
-            if e.kind() == std::io::ErrorKind::Interrupted {
+            if e.kind() == ErrorKind::Interrupted {
                 continue;
             }
             log::error!("{name}: poll failed ({e}); stopping the listener");
@@ -535,37 +541,14 @@ fn run(
             return;
         }
 
-        let mut disconnected = false;
-        let mut failed: Vec<PathBuf> = Vec::new();
         // Keep later transitions available while replaying the batch: a live
         // key-state query may already include their releases. Device borrows
         // also end before dispatch needs the kernel state of other members.
         let mut edges: Vec<(PttKeyCode, bool)> = Vec::new();
         // Skip index 0: that is the stop pipe, and the flag check above is the
         // only thing that reads it.
-        for (slot, (path, device)) in fds[1..].iter().zip(devices.iter_mut()) {
-            if slot.revents == 0 {
-                continue;
-            }
-            // POLLERR/POLLHUP is an unplugged keyboard. poll would report it
-            // again at once, so it leaves the set now, not at the next rescan.
-            if slot.revents & libc::POLLIN == 0 {
-                failed.push(path.clone());
-                continue;
-            }
-            let events = match device.fetch_events() {
-                Ok(events) => events.collect::<Vec<_>>(),
-                // A non-blocking fd that poll reported readable can still come
-                // up empty (another reader drained it, a spurious wakeup); that
-                // is EAGAIN, not a fault, and logging it would spam.
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
-                Err(e) => {
-                    log::warn!("{name}: {} read failed ({e})", path.display());
-                    failed.push(path.clone());
-                    continue;
-                }
-            };
-            for event in events {
+        read_ready(name, &mut nodes, &mut devices, &fds[1..], |device| {
+            for event in device.fetch_events()? {
                 if event.event_type() != EventType::KEY {
                     continue;
                 }
@@ -579,137 +562,96 @@ fn run(
                     edges.push((key, down));
                 }
             }
-        }
-        for (index, &(key, down)) in edges.iter().enumerate() {
-            if dispatch(
-                &mut mode,
-                key,
-                down,
-                &mut engaged,
-                &edges[index + 1..],
-                &devices,
-            ) {
-                disconnected = true;
-            }
-        }
-
-        // Before the watchdog, so a chord held on a keyboard that just went
-        // away is judged without it.
-        for path in &failed {
-            log::info!("{name}: {} went away", path.display());
-            nodes.mark_failed(path, Instant::now());
-            devices.retain(|(known, _)| known != path);
-        }
-
-        if engaged && watchdog(&mut mode, &devices, &mut engaged, Instant::now()) {
-            disconnected = true;
-        }
-
-        if disconnected {
+            Ok(())
+        });
+        if dispatch_batch(&mut mode, &edges, |key| physically_down(&devices, key)) {
             // Same contract as the Windows hook: no receiver, no reason to
             // keep reading keys for the rest of the session.
             log::warn!("{name}: listener receiver is gone; stopping");
             return;
         }
 
-        // Never during a hold: opening a newly plugged device can stall this
-        // thread, and the release edge is what ends the recording. The
-        // watchdog bounds how long a hold can defer it.
-        if !engaged && last_scan.elapsed() >= Duration::from_millis(RESCAN_MS as u64) {
+        if !mode.engaged() && last_scan.elapsed() >= Duration::from_millis(RESCAN_MS as u64) {
             last_scan = Instant::now();
             rescan(name, &mut nodes, &mut devices);
         }
     }
 }
 
-/// Feed one edge to whatever the listener is doing. Returns true when the
-/// receiving end has gone away.
-fn dispatch(
-    mode: &mut Mode,
-    key: PttKeyCode,
-    down: bool,
-    engaged: &mut bool,
-    remaining: &[(PttKeyCode, bool)],
-    devices: &[(PathBuf, Device)],
-) -> bool {
-    match mode {
-        Mode::Ptt { tap, .. } | Mode::Shortcuts { tap, .. }
-            if tap.get().is_some_and(|t| t.forward(key, down)) =>
-        {
-            // The settings recorder consumed it, so the tracker never sees it
-            // and the chord being recorded cannot also fire a dictation.
-            false
-        }
-        Mode::Ptt { tracker, tx, .. } => {
-            // evdev reports edges only for keys that really changed, so unlike
-            // the Windows hook there is nothing to re-verify against a second
-            // source: the kernel IS the source of truth here.
-            match tracker.on_event(key, down, false) {
-                Some(event) => {
-                    // Only edges move the watchdog. `on_event` never polls, so
-                    // it cannot report an interception, but the guard keeps
-                    // that true if it ever does.
-                    if !matches!(event, PttEvent::Intercepted(_)) {
-                        *engaged = event == PttEvent::Down;
-                    }
-                    tx.send(event).is_err()
+/// Drop failed descriptors before polling again. A dead fd stays ready even
+/// if a replacement keyboard already occupies the same event path.
+fn read_ready<D>(
+    name: &str,
+    nodes: &mut Nodes,
+    devices: &mut Vec<(PathBuf, D)>,
+    slots: &[libc::pollfd],
+    mut read: impl FnMut(&mut D) -> std::io::Result<()>,
+) {
+    let mut slots = slots.iter();
+    devices.retain_mut(|(path, device)| {
+        let flags = slots.next().expect("one poll slot per device").revents;
+        if flags & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) == 0 {
+            if flags & libc::POLLIN == 0 {
+                return true;
+            }
+            match read(device) {
+                Ok(()) => return true,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    return true
                 }
-                None => false,
+                Err(e) => log::warn!("{name}: {} read failed ({e})", path.display()),
             }
         }
-        Mode::Shortcuts { tracker, tx, .. } => {
-            let now = Instant::now();
-            let events = tracker.on_buffered_event(
-                key,
-                down,
-                remaining,
-                |k| physically_down(devices, k),
-                now,
-            );
-            *engaged = tracker.engaged();
-            events
-                .into_iter()
-                .flatten()
-                .any(|event| tx.send(event).is_err())
-        }
-        Mode::Capture { tx } => tx.send(CaptureEvent { key, down }).is_err(),
-    }
+        nodes.mark_failed(path, Instant::now());
+        false
+    });
 }
 
-/// One watchdog poll: if a chord the tracker believes is held is no longer
-/// physically down, its release never arrived -- emit it so the recording ends
-/// instead of running forever. Clears `engaged` once nothing is held, which is
-/// also what lets the rescan run again after an unplug mid-hold. Returns true
-/// when the receiving end has gone away.
-fn watchdog(
+/// Replay the batch, then check for missed releases. Only a failed send
+/// means the listener should exit. The tracker owns the hold state.
+fn dispatch_batch(
     mode: &mut Mode,
-    devices: &[(PathBuf, Device)],
-    engaged: &mut bool,
-    now: Instant,
+    edges: &[(PttKeyCode, bool)],
+    mut held: impl FnMut(PttKeyCode) -> bool,
 ) -> bool {
-    match mode {
-        Mode::Ptt { tracker, tx, .. } => {
-            let healed = tracker.resync_released(|key| physically_down(devices, key), now);
-            *engaged = tracker.is_engaged();
-            let Some(event) = healed else {
-                return false;
-            };
-            log::warn!("push-to-talk release never arrived; ending the recording");
-            tx.send(event).is_err()
+    let (tracker, tx, tap) = match mode {
+        Mode::Shortcuts { tracker, tx, tap } => (tracker, tx, tap),
+        Mode::Capture { tx } => {
+            return edges
+                .iter()
+                .any(|&(key, down)| tx.send(CaptureEvent { key, down }).is_err());
         }
-        Mode::Shortcuts { tracker, tx, .. } => {
-            // Heal both chords' releases, but only dictation needs the
-            // outgoing edge; a meeting toggle is never invented from a poll.
-            let healed = tracker.resync(|key| physically_down(devices, key), now);
-            *engaged = tracker.engaged();
-            let Some(event) = healed else {
-                return false;
-            };
-            log::warn!("push-to-talk release never arrived; ending the recording");
-            tx.send(event).is_err()
+    };
+    for (index, &(key, down)) in edges.iter().enumerate() {
+        if tap.get().is_some_and(|t| t.forward(key, down)) {
+            // A shortcut being recorded cannot also fire a dictation.
+            continue;
         }
-        Mode::Capture { .. } => false,
+        let events =
+            tracker.on_buffered_event(key, down, &edges[index + 1..], &mut held, Instant::now());
+        if events
+            .into_iter()
+            .flatten()
+            .any(|event| tx.disconnected_after(event))
+        {
+            return true;
+        }
     }
+    if !tracker.engaged() {
+        return false;
+    }
+    // Meeting and paste state can recover silently. Only an unsuppressed
+    // dictation needs an outgoing release.
+    let Some(event) = tracker.resync(held, Instant::now()) else {
+        return false;
+    };
+    log::warn!("push-to-talk release never arrived; ending the recording");
+    tx.disconnected_after(event)
+}
+
+fn key_is_down(state: &AttributeSetRef<KeyCode>, key: PttKeyCode) -> bool {
+    key_to_evdev(key).is_some_and(|code| state.contains(code))
+        || (key == K::Enter && state.contains(KeyCode::KEY_KPENTER))
 }
 
 /// Is `key` physically held on any attached keyboard? Asks the kernel for each
@@ -720,12 +662,9 @@ fn watchdog(
 /// is to end recordings that should have ended, and an unreadable keyboard is
 /// not evidence that a key is still down.
 fn physically_down(devices: &[(PathBuf, Device)], key: PttKeyCode) -> bool {
-    let Some(code) = key_to_evdev(key) else {
-        return false;
-    };
     devices
         .iter()
-        .any(|(_, device)| device.get_key_state().is_ok_and(|s| s.contains(code)))
+        .any(|(_, device)| device.get_key_state().is_ok_and(|s| key_is_down(&s, key)))
 }
 
 /// Pick up keyboards plugged in since the last pass and drop the ones that
@@ -770,19 +709,23 @@ mod tests {
         reader.read_exact(&mut [0]).unwrap();
     }
 
-    #[test]
-    fn shared_dispatch_preserves_complete_shortcuts_before_polling_released_keys() {
-        let (tx, rx) = mpsc::channel();
-        let mut mode = Mode::Shortcuts {
-            tracker: Box::new(ShortcutTracker::new(
-                PttChord::parse("LCtrl+F12").unwrap(),
-                false,
-                Some(PttChord::parse("LCtrl+F11").unwrap()),
-                None,
+    fn mode(ptt: &str, meeting: Option<&str>, paste: Option<&str>, tx: EventSink) -> Mode {
+        Mode::Shortcuts {
+            tracker: Box::new(observed_shortcuts(
+                PttChord::parse(ptt).unwrap(),
+                true,
+                meeting.map(|m| PttChord::parse(m).unwrap()),
+                paste.map(|p| PttChord::parse(p).unwrap()),
             )),
             tx,
             tap: Arc::new(std::sync::OnceLock::new()),
-        };
+        }
+    }
+
+    #[test]
+    fn shared_dispatch_preserves_complete_shortcuts_before_polling_released_keys() {
+        let (tx, rx) = mpsc::channel();
+        let mut mode = mode("LCtrl+F12", Some("LCtrl+F11"), None, EventSink::Shared(tx));
         let edges = [
             (K::LCtrl, true),
             (K::F12, true),
@@ -791,19 +734,8 @@ mod tests {
             (K::F12, false),
             (K::F11, false),
         ];
-        let mut engaged = false;
-        for (index, &(key, down)) in edges.iter().enumerate() {
-            // No devices means the live poll reports every key released,
-            // as when this entire press/release batch predates dispatch.
-            assert!(!dispatch(
-                &mut mode,
-                key,
-                down,
-                &mut engaged,
-                &edges[index + 1..],
-                &[],
-            ));
-        }
+        // The live poll sees every key released after a complete tap.
+        assert!(!dispatch_batch(&mut mode, &edges, |_| false));
         assert_eq!(
             rx.try_iter().collect::<Vec<_>>(),
             [
@@ -812,43 +744,23 @@ mod tests {
                 ShortcutEvent::Dictation(PttEvent::Up),
             ]
         );
-        assert!(!engaged);
-        assert!(!watchdog(&mut mode, &[], &mut engaged, Instant::now()));
+        assert!(!mode.engaged());
+        assert!(!dispatch_batch(&mut mode, &[], |_| false));
         assert!(rx.try_recv().is_err());
     }
 
     #[test]
     fn unplugging_the_keyboard_mid_hold_ends_the_hold_and_frees_the_rescan() {
-        // The rescan waits for `engaged` to clear. If healing left it set, the
-        // keyboard plugged back in would never be opened.
-        let chord = || PttChord::parse("LCtrl+LWin").unwrap();
-        let tap = || Arc::new(std::sync::OnceLock::new());
         let (ptt_tx, ptt_rx) = mpsc::channel();
         let (shared_tx, shared_rx) = mpsc::channel();
-        let ptt = Mode::Ptt {
-            tracker: ChordTracker::with_lock_suppression(chord(), false),
-            tx: ptt_tx,
-            tap: tap(),
-        };
-        let shared = Mode::Shortcuts {
-            tracker: Box::new(ShortcutTracker::new(chord(), false, None, None)),
-            tx: shared_tx,
-            tap: tap(),
-        };
-        for mut mode in [ptt, shared] {
-            let mut engaged = false;
-            // One batch, so the shared tracker sees Ctrl's later release and
-            // counts it as held now without a device to ask.
-            let edges = [(K::LCtrl, true), (K::LWin, true), (K::LCtrl, false)];
-            for index in 0..2 {
-                let (key, down) = edges[index];
-                dispatch(&mut mode, key, down, &mut engaged, &edges[index + 1..], &[]);
-            }
-            assert!(engaged);
-            // The device is gone, so no release arrives and no key reads down.
-            let later = Instant::now() + Duration::from_secs(2);
-            assert!(!watchdog(&mut mode, &[], &mut engaged, later));
-            assert!(!engaged);
+        for tx in [EventSink::Dictation(ptt_tx), EventSink::Shared(shared_tx)] {
+            let mut mode = mode("LCtrl+LWin", None, None, tx);
+            let edges = [(K::LCtrl, true), (K::LWin, true)];
+            assert!(!dispatch_batch(&mut mode, &edges, |_| true));
+            assert!(mode.engaged());
+            // Unplugging leaves no keyboard to report a release.
+            assert!(!dispatch_batch(&mut mode, &[], |_| false));
+            assert!(!mode.engaged());
         }
         assert_eq!(
             ptt_rx.try_iter().collect::<Vec<_>>(),
@@ -859,6 +771,171 @@ mod tests {
             [
                 ShortcutEvent::Dictation(PttEvent::Down),
                 ShortcutEvent::Dictation(PttEvent::UpMissed),
+            ]
+        );
+    }
+
+    #[test]
+    fn losing_the_lock_keyboard_ends_dictation_while_ctrl_is_still_held() {
+        let (tx, rx) = mpsc::channel();
+        let mut mode = mode("RCtrl+CapsLock", None, None, EventSink::Shared(tx));
+        let edges = [(K::RCtrl, true), (K::CapsLock, true)];
+        assert!(!dispatch_batch(&mut mode, &edges, |_| true));
+        assert!(mode.engaged());
+        assert!(!dispatch_batch(&mut mode, &[], |k| k == K::RCtrl));
+        assert!(!mode.engaged());
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                ShortcutEvent::Dictation(PttEvent::Down),
+                ShortcutEvent::Dictation(PttEvent::UpMissed),
+            ]
+        );
+    }
+
+    #[test]
+    fn watchdog_reports_a_disconnected_dictation_receiver() {
+        let (tx, rx) = mpsc::channel();
+        let mut mode = mode("RCtrl+ScrollLock", None, None, EventSink::Dictation(tx));
+        let edges = [(K::RCtrl, true), (K::ScrollLock, true)];
+        assert!(!dispatch_batch(&mut mode, &edges, |_| true));
+        assert_eq!(rx.try_recv().unwrap(), PttEvent::Down);
+        drop(rx);
+        assert!(dispatch_batch(&mut mode, &[], |k| k == K::RCtrl));
+        assert!(!mode.engaged());
+    }
+
+    #[test]
+    fn capture_bypasses_the_tracker_and_a_stale_modifier_cannot_start_a_hold() {
+        let (tx, rx) = mpsc::channel();
+        let mut mode = mode("RCtrl+Enter", None, None, EventSink::Dictation(tx));
+        let (capture_tx, captured) = mpsc::channel();
+        let recorder = Arc::new(CaptureTap::new(capture_tx, Arc::new(AtomicBool::new(true))));
+        recorder.on.store(true, Ordering::Relaxed);
+        let Mode::Shortcuts { tap, .. } = &mode else {
+            unreachable!()
+        };
+        assert!(tap.set(recorder.clone()).is_ok());
+        let edges = [(K::RCtrl, true), (K::Enter, true)];
+        assert!(!dispatch_batch(&mut mode, &edges, |_| true));
+        assert_eq!(
+            captured
+                .try_iter()
+                .map(|e| (e.key, e.down))
+                .collect::<Vec<_>>(),
+            edges
+        );
+        recorder.on.store(false, Ordering::Relaxed);
+        // Ctrl disappeared between batches. Enter alone must not engage.
+        assert!(!dispatch_batch(&mut mode, &edges[..1], |_| true));
+        assert!(!dispatch_batch(&mut mode, &edges[1..], |k| k == K::Enter));
+        assert!(!mode.engaged());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn watchdog_tracks_remaining_holds_and_disarms_after_silent_recovery() {
+        let (tx, rx) = mpsc::channel();
+        let mut mode = mode("F12", Some("F11"), Some("LCtrl+F10"), EventSink::Shared(tx));
+        let edges = [K::F12, K::F11, K::LCtrl, K::F10].map(|key| (key, true));
+        assert!(!dispatch_batch(&mut mode, &edges, |_| true));
+        assert!(!dispatch_batch(&mut mode, &[], |k| k == K::LCtrl));
+        assert!(mode.engaged(), "paste still pending");
+        assert!(!dispatch_batch(&mut mode, &[], |_| false));
+        assert!(!mode.engaged());
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                ShortcutEvent::Dictation(PttEvent::Down),
+                ShortcutEvent::MeetingToggle,
+                ShortcutEvent::Dictation(PttEvent::Cancel),
+            ]
+        );
+    }
+
+    #[test]
+    fn rescan_reopens_reused_paths_and_preserves_live_keyboards() {
+        let slot = |revents| libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents,
+        };
+        for failure in [
+            libc::POLLHUP,
+            libc::POLLERR,
+            libc::POLLNVAL,
+            libc::POLLHUP | libc::POLLIN,
+        ] {
+            let mut nodes = Nodes::default();
+            let mut devices = Vec::new();
+            let listing = || {
+                [("event0", 1), ("event1", 2)]
+                    .map(|(path, ino)| {
+                        (
+                            PathBuf::from(path),
+                            evdev_nodes::Stamp {
+                                ino,
+                                rdev: ino,
+                                mode: 0,
+                                ctime: (0, 0),
+                            },
+                        )
+                    })
+                    .to_vec()
+            };
+            nodes.update(listing(), &mut devices, Instant::now(), |path| {
+                Ok(Some(if path == Path::new("event0") { 1 } else { 2 }))
+            });
+            read_ready(
+                "test",
+                &mut nodes,
+                &mut devices,
+                &[slot(failure), slot(libc::POLLIN)],
+                |id| {
+                    assert_eq!(*id, 2);
+                    Ok(())
+                },
+            );
+            assert_eq!(devices, [("event1".into(), 2)]);
+            // Even if the replacement has the same stamp, the listener
+            // must have told the node cache that this path needs a retry.
+            nodes.update(
+                listing(),
+                &mut devices,
+                Instant::now() + Duration::from_secs(2),
+                |path| {
+                    assert_eq!(path, Path::new("event0"));
+                    Ok(Some(3))
+                },
+            );
+            assert_eq!(devices, [("event1".into(), 2), ("event0".into(), 3)]);
+        }
+    }
+
+    #[test]
+    fn only_permanent_read_errors_drop_a_keyboard() {
+        let mut devices = vec![
+            ("event0".into(), libc::EAGAIN),
+            ("event1".into(), libc::ENODEV),
+            ("event2".into(), libc::EINTR),
+        ];
+        let ready = libc::pollfd {
+            fd: -1,
+            events: libc::POLLIN,
+            revents: libc::POLLIN,
+        };
+        read_ready(
+            "test",
+            &mut Nodes::default(),
+            &mut devices,
+            &[ready; 3],
+            |errno| Err(std::io::Error::from_raw_os_error(*errno)),
+        );
+        assert_eq!(
+            devices,
+            [
+                ("event0".into(), libc::EAGAIN),
+                ("event2".into(), libc::EINTR)
             ]
         );
     }
@@ -920,6 +997,40 @@ mod tests {
         assert_eq!(evdev_to_key(KeyCode::KEY_KPENTER), Some(PttKeyCode::Enter));
         assert_eq!(evdev_to_key(KeyCode::KEY_ENTER), Some(PttKeyCode::Enter));
         assert_eq!(key_to_evdev(PttKeyCode::Enter), Some(KeyCode::KEY_ENTER));
+    }
+
+    #[test]
+    fn either_enter_position_can_start_and_sustain_a_hold() {
+        let ctrl = KeyCode::KEY_RIGHTCTRL;
+        for (code, presses) in [
+            (KeyCode::KEY_ENTER, [KeyCode::KEY_ENTER, ctrl]),
+            (KeyCode::KEY_KPENTER, [KeyCode::KEY_KPENTER, ctrl]),
+            (KeyCode::KEY_KPENTER, [ctrl, KeyCode::KEY_KPENTER]),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let mut mode = mode("RCtrl+Enter", None, None, EventSink::Shared(tx));
+            let mut state = evdev::AttributeSet::new();
+            for press in presses {
+                state.insert(press);
+                let edge = (evdev_to_key(press).unwrap(), true);
+                assert!(!dispatch_batch(&mut mode, &[edge], |k| key_is_down(
+                    &state, k
+                )));
+            }
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                ShortcutEvent::Dictation(PttEvent::Down)
+            );
+            assert!(!dispatch_batch(&mut mode, &[], |k| key_is_down(&state, k)));
+            assert!(mode.engaged());
+            state.remove(code);
+            assert!(!dispatch_batch(&mut mode, &[], |k| key_is_down(&state, k)));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                ShortcutEvent::Dictation(PttEvent::UpMissed)
+            );
+            assert!(!mode.engaged());
+        }
     }
 
     #[test]

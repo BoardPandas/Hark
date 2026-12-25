@@ -81,9 +81,9 @@ impl Drop for StagedUpdate {
 pub struct Updater {
     phase: Phase,
     rx: Option<Receiver<Msg>>,
-    /// The banner hides once the user dismisses it; the Settings section still
-    /// shows the same state.
-    banner_dismissed: bool,
+    /// A new release opens the banner. Keep it through install and restart
+    /// failures unless dismissed. Check failures belong in Settings alone.
+    banner_visible: bool,
     install_supported: bool,
 }
 
@@ -92,7 +92,7 @@ impl Updater {
         Updater {
             phase: Phase::Idle,
             rx: None,
-            banner_dismissed: false,
+            banner_visible: false,
             install_supported: false,
         }
     }
@@ -121,19 +121,12 @@ impl Updater {
         self.install_supported && self.release().is_some_and(|r| r.has_installable_asset())
     }
 
-    /// Show the banner when an update is pending and the user has not dismissed
-    /// it. `Idle`/`Checking`/`UpToDate`/`Failed` never raise the banner (the
-    /// Settings section owns those).
     pub fn banner_visible(&self) -> bool {
-        !self.banner_dismissed
-            && matches!(
-                self.phase,
-                Phase::Available(_) | Phase::Installing(_) | Phase::Ready { .. }
-            )
+        self.banner_visible
     }
 
     pub fn dismiss_banner(&mut self) {
-        self.banner_dismissed = true;
+        self.banner_visible = false;
     }
 
     /// Start a background check. No-op while one is already running.
@@ -141,6 +134,7 @@ impl Updater {
         if self.is_busy() {
             return;
         }
+        self.banner_visible = false;
         let client = match hark_stt::shared_client() {
             Ok(c) => c,
             Err(e) => {
@@ -271,7 +265,7 @@ impl Updater {
                 ..
             } => {
                 // A fresh check un-dismisses the banner for a real update.
-                self.banner_dismissed = false;
+                self.banner_visible = true;
                 self.phase = Phase::Available(release);
             }
             Msg::Checked {
@@ -295,6 +289,62 @@ impl Updater {
 mod tests {
     use super::*;
 
+    fn release() -> ReleaseInfo {
+        ReleaseInfo {
+            version: "99.0.0".into(),
+            tag: "v99.0.0".into(),
+            notes: String::new(),
+            html_url: String::new(),
+            asset_name: String::new(),
+            asset_url: String::new(),
+            signature_name: String::new(),
+            signature_url: String::new(),
+        }
+    }
+
+    fn deliver(updater: &mut Updater, msg: Msg) {
+        let (tx, rx) = mpsc::channel();
+        tx.send(msg).unwrap();
+        updater.rx = Some(rx);
+        updater.poll();
+    }
+
+    #[test]
+    fn banner_keeps_install_and_restart_failures_visible_but_respects_dismissal() {
+        let mut updater = Updater::new();
+        deliver(
+            &mut updater,
+            Msg::Checked {
+                release: Err("offline".into()),
+                install_supported: false,
+            },
+        );
+        assert!(!updater.banner_visible());
+        for (failure, dismissed) in [
+            (Msg::Installed(Err("download failed".into())), false),
+            (Msg::Restarted(Err("setup failed".into())), false),
+            (Msg::Installed(Err("download failed".into())), true),
+        ] {
+            deliver(
+                &mut updater,
+                Msg::Checked {
+                    release: Ok(Some(release())),
+                    install_supported: true,
+                },
+            );
+            assert!(updater.banner_visible());
+            updater.phase = Phase::Installing(release());
+            if dismissed {
+                updater.dismiss_banner();
+            }
+            deliver(&mut updater, failure);
+            assert!(matches!(updater.phase(), Phase::Failed(_)));
+            assert_eq!(updater.banner_visible(), !dismissed);
+            updater.dismiss_banner();
+            assert!(!updater.banner_visible());
+        }
+    }
+
     fn download() -> (StagedUpdate, PathBuf) {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (_, path) = file.keep().unwrap();
@@ -315,16 +365,7 @@ mod tests {
         let (staged, path) = download();
         let mut updater = Updater::new();
         updater.phase = Phase::Ready {
-            release: ReleaseInfo {
-                version: "99.0.0".into(),
-                tag: "v99.0.0".into(),
-                notes: String::new(),
-                html_url: String::new(),
-                asset_name: String::new(),
-                asset_url: String::new(),
-                signature_name: String::new(),
-                signature_url: String::new(),
-            },
+            release: release(),
             staged,
         };
         assert!(path.exists());

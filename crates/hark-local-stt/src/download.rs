@@ -17,13 +17,12 @@
 use crate::error::LocalSttError;
 use crate::model::{part_path, ModelFile, ModelSpec};
 use hark_crypto::{mldsa::sha512_file_hex, CryptoError};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Read buffer. Large enough that the syscall rate stays low on a fast link.
-const CHUNK: usize = 256 * 1024;
+mod transport;
 
 /// Minimum wall time between progress callbacks. The UI repaints on each one,
 /// so an unthrottled callback would spend more time painting than downloading.
@@ -46,14 +45,15 @@ impl Progress {
     }
 }
 
-/// Fetch every missing file of `spec` into `dir`, resuming partials.
+/// Check installed files against their pinned digests and fetch only missing
+/// or damaged files, resuming partials. Each replacement is verified before
+/// it takes the installed file's place.
 ///
 /// `client`'s own timeout is the stall limit: how long the server may send
 /// nothing before this returns `Err(Stalled)`.
 ///
-/// Returns `Err(Cancelled)` when `cancel` flips: at once while data is
-/// arriving, and after at most the stall limit when it is not. `.part` files
-/// are left in place so the next call continues from where this one stopped.
+/// Cancel stops the writer even while waiting for headers or body data.
+/// `.part` files are kept so the next call can continue where this one stopped.
 pub fn download(
     spec: &'static ModelSpec,
     dir: &Path,
@@ -71,24 +71,35 @@ pub fn download(
     let mut base = 0u64;
 
     for file in spec.files {
+        check_cancel(cancel)?;
         let final_path = dir.join(file.name);
-        // Already complete from a previous run: nothing to do.
-        if std::fs::metadata(&final_path).is_ok_and(|m| m.len() == file.bytes) {
-            base += file.bytes;
-            on_progress(Progress {
-                done_bytes: base,
-                total_bytes: total,
-                current_file: file.name,
-            });
-            continue;
+        // Recheck on the worker, never during Settings' cheap status query.
+        // A later retry can reuse every already repaired file, even after a
+        // restart, without trusting size alone or saving a separate marker.
+        let verified = std::fs::metadata(&final_path)
+            .is_ok_and(|m| m.is_file() && m.len() == file.bytes)
+            && digest(&final_path)? == file.sha512;
+        check_cancel(cancel)?;
+        if !verified {
+            let part = part_path(&final_path);
+            fetch_one(spec, file, &part, client, cancel, base, on_progress)?;
+            // Cancellation during verification also leaves a resumable file.
+            check_cancel(cancel)?;
+            std::fs::rename(&part, &final_path).map_err(|source| LocalSttError::Io {
+                path: final_path.display().to_string(),
+                source,
+            })?;
         }
-
-        fetch_one(spec, file, dir, client, cancel, base, on_progress)?;
         base += file.bytes;
+        on_progress(Progress {
+            done_bytes: base,
+            total_bytes: total,
+            current_file: file.name,
+        });
     }
 
     log::info!(
-        "local model {} downloaded ({} bytes across {} files)",
+        "local model {} verified ({} bytes across {} files)",
         spec.id,
         total,
         spec.files.len()
@@ -96,42 +107,46 @@ pub fn download(
     Ok(())
 }
 
-/// Download one file to `<name>.part`, verify it, then rename into place.
+fn check_cancel(cancel: &AtomicBool) -> Result<(), LocalSttError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(LocalSttError::Cancelled);
+    }
+    Ok(())
+}
+
+/// Return only once `<name>.part` is complete and verified.
 fn fetch_one(
     spec: &'static ModelSpec,
     file: &'static ModelFile,
-    dir: &Path,
+    part: &Path,
     client: &reqwest::blocking::Client,
     cancel: &AtomicBool,
     base: u64,
     on_progress: &mut dyn FnMut(Progress),
 ) -> Result<(), LocalSttError> {
-    // Check before the request, not just inside the read loop: a cancel that
-    // lands between the click and this thread's first read must not open a
-    // connection at all.
-    if cancel.load(Ordering::Relaxed) {
-        return Err(LocalSttError::Cancelled);
-    }
-
     let total = spec.total_bytes();
-    let final_path = dir.join(file.name);
-    let part = part_path(&final_path);
-    let io_err = |path: &Path| {
-        let p = path.display().to_string();
-        move |source| LocalSttError::Io { path: p, source }
+    let io_err = |source| LocalSttError::Io {
+        path: part.display().to_string(),
+        source,
     };
 
-    // How much of this file we already hold. A `.part` longer than the
-    // expected size is garbage from an aborted or changed download.
-    let have = match std::fs::metadata(&part) {
+    // A failed rename can leave a complete download. Recheck the digest
+    // before promotion, even when the last run already verified it.
+    let have = match std::fs::metadata(part) {
         Ok(m) if m.len() < file.bytes => m.len(),
+        Ok(m) if m.len() == file.bytes => match verify_part(part, file) {
+            Err(LocalSttError::Checksum { .. }) => 0,
+            result => return result,
+        },
         Ok(_) => {
-            let _ = std::fs::remove_file(&part);
+            std::fs::remove_file(part).map_err(io_err)?;
             0
         }
-        Err(_) => 0,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(io_err(e)),
     };
 
+    check_cancel(cancel)?;
     let mut request = client
         .get(spec.url_for(file))
         // Identity encoding: a compressed transfer makes Content-Length
@@ -141,16 +156,7 @@ fn fetch_one(
         request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
     }
 
-    let response = request
-        .send()
-        .map_err(|e| transfer_error(file, cancel, e.is_timeout(), &e))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(LocalSttError::Http {
-            file: file.name.to_string(),
-            detail: format!("HTTP {}", status.as_u16()),
-        });
-    }
+    let (status, body) = transport::start(request, file, cancel)?;
     // 206 honored our Range; a 200 means the server ignored it and is sending
     // the whole file, so the partial must be discarded rather than appended to.
     let resuming = have > 0 && status.as_u16() == 206;
@@ -165,39 +171,22 @@ fn fetch_one(
         .create(true)
         .write(true)
         .truncate(!resuming)
-        .open(&part)
-        .map_err(io_err(&part))?;
+        .open(part)
+        .map_err(io_err)?;
     let mut written = if resuming {
-        sink.seek(SeekFrom::End(0)).map_err(io_err(&part))?
+        sink.seek(SeekFrom::End(0)).map_err(io_err)?
     } else {
         0
     };
 
-    let mut reader = response;
-    let mut buf = vec![0u8; CHUNK];
     let mut last_report = Instant::now();
     loop {
-        if cancel.load(Ordering::Relaxed) {
-            log::info!(
-                "model download cancelled at {written} bytes of {}",
-                file.name
-            );
-            return Err(LocalSttError::Cancelled);
-        }
-        let n = reader.read(&mut buf).map_err(|e| {
-            // reqwest hands its own error to `Read` inside an `io::Error`
-            // whose kind is `Other`, so the timeout is only visible inside.
-            let timed_out = e
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
-                .is_some_and(reqwest::Error::is_timeout);
-            transfer_error(file, cancel, timed_out, &e)
-        })?;
-        if n == 0 {
+        let chunk = transport::receive(&body, file, cancel)?;
+        if chunk.is_empty() {
             break;
         }
-        sink.write_all(&buf[..n]).map_err(io_err(&part))?;
-        written += n as u64;
+        sink.write_all(&chunk).map_err(io_err)?;
+        written += chunk.len() as u64;
 
         if last_report.elapsed() >= PROGRESS_EVERY {
             last_report = Instant::now();
@@ -211,58 +200,31 @@ fn fetch_one(
     drop(sink);
 
     if written != file.bytes {
-        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(part);
         return Err(LocalSttError::Http {
             file: file.name.to_string(),
             detail: format!("expected {} bytes, received {written}", file.bytes),
         });
     }
-    verify(&part, file)?;
-
-    std::fs::rename(&part, &final_path).map_err(io_err(&final_path))?;
-    on_progress(Progress {
-        done_bytes: base + file.bytes,
-        total_bytes: total,
-        current_file: file.name,
-    });
-    Ok(())
+    verify_part(part, file)
 }
 
-/// Classify a failed send or read. Cancel wins: the flag cannot interrupt a
-/// blocked call, so a cancelled stall surfaces here as a timeout, and
-/// reporting that would show the user's own cancel as a failure.
-fn transfer_error(
-    file: &ModelFile,
-    cancel: &AtomicBool,
-    timed_out: bool,
-    error: &dyn std::error::Error,
-) -> LocalSttError {
-    if cancel.load(Ordering::Relaxed) {
-        log::info!("model download cancelled while waiting for {}", file.name);
-        return LocalSttError::Cancelled;
-    }
-    if timed_out {
-        log::warn!("model download stalled on {}", file.name);
-        return LocalSttError::Stalled;
-    }
-    LocalSttError::Http {
-        file: file.name.to_string(),
-        detail: error.to_string(),
-    }
-}
-
-/// Hash a completed `.part` against its pinned SHA-512 digest. Streams the
-/// file so a 652 MB check costs one buffer, not 652 MB. A mismatch deletes the
-/// file: resuming onto corrupt bytes would fail the same way forever.
-fn verify(path: &Path, file: &ModelFile) -> Result<(), LocalSttError> {
-    let expected = file.sha512;
-    let actual = sha512_file_hex(path).map_err(|err| LocalSttError::Io {
+/// Hash without modifying the file, including when it is already installed.
+fn digest(path: &Path) -> Result<String, LocalSttError> {
+    sha512_file_hex(path).map_err(|err| LocalSttError::Io {
         path: path.display().to_string(),
         source: match err {
             CryptoError::Io(source) => source,
             other => std::io::Error::other(other),
         },
-    })?;
+    })
+}
+
+/// Only delete a corrupt staging file. Never delete an installed file to
+/// make room for a repair that might fail or be cancelled.
+fn verify_part(path: &Path, file: &ModelFile) -> Result<(), LocalSttError> {
+    let expected = file.sha512;
+    let actual = digest(path)?;
     if actual != expected {
         let _ = std::fs::remove_file(path);
         return Err(LocalSttError::Checksum {
@@ -277,13 +239,14 @@ fn verify(path: &Path, file: &ModelFile) -> Result<(), LocalSttError> {
 /// Delete a downloaded model, reclaiming its disk. Missing files are not an
 /// error: the point is that nothing is left afterward.
 pub fn remove(dir: &Path) -> Result<(), LocalSttError> {
-    if !dir.exists() {
-        return Ok(());
-    }
-    std::fs::remove_dir_all(dir).map_err(|source| LocalSttError::Io {
+    let io_err = |source| LocalSttError::Io {
         path: dir.display().to_string(),
         source,
-    })
+    };
+    if !dir.try_exists().map_err(io_err)? {
+        return Ok(());
+    }
+    std::fs::remove_dir_all(dir).map_err(io_err)
 }
 
 #[cfg(test)]
@@ -330,7 +293,7 @@ mod tests {
             bytes: 7,
             sha512: "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
         };
-        let err = verify(&p, &f).expect_err("a hash mismatch must be an error");
+        let err = verify_part(&p, &f).expect_err("a hash mismatch must be an error");
         assert!(matches!(err, LocalSttError::Checksum { .. }));
         assert!(
             !p.exists(),
@@ -349,7 +312,7 @@ mod tests {
             bytes: 3,
             sha512: "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
         };
-        assert!(verify(&p, &f).is_ok());
+        assert!(verify_part(&p, &f).is_ok());
     }
 
     #[test]

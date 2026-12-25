@@ -449,6 +449,23 @@ mod tests {
     }
 
     #[test]
+    fn missing_notes_provider_explains_the_fix_without_claiming_a_dictation_voice() {
+        let settings = Settings::from_toml(
+            "[provider]\nkind = \"deepgram\"\n[voice]\ndefault = \"verbatim\"\n[meeting]\nsummary = true",
+        )
+        .unwrap();
+        let input = NotesInput::of(&[seg(0, None, 0, "hello")]);
+        let (events, rx) = std::sync::mpsc::channel();
+        assert!(!send_notes(&settings, "m", &input, &events));
+        let MeetingEvent::Notice { text, .. } = rx.try_recv().unwrap() else {
+            panic!("expected a missing-provider notice");
+        };
+        assert!(text.contains("No notes for this meeting"));
+        assert!(text.contains("cleanup provider"));
+        assert!(!text.to_lowercase().contains("verbatim"));
+    }
+
+    #[test]
     fn prompt_lines_brace_default_labels_and_keep_the_time_shape() {
         let window = 0x8000_0000 | (1 << 10) | 2;
         let input = NotesInput::of(&[

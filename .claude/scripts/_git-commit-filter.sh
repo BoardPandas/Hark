@@ -2,11 +2,20 @@
 # Shared self-filter for the git-commit hooks. Source it, do not execute it:
 #
 #   . "$(dirname "$0")/_git-commit-filter.sh"
-#   read_hook_input                 # sets HOOK_COMMAND from stdin
-#   is_git_commit || exit 0
+#   read_git_commit || exit 0
 #
 # Keep commit detection and JSON extraction shared so hooks cannot silently diverge.
-. "$(dirname "${BASH_SOURCE[0]}")/_json-parser.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/_shell-commands.sh"
+
+# The four handlers run on every Bash call. A settings prefix would miss
+# git -C or -c, so skip the parser probe here only on definite non-commits.
+read_git_commit() {
+  local input
+  input=$(cat)
+  case "$input" in *commit*|*'\u00'*) ;; *) return 1 ;; esac
+  read_hook_input <<<"$input"
+  is_git_subcommand commit
+}
 
 # Reads the hook's JSON payload from stdin and sets:
 #   HOOK_INPUT    raw payload (kept for callers that need the unparsed text)
@@ -18,6 +27,7 @@
 # "git commit" would otherwise trip the filter.
 # (LL-G kb/bash/hook-scans-tool-output-false-record.md)
 read_hook_input() {
+  . "$(dirname "${BASH_SOURCE[0]}")/_json-parser.sh"
   HOOK_INPUT=$(cat)
   HOOK_COMMAND=$(json_field "$HOOK_INPUT" tool_input.command)
 
@@ -29,8 +39,6 @@ read_hook_input() {
   # json_field_flat is deliberately NOT used: it stops at the first quote, so
   # `echo "hi" && git commit` truncates to `echo ` and the gate stops blocking.
   # Under-eager is the one direction this hook cannot afford.
-  #
-  # The matcher strips quoted regions, including the entire command in raw JSON.
   if [ -z "$HOOK_COMMAND" ]; then
     HOOK_COMMAND=$(json_field_greedy "$HOOK_INPUT" command)
   fi
@@ -46,175 +54,9 @@ read_hook_input() {
   [ -n "$HOOK_CWD" ] && [ -d "$HOOK_CWD" ] || HOOK_CWD=$PWD
 }
 
-# ---------------------------------------------------------------------------
-# Two views of the command, and they are not interchangeable:
-#
-#   normalize_command  collapses every quoted region to one opaque token. Right
-#                      for "what sits at a command position", wrong for anything
-#                      that needs a VALUE back out.
-#   tokenize_command   preserves the contents of quoted regions, so `cd "/a b"`
-#                      yields the path. Correspondingly more expensive: it is a
-#                      character walk, so callers reach for it only when the
-#                      cheap view says there is something to resolve.
-# ---------------------------------------------------------------------------
-
-# Quoted regions collapse to ONE opaque token rather than being deleted.
-# Deleting them looks equivalent and is not: `git -C "/path with space" commit`
-# would become `git -C  commit`, and the -C would then swallow the word
-# `commit` as its own value -- a commit that reports itself as not a commit.
-#
-# Newlines become separators, so the second line of a two-line script is still
-# a command position.
-normalize_command() {
-  printf '%s' "$HOOK_COMMAND" \
-    | sed -e "s/'[^']*'/__CCQ__/g" -e 's/"[^"]*"/__CCQ__/g' \
-    | tr '\n' ';' \
-    | sed -e 's/[;&|()][;&|()]*/ ; /g'
-}
-
-# Unquoted word splitting over a token stream would otherwise glob-expand a token
-# like `*` against the working directory. Paired: every push needs a pop.
-noglob_push() {
-  case $- in
-    *f*) NOGLOB_RESTORE=0 ;;
-    *)   NOGLOB_RESTORE=1; set -f ;;
-  esac
-}
-noglob_pop() {
-  [ "${NOGLOB_RESTORE:-0}" = 1 ] && set +f
-  return 0
-}
-
-# Words that leave the NEXT word at a command position: shell keywords and
-# grouping (`{ git commit; }`, `if git commit; then`, `! git commit`) and the
-# plain precommand wrappers (`time git commit`, `env X=1 git commit`).
-#
-# Every walker must agree on these prefixes or the gate can miss the command,
-# check the wrong repository or misread the opt-out.
-#
-# A wrapper's own flags (`env -i`, `time -p`, `exec -a name`) are not modelled.
-# The walk reads them as arguments and misses that commit rather than guess.
-is_command_prefix() {
-  case "$1" in
-    '{'|'}'|'!'|if|then|else|elif|do|while|until|time|command|exec|nohup|env) return 0 ;;
-  esac
-  return 1
-}
-
-# True when HOOK_COMMAND actually invokes `git commit`.
-#
-#   git commit -m "mentions git commit"     -> is a commit
-#   git add CHANGELOG.md && git commit      -> is a commit
-#   git -C /other/repo commit               -> is a commit
-#   GIT_AUTHOR_NAME=x git commit            -> is a commit
-#   { git commit -m x; }                    -> is a commit
-#   if git commit -m x; then ...; fi        -> is a commit
-#   grep -r 'git commit' docs/              -> not a commit
-#   git config --get commit.gpgsign         -> not a commit
-#   echo git commit                         -> not a commit
-#
-# This walks the token stream rather than matching a regex, because a regex
-# fails in both directions at once and cannot be tuned out of it. Tight enough
-# to require `git` immediately followed by `commit` misses `git -C /repo commit`,
-# since git's global flags sit between the two -- and a missed commit means the
-# gate silently does not fire, the worst outcome available. Loosening it to
-# allow arbitrary tokens in between starts blocking `git log --grep=commit` and
-# `git config --get commit.gpgsign`. The walk gets both right by modelling what
-# git's argv actually looks like.
-# (LL-G kb/claude-code/hook-git-commit-filter-needs-argv-walk.md)
-is_git_commit() { is_git_subcommand commit; }
-
-# The same walk for any subcommand: `is_git_subcommand push`. One walker, so a
-# fix to git's global-flag handling reaches every hook that asks.
-is_git_subcommand() {
-  local want=$1 normalized tok state result
-
-  normalized=$(normalize_command)
-  noglob_push
-
-  # cmd   -- next token starts a command
-  # flags -- inside git's global flags, still looking for the subcommand
-  # skip  -- this token is the value of the flag before it
-  # args  -- inside some other command's arguments; nothing here is a commit
-  state=cmd
-  result=1
-  for tok in $normalized; do
-    if [ "$state" = skip ]; then state=flags; continue; fi
-    if [ "$tok" = ";" ]; then state=cmd; continue; fi
-    case "$state" in
-      cmd)
-        is_command_prefix "$tok" && continue
-        case "$tok" in
-          *=*)                         ;;  # env assignment prefix; still at a command position
-          git|git.exe|*/git|*/git.exe) state=flags ;;
-          *)                           state=args ;;
-        esac
-        ;;
-      flags)
-        case "$tok" in
-          # Global flags that consume the NEXT token as their value. Missing one
-          # here means its value gets read as the subcommand, and the gate stops
-          # firing for every command that uses it.
-          -C|-c|--git-dir|--work-tree|--namespace) state=skip ;;
-          "$want")                                 result=0; break ;;
-          -*)                                      ;;  # self-contained flag, incl. --git-dir=x
-          *)                                       state=args ;;  # some other subcommand
-        esac
-        ;;
-    esac
-  done
-
-  noglob_pop
-  return "$result"
-}
-
-# Splits HOOK_COMMAND into the TOKENS array, keeping the CONTENTS of quoted
-# regions (that is the whole difference from normalize_command). Shell separators
-# become a bare ";" token; parens stay "(" and ")" so the walker can discard a
-# subshell's `cd`, which does not outlive it.
-tokenize_command() {
-  local cmd=$1 i=0 n ch q='' tok='' started=0
-  TOKENS=()
-  n=${#cmd}
-  while [ "$i" -lt "$n" ]; do
-    ch=${cmd:i:1}
-    i=$((i + 1))
-    if [ -n "$q" ]; then
-      if [ "$ch" = "$q" ]; then
-        q=''
-      elif [ "$q" = '"' ] && [ "$ch" = '\' ] && [ "$i" -lt "$n" ]; then
-        # Inside double quotes a backslash escapes only these; before anything
-        # else it is a literal character. Dropping it unconditionally turned
-        # `cd "C:\repos\Hark"` into C:reposHark, and the gate then allowed.
-        case "${cmd:i:1}" in
-          '$'|'`'|'"'|'\'|$'\n') tok+=${cmd:i:1}; i=$((i + 1)) ;;
-          *)                     tok+=$ch ;;
-        esac
-      else
-        tok+=$ch
-      fi
-      continue
-    fi
-    case "$ch" in
-      "'"|'"') q=$ch; started=1 ;;
-      '\')     if [ "$i" -lt "$n" ]; then tok+=${cmd:i:1}; i=$((i + 1)); fi ;;
-      ' '|$'\t')
-        if [ -n "$tok" ] || [ "$started" = 1 ]; then TOKENS+=("$tok"); tok=''; started=0; fi ;;
-      ';'|'&'|'|'|'('|')'|$'\n')
-        if [ -n "$tok" ] || [ "$started" = 1 ]; then TOKENS+=("$tok"); tok=''; started=0; fi
-        case "$ch" in
-          '('|')') TOKENS+=("$ch") ;;
-          *)       TOKENS+=(";") ;;
-        esac ;;
-      *) tok+=$ch ;;
-    esac
-  done
-  if [ -n "$tok" ] || [ "$started" = 1 ]; then TOKENS+=("$tok"); fi
-}
-
 # Resolves $2 as a directory relative to $1. Fails on anything whose value this
 # process cannot know -- a substitution, `cd -`, a bare `cd` -- because a guessed
-# directory is worse than no directory. See git_target_dir.
+# directory is worse than no directory.
 #
 # `C:\...` and `C:/...` are absolute too. The payload's cwd arrives in that form
 # on Windows, and so does any path copied out of it into a `cd`.
@@ -224,168 +66,143 @@ resolve_dir() {
     *'$'*|*'`'*) return 1 ;;
     /*|[A-Za-z]:*) printf '%s' "$2" ;;
     '~') printf '%s' "$HOME" ;;
-    '~/'*) printf '%s%s' "$HOME" "${2#\~}" ;;
-    *)   printf '%s/%s' "$1" "$2" ;;
+    \~/*) printf '%s%s' "$HOME" "${2#\~}" ;;
+    *)   [ -n "$1" ] && printf '%s/%s' "$1" "$2" ;;
   esac
 }
 
-# Resolve the directory for git subcommand $1 (commit or push). Start at the
-# payload's cwd and account for earlier cd/pushd commands and Git's -C flags.
-# Neither the hook's cwd nor the payload's cwd alone covers cross-repo commands.
-# (LL-G kb/claude-code/hook-cwd-is-not-the-commit-target-repo.md)
-#
-# Failure means ALLOW, not block. A gate that refuses commits in repos it cannot
-# even see gets bypassed wholesale, and it takes the changelog check with it.
-git_target_dir() {
-  local want=$1 base=${HOOK_CWD:-$PWD} tok state curdir gitdir found depth
-  local -a saved
+# Record each matching invocation together with its own target and exemptions.
+# This is one argv walk for both commit hooks and post-push cleanup. A quoted
+# example must never count as a command, a directory change or an opt-out.
+# LL-G kb/claude-code/{hook-git-commit-filter-needs-argv-walk,hook-cwd-is-not-the-commit-target-repo}.md
+is_git_subcommand() {
+  local want=$1 curdir=$HOOK_CWD exported_skip=${SKIP_CHANGELOG:-0} depth=0
+  local -a saved_dirs=() saved_skips=()
+  GIT_TARGETS=()
+  GIT_EXEMPT=()
+  COMMIT_HERESTRING=0
+  walk_shell_commands "$HOOK_COMMAND" collect_git_command
+  [ "${#GIT_TARGETS[@]}" -gt 0 ]
+}
 
-  # Cheap view first: with no directory-changing token anywhere outside quotes,
-  # the command runs in the payload's cwd and there is nothing to walk.
-  noglob_push
-  found=0
-  for tok in $(normalize_command); do
-    case "$tok" in
-      cd|pushd|-C|--git-dir|--git-dir=*|--work-tree|--work-tree=*) found=1; break ;;
+collect_git_command() {
+  local gitdir skip marker arg
+  case "$1" in
+    enter)
+      saved_dirs[depth]=$curdir
+      saved_skips[depth]=$exported_skip
+      depth=$((depth + 1))
+      return 0 ;;
+    leave)
+      depth=$((depth - 1))
+      curdir=${saved_dirs[depth]}
+      exported_skip=${saved_skips[depth]}
+      return 0 ;;
+  esac
+
+  marker=$2
+  shift 2
+  skip=$exported_skip
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      SKIP_CHANGELOG=*) skip=${1#*=} ;;
+      *=*) ;;
+      *) is_command_prefix "$1" || break ;;
     esac
+    shift
   done
-  noglob_pop
-  if [ "$found" = 0 ]; then printf '%s' "$base"; return 0; fi
+  [ "$#" -gt 0 ] || return 0
 
-  tokenize_command "$HOOK_COMMAND"
-  state=cmd
-  curdir=$base
-  gitdir=$base
-  saved=()
-  for tok in "${TOKENS[@]}"; do
-    # A separator where a value was expected means the command is not what it
-    # looked like; do not guess at the target.
-    case "$state" in
-      cdarg|cflag) case "$tok" in ';'|'('|')') return 1 ;; esac ;;
-      *)
-        # A subshell's cd does not survive it, but one made BEFORE it does:
-        # `cd /a; (cd b && git add .); git commit` commits in /a, not the base.
-        # Indexed by hand rather than [-1], which macOS's bash 3.2 lacks.
-        case "$tok" in
-          ';') state=cmd; continue ;;
-          '(') saved+=("$curdir"); state=cmd; continue ;;
-          ')')
-            depth=${#saved[@]}
-            if [ "$depth" -gt 0 ]; then
-              curdir=${saved[$((depth - 1))]}
-              unset "saved[$((depth - 1))]"
-            fi
-            state=cmd; continue ;;
-        esac ;;
+  case "$1" in
+    cd|pushd)
+      shift
+      if [ "${1:-}" = -- ]; then shift; fi
+      curdir=$(resolve_dir "$curdir" "${1:-}") || curdir=''
+      return 0 ;;
+    export|unset)
+      for arg in "$@"; do
+        case "$1/$arg" in
+          export/SKIP_CHANGELOG=*) exported_skip=${arg#*=} ;;
+          unset/SKIP_CHANGELOG) exported_skip=0 ;;
+        esac
+      done
+      return 0 ;;
+    git|git.exe|*/git|*/git.exe) gitdir=$curdir ;;
+    *) return 0 ;;
+  esac
+
+  shift
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -C)
+        [ "$#" -ge 2 ] || return 0
+        gitdir=$(resolve_dir "$gitdir" "$2") || gitdir=''
+        shift ;;
+      -c|--namespace) [ "$#" -ge 2 ] || return 0; shift ;;
+      # An explicit git dir may not name a working tree. As with a computed
+      # cd, leave this target unresolved without discarding the next commit.
+      --git-dir|--work-tree) [ "$#" -ge 2 ] || return 0; gitdir=''; shift ;;
+      --git-dir=*|--work-tree=*) gitdir='' ;;
+      "$want")
+        shift
+        if [ "$want" = commit ]; then
+          if [ "$marker" = 1 ]; then COMMIT_HERESTRING=1; fi
+          if commit_amends "$@"; then skip=1; fi
+        fi
+        GIT_TARGETS+=("$gitdir")
+        GIT_EXEMPT+=("$skip")
+        return 0 ;;
+      -*) ;;
+      *) return 0 ;;
     esac
-    case "$state" in
-      cmd)
-        is_command_prefix "$tok" && continue
-        case "$tok" in
-          cd|pushd)                    state=cdarg ;;
-          git|git.exe|*/git|*/git.exe) state=flags; gitdir=$curdir ;;
-          *=*)                         ;;  # env assignment prefix; still a command position
-          *)                           state=args ;;
-        esac ;;
-      cdarg)
-        curdir=$(resolve_dir "$curdir" "$tok") || return 1
-        state=args ;;
-      flags)
-        case "$tok" in
-          -C)                             state=cflag ;;
-          -c|--namespace)                 state=skip ;;
-          # An explicit git dir retargets the repo without moving the cwd, and
-          # the tree it names may not be a working tree at all. Out of scope.
-          --git-dir*|--work-tree*)        return 1 ;;
-          "$want")                        printf '%s' "$gitdir"; return 0 ;;
-          -*)                             ;;
-          *)                              state=args ;;
-        esac ;;
-      cflag)
-        gitdir=$(resolve_dir "$gitdir" "$tok") || return 1
-        state=flags ;;
-      skip)
-        state=flags ;;
+    shift
+  done
+  return 0
+}
+
+commit_amends() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --) break ;;
+      --amend) return 0 ;;
+      -m|--message|-F|--file|-C|-c|--author|--date|--reuse-message|--reedit-message)
+        [ "$#" -ge 2 ] || break
+        shift ;;
     esac
+    shift
   done
   return 1
 }
 
-# Moves this hook process to the root of the repo the COMMAND targets, so every
-# git query after it -- and every relative read of CHANGELOG.md -- runs against
-# the tree the commit will actually land in. One `cd` rather than `git -C` on each
-# call: a query added later without its -C would silently read the hook's own
-# repo again, and nothing would say so.
-#
-# Call it after is_git_commit and before any git query. Callers treat failure as
-# allow (see git_target_dir). $1 names the subcommand whose target counts
-# (default: commit).
+# Targets are resolved against the payload cwd. Changing the hook's own
+# directory here cannot affect the next target. For a directory only the shell
+# can compute, skip that single check rather than guess which tree to judge.
 anchor_to_repo_root() {
-  local target root
-  target=$(git_target_dir "${1:-commit}") || return 1
+  local index=${1:-0} target root
+  target=${GIT_TARGETS[index]}
   [ -d "$target" ] || return 1
   cd "$target" || return 1
   root=$(git rev-parse --show-toplevel 2>/dev/null) || return 1
   cd "$root" || return 1
 }
 
-# Everything below reads the CURRENT directory's repo, so call
-# anchor_to_repo_root first.
-
-# Commits that legitimately carry no changelog entry.
-is_changelog_exempt() {
-  # Merge commits: the merged branches carry their own entries.
-  if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+# Both the reminder and blocker stop at the first noncompliant repository.
+# Leave it as the working directory so the diagnostic identifies that tree.
+find_changelog_violation() {
+  local index
+  for index in "${!GIT_TARGETS[@]}"; do
+    [ "${GIT_EXEMPT[index]}" = 1 ] && continue
+    anchor_to_repo_root "$index" || continue
+    git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1 && continue
+    git rev-parse -q --verify HEAD >/dev/null 2>&1 || continue
+    if ! changelog_was_edited; then CHANGELOG_VIOLATION=unchanged
+    elif ! version_was_bumped; then CHANGELOG_VIOLATION=version
+    elif ! changelog_names_version; then CHANGELOG_VIOLATION=section
+    else continue
+    fi
     return 0
-  fi
-  # --amend rewrites a commit that already carried its entry.
-  if printf '%s' "$HOOK_COMMAND" | grep -qE 'git[[:space:]]+commit[^&|;]*--amend'; then
-    return 0
-  fi
-  # The initial commit has no HEAD to diff against.
-  if ! git rev-parse -q --verify HEAD >/dev/null 2>&1; then
-    return 0
-  fi
-  # Explicit opt-out for reverts, hotfixes, genuinely trivial commits.
-  if [ "${SKIP_CHANGELOG:-}" = "1" ] || command_sets_skip_changelog; then
-    return 0
-  fi
-  return 1
-}
-
-# True when the COMMAND TEXT carries the opt-out at a command position:
-#
-#   SKIP_CHANGELOG=1 git commit -m x          -> exempt
-#   export SKIP_CHANGELOG=1 && git commit     -> exempt
-#   { SKIP_CHANGELOG=1 git commit -m x; }     -> exempt
-#   git commit -m "SKIP_CHANGELOG=1 someday"  -> NOT exempt (quoted, so not a command)
-#
-# The harness spawns this hook, so assignments on the Bash command line never
-# reach the hook's environment. Read the prefix from the command text.
-# (LL-G kb/claude-code/hook-does-not-inherit-command-env.md)
-command_sets_skip_changelog() {
-  local tok state result
-
-  noglob_push
-  state=cmd
-  result=1
-  for tok in $(normalize_command); do
-    if [ "$tok" = ";" ]; then state=cmd; continue; fi
-    # `env` has its own arm below: the assignments after it are still prefixes.
-    if [ "$state" = cmd ] && [ "$tok" != env ] && is_command_prefix "$tok"; then continue; fi
-    case "$state" in
-      cmd|env)
-        case "$tok" in
-          SKIP_CHANGELOG=1) result=0; break ;;
-          export|env)       state=env ;;
-          *=*)              ;;  # some other assignment prefix; still a command position
-          *)                state=args ;;
-        esac
-        ;;
-    esac
   done
-  noglob_pop
-  return "$result"
+  return 1
 }
 
 # Reads the "version" field out of package.json content on stdin.

@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../.claude/scripts");
+const { hooks } = JSON.parse(readFileSync(join(SCRIPTS, "../settings.json"), "utf8"));
 const CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n## [0.0.1] - 2026-01-01\n\n- First.\n";
 const PKG = (v) => `{\n  "name": "fixture",\n  "version": "${v}"\n}\n`;
 
@@ -194,6 +195,32 @@ test("`git -C DIR commit` retargets the check", () => {
   assertBlocks(gate({ command, cwd: main }), "the session repo's state must not count");
 });
 
+test("Claude dispatches all four commit handlers even with Git global options", () => {
+  setState(main, "ready");
+  setState(wt, "clean");
+  const invoke = (event, script, command = `git -c color.ui=false -C "${wt}" commit -F - @'\nmsg\n'@`) => {
+    const handlers = hooks[event].filter((b) => b.matcher === "Bash").flatMap((b) => b.hooks);
+    const handler = handlers.find((h) => h.command === `bash "$CLAUDE_PROJECT_DIR"/.claude/scripts/${script}`);
+    assert.equal(handler?.type, "command", `${event} must run ${script}`);
+    assert.equal(handler.if, undefined, `${script} must reach its own Git argument filter`);
+    return runHook(script, { event, command, cwd: main });
+  };
+  assertBlocks(invoke("PreToolUse", "check-commit-herestring.sh"), "commit syntax", /here-string/);
+  assertBlocks(invoke("PreToolUse", "check-changelog-staged.sh"), "worktree state", /CHANGELOG\.md is unchanged/);
+  assert.match(contextOf(invoke("PreToolUse", "pre-commit-changelog-reminder.sh"), "PreToolUse"), /VERSION UPDATE REQUIRED/);
+  assert.match(contextOf(invoke("PostToolUse", "post-commit-kb-contribute.sh"), "PostToolUse"), /feature: worktree only/);
+  assert.equal(invoke("PostToolUse", "post-commit-kb-contribute.sh", "echo git commit").stdout, "");
+});
+
+test("Claude bell handlers request one BEL through the terminalSequence JSON field", () => {
+  for (const event of ["Stop", "Notification"]) {
+    const [handler] = hooks[event].flatMap((b) => b.hooks);
+    const r = spawnSync(BASH, ["-c", handler.command], { cwd: main, env, encoding: "utf8" });
+    assert.equal(r.status, 0, event);
+    assert.deepEqual(JSON.parse(r.stdout), { terminalSequence: "\u0007" }, event);
+  }
+});
+
 test("a relative cd resolves against the payload's cwd, then up to the repo root", () => {
   setState(main, "clean");
   setState(wt, "ready");
@@ -215,7 +242,7 @@ test("a subshell's cd does not leak, but a cd before it does", () => {
 
 test("a target only the shell could compute is not guessed at (allows)", () => {
   // Documented fail-open: a gate that refuses commits in repos it cannot see gets
-  // bypassed wholesale. See git_target_dir in _git-commit-filter.sh.
+  // bypassed wholesale. See anchor_to_repo_root in _git-commit-filter.sh.
   setState(main, "clean");
   assertAllows(gate({ command: 'cd "$(git rev-parse --show-toplevel)" && git commit -m x', cwd: main }), "");
 });
@@ -267,6 +294,8 @@ test("commits inside shell grouping and keywords are still commits", () => {
 test("--amend, a merge in progress, and the initial commit are exempt", () => {
   setState(main, "clean");
   assertAllows(gate({ command: "git commit --amend --no-edit", cwd: main }), "amend");
+  assertAllows(gate({ command: "git -c color.ui=false commit --amend --no-edit", cwd: main }), "global flags");
+  assertBlocks(gate({ command: 'git commit -m "mention --amend"', cwd: main }), "message");
 
   const merging = join(root, "merging");
   initRepo(merging);
@@ -285,6 +314,40 @@ test("non-commit git commands are left alone", () => {
   setState(main, "clean");
   assertAllows(gate({ command: "git log --grep=commit", cwd: main }), "log");
   assertAllows(gate({ command: "git config --get commit.gpgsign", cwd: main }), "config");
+});
+
+test("all four commit hooks ignore multiline documentation and still inspect later commands", () => {
+  setState(main, "clean");
+  const example = "git commit -F - @'\nmsg\n'@";
+  const doc = `cat >guide <<'TEXT'\n${example}\nTEXT`;
+  for (const command of [doc, `printf '%s' "example\n${example}\nend"`]) {
+    assertAllows(gate({ command }), command);
+    assertAllows(runHook("check-commit-herestring.sh", { command }), command);
+    assert.equal(runHook("pre-commit-changelog-reminder.sh", { command }).stdout, "");
+    assert.equal(runHook("post-commit-kb-contribute.sh", { command, event: "PostToolUse" }).stdout, "");
+  }
+  const command = `${doc}\ngit commit -m ok`;
+  assertBlocks(gate({ command }), "real commit after heredoc");
+  assertAllows(runHook("check-commit-herestring.sh", { command }), "marker belongs to prose");
+  assertBlocks(gate({ command: 'echo "$(\ngit commit -m ok\n)"' }), "executable substitution");
+});
+
+test("commit exemptions and state checks belong to each target in a compound command", () => {
+  setState(main, "ready");
+  setState(wt, "clean");
+  const amend = 'git -c color.ui=false commit --amend --no-edit';
+  const other = `git -C "${wt}" commit -m next`;
+  for (const prefix of [amend, "git commit -m first", "SKIP_CHANGELOG=1 git commit -m first", "(export SKIP_CHANGELOG=1 && git commit -m first)"]) {
+    const command = `${prefix} && ${other}`;
+    const r = gate({ command, cwd: main });
+    assertBlocks(r, command);
+    assert.match(r.stderr, /wt dir/);
+  }
+  const command = `${amend} && cd "${wt}" && git commit -m next`;
+  assert.match(contextOf(runHook("pre-commit-changelog-reminder.sh", { command }), "PreToolUse"), /VERSION UPDATE REQUIRED/);
+  assertBlocks(gate({ command: `${amend} && git commit -m next`, cwd: wt }), "same target");
+  assertBlocks(gate({ command: `${other} && ${amend}`, cwd: main }), "late amendment");
+  assertAllows(gate({ command: `git -C "${wt}" commit --amend && git commit -m next`, cwd: main }), "only main needs changes");
 });
 
 // ---------------------------------------------------------- advisory hooks
@@ -375,6 +438,121 @@ test("the release gate blocks every deploy it lists, and says why", () => {
 test("a letter spelled as a JSON escape does not slip past the release gate", () => {
   const r = releaseGate('{"tool_input":{"command":"git \\u0070ush origin v1.2.3"}}');
   assert.equal(r.status, 2);
+});
+
+// These strings are only tool input. Never run a fixture as a shell command.
+test("release checks keep the quoted argument values and scope display flags to one invocation", () => {
+  for (const command of [
+    'git -C "/a b" push origin "v1.2.3"',
+    "git push origin '+HEAD:refs/tags/v1.2.3'",
+    "git push origin +v1.2.3",
+    'git push origin HEAD:"v1.2.3"',
+    'gh workflow run "release.yml"',
+    'gh -R owner/repo release create "v1.2.3"',
+    "git push --dry-run origin v1 && git push origin v1",
+    "gh release create --help; gh release create v1",
+    "du -hs target | cat\ngit push origin v1",
+    "ls -h && wrangler deploy",
+    "git push origin v1 && echo --help",
+    "git push origin v1 --push-option=--dry-run",
+    'git push --push-option "--dry-run" origin v1',
+    'gh release create v1 --notes "--help"',
+    'git push origin v1 > "--help"',
+    'git push origin "v${version}"',
+    'git commit -m "don\'t" && git push origin v1 && echo \'done\'',
+    "if true; then env X=1 git push origin v1; fi",
+  ]) assertBlocks(releaseGate(bash(command)), command);
+  for (const command of [
+    'git push --dry-run origin "v1.2.3"',
+    'git push origin v1 --dry-run',
+    "gh release create --help",
+    "wrangler deploy -h",
+    "git push origin 'main'",
+    'git -C "/a b" push origin "HEAD:main"',
+  ]) assertAllows(releaseGate(bash(command)), command);
+});
+
+test("a complete, literal authorizer must prefix each deploy", () => {
+  const deploy = "git push origin v1.2.3";
+  for (const prefix of [
+    "RELEASE_AUTHORIZED_BY=",
+    'RELEASE_AUTHORIZED_BY=""',
+    "RELEASE_AUTHORIZED_BY='  '",
+    'RELEASE_AUTHORIZED_BY="$NAME"',
+    "RELEASE_AUTHORIZED_BY=alice!",
+    "RELEASE_AUTHORIZED_BY=...",
+    "RELEASE_AUTHORIZED_BY=1",
+    "RELEASE_AUTHORIZED_BY=alice@",
+    "NOT_RELEASE_AUTHORIZED_BY=alice",
+    "RELEASE_AUTHORIZED_BY=alice RELEASE_AUTHORIZED_BY=''",
+    "echo RELEASE_AUTHORIZED_BY=alice;",
+    "export RELEASE_AUTHORIZED_BY=alice &&",
+    `RELEASE_AUTHORIZED_BY=alice ${deploy} &&`,
+  ]) assertBlocks(releaseGate(bash(`${prefix} ${deploy}`)), prefix);
+  assertBlocks(releaseGate(bash(`${deploy} RELEASE_AUTHORIZED_BY=alice`)), "argument");
+  for (const name of ['"Alice Smith"', "'alice@example.test'", "alice-smith"]) {
+    const r = releaseGate(bash(`X=1 RELEASE_AUTHORIZED_BY=${name} ${deploy}`));
+    assertAllows(r, name);
+    assert.ok(r.stdout.includes(name.replace(/['"]/g, "")), "diagnostic names the actual authorizer");
+  }
+});
+
+test("workflow runs check only the selector, independent of branch and input option order", () => {
+  for (const command of [
+    "gh workflow run ci.yml --ref release",
+    "gh workflow run --ref release-candidate ci.yml",
+    'gh workflow run -R owner/release -f "title=release" "CI"',
+    "gh workflow run ci.yml -F workflow=release.yml",
+    "gh workflow run --ref=release ci.yml",
+  ]) assertAllows(releaseGate(bash(command)), command);
+  for (const command of [
+    'gh workflow run --ref main "Release"',
+    'gh workflow run -f tag=v1 -r main "release.yml"',
+    "gh -R owner/repo workflow run .github/workflows/release.yml --ref main",
+  ]) assertBlocks(releaseGate(bash(command)), command);
+});
+
+test("double-quoted substitutions run commands but quoted examples stay inert", () => {
+  const deploy = 'git push origin "v1"';
+  for (const command of [
+    `echo "output: $(\n${deploy}\n)"`,
+    `echo "$(echo "$(${deploy})")"`,
+    'echo "`git push origin v1`"',
+    `echo "$(\ncat <<'TEXT'\nnotes\nTEXT\n${deploy}\n)"`,
+    `cat <<TEXT\n$(\n${deploy}\n)\nTEXT`,
+  ]) assertBlocks(releaseGate(bash(command)), command);
+  for (const command of [
+    `echo '$(\n${deploy}\n)'`,
+    'echo "\\$(\ngit push origin v1\n)"',
+    'echo "$(printf \'%s\' \'git push origin v1\')"',
+    `cat <<'TEXT'\n$(\n${deploy}\n)\nTEXT`,
+    `echo "$(\nRELEASE_AUTHORIZED_BY=alice ${deploy}\n)"`,
+  ]) assertAllows(releaseGate(bash(command)), command);
+});
+
+test("multiline arguments and heredoc bodies are data, while surrounding commands still count", () => {
+  const deploy = "git push origin v1.2.3";
+  for (const prose of [
+    `git commit -m "example\n\n${deploy}\nend"`,
+    `printf '%s' 'example\n${deploy}\nend'`,
+    "python3 - <<EOF\nwrangler deploy\nEOF",
+    `cat > notes <<'END'\n${deploy}\nEND`,
+    'cat <<-"END"\n\tgh release create v1\n\tEND',
+    "cat <<ONE <<\\TWO\nwrangler deploy\nONE\nrailway up\nTWO",
+  ]) {
+    assertAllows(releaseGate(bash(prose)), prose);
+    assertBlocks(releaseGate(bash(`${prose}\n${deploy}`)), prose);
+  }
+  for (const command of [
+    `cat <<EOF && ${deploy}\nnotes\nEOF`,
+    `bash <<'EOF'\n${deploy}\nEOF`,
+    `cat <<EOF | sh\n${deploy}\nEOF`,
+    `cat <<EOF\n$(${deploy})\nEOF`,
+    `echo "<<END"\n${deploy}`,
+    `cat <<<text\n${deploy}`,
+    `echo $((1<<2))\n${deploy}`,
+    `# <<EOF\n${deploy}`,
+  ]) assertBlocks(releaseGate(bash(command)), command);
 });
 
 test("the release gate leaves ordinary commands and authorised releases alone", () => {

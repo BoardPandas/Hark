@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Audit remediation (0.74.64, 2026-12-25)
+
+- Reviewed the working tree over `c4bc5be` and updated 17 mapped pages. The global baseline remains `784272c`.
+- Added source mappings for Linux hotplug and autostart, model download helpers and workflow tests. Checked dictation, meeting recovery, provider settings, desktop behavior and release documentation against the corresponding code and tests.
+
 ## Linux hotkey rescan tracking (0.74.63, 2026-12-25)
 
 - Reviewed over `e060ad5`: `crates/hark-hotkey/Cargo.toml`, `crates/hark-hotkey/CLAUDE.md`, `crates/hark-hotkey/src/evdev_nodes.rs`, `crates/hark-hotkey/src/evdev_nodes_tests.rs`, `crates/hark-hotkey/src/hook_linux.rs`, and `crates/hark-hotkey/src/lib.rs`.

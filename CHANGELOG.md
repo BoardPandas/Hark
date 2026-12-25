@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.64] - 2026-12-25
+
+### Changed
+
+- **Verify and repair** checks installed speech model files and downloads only missing or damaged ones. Resume can install a complete verified partial without downloading it again. Cancel stops the writer even during a network stall.
+- Gemini Live settings explain the fixed speech connection. The inherited chat address now appears under Cleanup provider. Connection tests, key status and shared meeting credentials refresh together.
+
+### Fixed
+
+- Live dictation respects the configured hold limit. On a longer hold, Hark replays the most recent window once. Audio readers detect overwrites during recording, and a meeting keeps its timeline through repeated overruns.
+- Linux launch at login uses the desktop's autostart directory and handles package upgrades and special characters in paths. Keyboard monitoring recovers from device replacement and missed lock-key or keypad releases. Wayland typing checks the entire transcript before entering any text.
+- A second launch restores a minimized window and exits shortcut capture. The recording pill stops requesting unnecessary redraws and closes on Wayland. Update failures stay visible. Hark distinguishes keychain errors from missing keys and clears stale copy feedback.
+- Spellbook corrections preserve possessives and distinguish punctuation in names. Invocation matching respects word boundaries. Encrypted meeting search finds accented Latin words, and unusable speaker replies fall back to local naming.
+- Pinned cleanup models use compatible defaults. Known endpoints that require a model now explain what is missing. Provider key overrides ignore surrounding whitespace. Meeting status distinguishes missing local models from bad audio and warns about possible live transcript gaps.
+
+### Security
+
+- Provider credentials cannot use the storage master key account. Hark guards key edits and connection tests during gateway changes and skips inherited cleanup when its key is missing.
+- Fork pull requests select hosted CI runners. Release checks, builds and signing use one verified commit. Arch packages now receive the same verified signature file as other Linux packages. Local release and commit hooks check approvals and repository targets more precisely.
+
 ## [0.74.63] - 2026-12-25
 
 ### Fixed

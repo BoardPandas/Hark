@@ -36,7 +36,7 @@ Hark reads `config.toml` over compiled defaults. API and storage keys resolve se
 
 Missing fields inherit defaults and unknown fields are tolerated. Only an absent file is treated as a first run. See [Load and Save](#load-and-save) for unreadable files and recovery copies ([load_save.rs:15-19](../../crates/hark-config/src/load_save.rs#L15-L19), [load_save.rs:195-212](../../crates/hark-config/src/load_save.rs#L195-L212)).
 
-Blank environment overrides count as unset, so an empty `HARK_STT_KEY` still allows Hark to read the stored provider key ([keychain/lib.rs:177-214](../../crates/hark-keychain/src/lib.rs#L177-L214)).
+Hark trims surrounding whitespace from `HARK_STT_KEY` and `HARK_CLEANUP_KEY`. A nonblank value bypasses the OS keychain for that lookup. An empty or whitespace-only value falls back to the stored key ([lib.rs:177-214](../../crates/hark-keychain/src/lib.rs#L177-L214), [lib.rs:322-358](../../crates/hark-keychain/src/lib.rs#L322-L358)).
 
 ```toml
 # config/default-config.toml:9-11
@@ -61,18 +61,18 @@ The crate is one module per section. `lib.rs` keeps the `Settings` struct, the s
 |---|---|---|---|---|
 | top-level | `version` | `u32` | `7` (`CONFIG_VERSION`) | Schema stamp written on save; older versions migrate with a backup on load ([lib.rs:52-74](../../crates/hark-config/src/lib.rs#L52-L74)) |
 | `[provider]` | `kind` | enum | `"deepgram"` | STT provider: `deepgram` \| `openai` \| `gemini` \| `openai-compatible`. `groq` is no longer a kind; schema 7 migrates it (see [Groq Retirement](#groq-retirement-schema-7)) ([provider.rs:3-30](../../crates/hark-config/src/provider.rs#L3-L30)) |
-| `[provider]` | `base_url` | `Option<String>` | per-kind (e.g. `https://api.deepgram.com`) | Required explicit for `openai-compatible` ([provider.rs:36-38](../../crates/hark-config/src/provider.rs#L36-L38), [provider.rs:105-121](../../crates/hark-config/src/provider.rs#L105-L121)) |
-| `[provider]` | `model` | `Option<String>` | per-kind (e.g. `nova-3`) | Resolved model name sent in the request ([provider.rs:39-41](../../crates/hark-config/src/provider.rs#L39-L41), [provider.rs:122-140](../../crates/hark-config/src/provider.rs#L122-L140)) |
-| `[provider]` | `live_mode` | enum | `"verbatim"` | Gemini only: `verbatim` (literal transcript, then the cleanup voice) \| `smart` (Gemini tidies in the same call; the voice does not run) ([provider.rs:42-45](../../crates/hark-config/src/provider.rs#L42-L45), [provider.rs:74-91](../../crates/hark-config/src/provider.rs#L74-L91)) |
-| `[provider]` | `live` | `bool` | `false` | OpenAI only, ignored by every other kind: **Live transcribe**. `true` streams to `gpt-live-transcribe` over OpenAI's realtime WebSocket while the key is held, with the same `openai` key. Billed per audio minute, about 4× gpt-transcribe ($0.017/min vs $0.0045/min). Not written when `false`. A `gpt-live-*` `model` turns it on too; a pinned batch `model` is kept and comes back when it is off. Dictation only: a failed or empty stream falls back to gpt-transcribe over REST, and meeting live-transcript chunks always use the batch route ([provider.rs:46-61](../../crates/hark-config/src/provider.rs#L46-L61), [provider.rs:159-183](../../crates/hark-config/src/provider.rs#L159-L183), [Transcription](../features/TRANSCRIPTION.md#openai-live-transcribe)) |
+| `[provider]` | `base_url` | `Option<String>` | Per provider | Required for `openai-compatible`. Gemini Live uses a fixed WebSocket. For Gemini, edit the inherited chat URL under **Cleanup provider** ([provider.rs:106-121](../../crates/hark-config/src/provider.rs#L106-L121), [cleanup.rs:124-142](../../crates/hark-app/src/ui/settings/cleanup.rs#L124-L142)) |
+| `[provider]` | `model` | `Option<String>` | per-kind (e.g. `nova-3`) | Resolved model name sent in the request ([provider.rs:42-44](../../crates/hark-config/src/provider.rs#L42-L44), [provider.rs:123-141](../../crates/hark-config/src/provider.rs#L123-L141)) |
+| `[provider]` | `live_mode` | enum | `"verbatim"` | Gemini only. `verbatim` leaves the transcript eligible for cleanup. `smart` formats it in the live turn and skips the separate voice on success ([provider.rs:77-94](../../crates/hark-config/src/provider.rs#L77-L94), [route.rs:113-131](../../crates/hark-pipeline/src/route.rs#L113-L131)) |
+| `[provider]` | `live` | `bool` | `false` | OpenAI only. **Live transcribe** streams dictation to `gpt-live-transcribe` with the same key. A `gpt-live-*` model also enables streaming. Settings estimates about 4× the cost of `gpt-transcribe`. Meeting chunks and cloud replay use the saved batch model or `gpt-transcribe` ([live_rows.rs:13-22](../../crates/hark-app/src/ui/settings/live_rows.rs#L13-L22), [provider.rs:160-183](../../crates/hark-config/src/provider.rs#L160-L183), [route.rs:26-43](../../crates/hark-pipeline/src/route.rs#L26-L43), [Transcription](../features/TRANSCRIPTION.md#openai-live-transcribe)) |
 | `[hotkey]` | `ptt_key` | `String` | `"LCtrl+LWin"` | `"+"`-joined chord; hold all keys to record, release any to stop ([hotkey.rs](../../crates/hark-config/src/hotkey.rs)) |
 | `[hotkey]` | `paste_last_key` | `Option<String>` | `None` (follows `ptt_key + V`) | Optional chord to re-paste the last dictation without overwriting the clipboard; omit to follow `ptt_key + V` (e.g. `LCtrl+LWin+V`), set to `""` to disable, or set any custom chord ([hotkey.rs](../../crates/hark-config/src/hotkey.rs)) |
-| `[audio]` | `input_device` | `Option<String>` | `None` | cpal device name; `None` or a stale name falls back to the OS default mic ([audio.rs:6-10](../../crates/hark-config/src/audio.rs#L6-L10)) |
+| `[audio]` | `input_device` | `Option<String>` | `None` | The OS default applies if the named mic is absent. **Windows communications default** identifies the Windows capture role. Calling apps can choose another mic ([form.rs:203-230](../../crates/hark-app/src/ui/settings/form.rs#L203-L230), [capture_win.rs:161-166](../../crates/hark-audio/src/capture_win.rs#L161-L166)) |
 | `[audio]` | `preroll_ms` | `u32` | `300` | Audio kept from before the chord registers ([audio.rs:11-12](../../crates/hark-config/src/audio.rs#L11-L12)) |
 | `[audio]` | `tail_ms` | `u32` | `150` | Audio kept after release; adds directly to release-to-inject latency ([audio.rs:13-15](../../crates/hark-config/src/audio.rs#L13-L15)) |
-| `[audio]` | `max_hold_s` | `u32` | `120` | Max hold; on exceed, transcribe what's captured so far ([audio.rs:16-17](../../crates/hark-config/src/audio.rs#L16-L17)) |
-| `[audio]` | `min_speech_ms` | `u32` | `250` | Holds shorter than this are dropped, no network request ([audio.rs:18-19](../../crates/hark-config/src/audio.rs#L18-L19)) |
-| `[audio]` | `silence_rms` | `f32` | `0.01` | Clips below this RMS are dropped, no network request ([audio.rs:20-24](../../crates/hark-config/src/audio.rs#L20-L24)) |
+| `[audio]` | `max_hold_s` | `u32` | `120` | On a normal release past this limit, Hark discards the live turn and transcribes the [most recent audio](../features/TRANSCRIPTION.md#wav-and-streaming-audio) ([window.rs:32-56](../../crates/hark-audio/src/window.rs#L32-L56), [stream.rs:64-84](../../crates/hark-pipeline/src/stream.rs#L64-L84)) |
+| `[audio]` | `min_speech_ms` | `u32` | `250` | Shorter holds are dropped at release. A live session may already have sent audio ([window.rs:154-164](../../crates/hark-audio/src/window.rs#L154-L164), [worker.rs:163-172](../../crates/hark-pipeline/src/worker.rs#L163-L172), [worker.rs:470-490](../../crates/hark-pipeline/src/worker.rs#L470-L490)) |
+| `[audio]` | `silence_rms` | `f32` | `0.01` | The loudest 100 ms can pass either this absolute threshold or a second check against the room noise level ([window.rs:88-91](../../crates/hark-audio/src/window.rs#L88-L91), [window.rs:168-199](../../crates/hark-audio/src/window.rs#L168-L199)) |
 | `[inject]` | `strategy` | enum | `"clipboard"` | `clipboard` (stash/set/paste/restore) or `type` (character-by-character) ([inject.rs:3-16](../../crates/hark-config/src/inject.rs#L3-L16)) |
 | `[inject]` | `set_paste_delay_ms` | `u64` | `50` | Delay between clipboard set and the synthesized paste ([inject.rs:17-20](../../crates/hark-config/src/inject.rs#L17-L20)) |
 | `[inject]` | `paste_restore_delay_ms` | `u64` | `50` | Delay between paste and restoring the old clipboard ([inject.rs:21-22](../../crates/hark-config/src/inject.rs#L21-L22)) |
@@ -124,7 +124,7 @@ Each key is an `egui::Id::unique` hash of the string shown. egui 0.37 renamed `I
 `Provider::resolved_base_url` and `resolved_model` fill in the per-kind defaults when the file leaves them unset ([provider.rs:104-141](../../crates/hark-config/src/provider.rs#L104-L141)):
 
 ```rust
-// crates/hark-config/src/provider.rs:127-140
+// crates/hark-config/src/provider.rs:128-141
 pub fn resolved_model(&self) -> String {
     if let Some(model) = &self.model {
         return model.clone();
@@ -171,7 +171,7 @@ Schema 7 retires Groq as a speech and cleanup preset. An unknown provider kind f
 
 Sources: [groq_migration.rs:47-122](../../crates/hark-config/src/groq_migration.rs#L47-L122).
 
-At startup, Hark copies the `groq` key into an empty `openai-compatible` slot when the migration converted the speech provider. It leaves the old key and any occupied destination intact. Later starts can retry the copy for an OpenAI-compatible configuration using Groq’s endpoint, even after the schema upgrade was saved ([app.rs:457-462](../../crates/hark-app/src/app.rs#L457-L462), [pipeline.rs:352-390](../../crates/hark-app/src/pipeline.rs#L352-L390), [keychain/lib.rs:148-175](../../crates/hark-keychain/src/lib.rs#L148-L175)).
+At startup, Hark copies the `groq` key into an empty `openai-compatible` slot when the migration converted the speech provider. It leaves the old key and any occupied destination intact. Later starts can retry the copy for an OpenAI-compatible configuration using Groq’s endpoint, even after the schema upgrade was saved ([app.rs:466-470](../../crates/hark-app/src/app.rs#L466-L470), [pipeline.rs:380-414](../../crates/hark-app/src/pipeline.rs#L380-L414), [keychain/lib.rs:148-175](../../crates/hark-keychain/src/lib.rs#L148-L175)).
 <!-- END:AUTOGEN hark_04_configuration_schema -->
 
 ---
@@ -179,19 +179,21 @@ At startup, Hark copies the `groq` key into an empty `openai-compatible` slot wh
 <!-- BEGIN:AUTOGEN hark_04_configuration_voices -->
 ## Voice Presets Config
 
-The `[voice]` section controls the optional cleanup pass. The default voice is Clean. If Hark cannot resolve a cleanup provider, read its key or build the adapter, dictation continues without that pass ([voice.rs:73-83](../../crates/hark-config/src/voice.rs#L73-L83), [plan.rs:98-144](../../crates/hark-pipeline/src/plan.rs#L98-L144)).
+The default voice is Clean. If Hark cannot resolve the cleanup provider, read its key or build the adapter, dictation continues without the separate cleanup pass ([voice.rs:77-87](../../crates/hark-config/src/voice.rs#L77-L87), [plan.rs:98-150](../../crates/hark-pipeline/src/plan.rs#L98-L150)).
 
 | Field | Default | Meaning |
 |---|---|---|
-| `default` | `"clean"` | One of `verbatim`, `grammar`, `clean`, `professional`, `casual`, `notes`, `concise`, `direct`, `plain`, `pirate` or `custom` ([voice.rs:11-46](../../crates/hark-config/src/voice.rs#L11-L46)) |
-| `custom_prompt` | `""` | Required and nonblank for Custom ([voice.rs:189-194](../../crates/hark-config/src/voice.rs#L189-L194)) |
-| `skip_below_words` | `5` | Shorter corrected transcripts skip cleanup. Zero disables the threshold ([voice.rs:57-59](../../crates/hark-config/src/voice.rs#L57-L59)) |
-| `max_expansion_ratio` | `1.4` | Limits output word count relative to input for built-in voices. Set to zero to disable the limit ([voice.rs:60-66](../../crates/hark-config/src/voice.rs#L60-L66), [voice.rs:195-203](../../crates/hark-config/src/voice.rs#L195-L203)) |
-| `provider` | Omitted | Explicit chat provider. Requires `kind`, accepts `base_url`, `model`, `temperature`, `reasoning_effort` and `key_account`. Deepgram is rejected and `openai-compatible` requires a URL ([voice.rs:85-110](../../crates/hark-config/src/voice.rs#L85-L110), [voice.rs:204-220](../../crates/hark-config/src/voice.rs#L204-L220)) |
+| `default` | `"clean"` | One of `verbatim`, `grammar`, `clean`, `professional`, `casual`, `notes`, `concise`, `direct`, `plain`, `pirate` or `custom` ([voice.rs:19-50](../../crates/hark-config/src/voice.rs#L19-L50)) |
+| `custom_prompt` | `""` | Required and nonblank for Custom ([voice.rs:216-221](../../crates/hark-config/src/voice.rs#L216-L221)) |
+| `skip_below_words` | `5` | Shorter corrected transcripts skip cleanup. Zero disables the threshold ([voice.rs:61-63](../../crates/hark-config/src/voice.rs#L61-L63)) |
+| `max_expansion_ratio` | `1.4` | Limits output word count relative to input for built-in voices. Set to zero to disable the limit ([voice.rs:64-70](../../crates/hark-config/src/voice.rs#L64-L70), [voice.rs:222-230](../../crates/hark-config/src/voice.rs#L222-L230)) |
+| `provider` | Omitted | Explicit chat provider. Requires `kind`, accepts `base_url`, `model`, `temperature`, `reasoning_effort` and `key_account`. Deepgram is rejected and `openai-compatible` requires a URL ([voice.rs:89-114](../../crates/hark-config/src/voice.rs#L89-L114), [voice.rs:231-248](../../crates/hark-config/src/voice.rs#L231-L248)) |
 
-Verbatim skips cleanup. Otherwise, an explicit `[voice.provider]` takes precedence. Without one, OpenAI and Gemini reuse the speech key and any explicit speech base URL. With no URL override they use the provider's chat URL. Deepgram and OpenAI-compatible speech configurations need a separate cleanup provider ([voice.rs:258-336](../../crates/hark-config/src/voice.rs#L258-L336)).
+Verbatim skips dictation cleanup. Otherwise, an explicit `[voice.provider]` takes precedence. Without an override, OpenAI and Gemini reuse the speech key and any custom gateway. Deepgram and OpenAI-compatible speech require an explicit chat provider for cleanup ([voice.rs:285-305](../../crates/hark-config/src/voice.rs#L285-L305), [voice.rs:337-371](../../crates/hark-config/src/voice.rs#L337-L371)).
 
-The OpenAI chat defaults are `gpt-6-luna` and `reasoning_effort = "none"`. Gemini defaults to `gemini-3.5-flash-lite` and temperature `0.2`. A saved model takes precedence. Settings' connection test and dictation both use `hark_pipeline::cleanup_config` to pass the resolved provider, voice, prompt and Spellbook terms to the adapter ([voice.rs:112-187](../../crates/hark-config/src/voice.rs#L112-L187), [plan.rs:77-96](../../crates/hark-pipeline/src/plan.rs#L77-L96), [test.rs:199-222](../../crates/hark-app/src/ui/settings/test.rs#L199-L222)).
+OpenAI defaults to `gpt-6-luna`. Only that model under `kind = "openai"` defaults to `reasoning_effort = "none"`. Other models, including `gpt-5-mini`, omit the field unless you supply a nonblank override. Gemini defaults to `gemini-3.5-flash-lite` at temperature `0.2` ([voice.rs:116-146](../../crates/hark-config/src/voice.rs#L116-L146), [voice.rs:200-213](../../crates/hark-config/src/voice.rs#L200-L213), [voice.rs:576-592](../../crates/hark-config/src/voice.rs#L576-L592)).
+
+For `kind = "openai-compatible"`, enter a **Chat model** when using the standard OpenAI, Gemini chat or Groq base URL. A missing or blank model still lets the configuration load, but Hark warns and skips cleanup. Leave the field blank on a custom server only if it selects its own model ([voice.rs:187-198](../../crates/hark-config/src/voice.rs#L187-L198), [voice.rs:316-323](../../crates/hark-config/src/voice.rs#L316-L323), [cleanup.rs:66-91](../../crates/hark-app/src/ui/settings/cleanup.rs#L66-L91)).
 <!-- END:AUTOGEN hark_04_configuration_voices -->
 
 ---
@@ -199,7 +201,7 @@ The OpenAI chat defaults are `gpt-6-luna` and `reasoning_effort = "none"`. Gemin
 <!-- BEGIN:AUTOGEN hark_04_configuration_loadsave -->
 ## Load and Save
 
-A missing `config.toml` starts Hark with defaults. If an existing file cannot be read, parsed or validated, Hark opens Settings with a default draft, shows the error in the footer and leaves dictation and Meetings stopped. The TOML error includes a line number when available and omits the offending text ([app.rs:78-108](../../crates/hark-app/src/app.rs#L78-L108), [app.rs:129-145](../../crates/hark-app/src/app.rs#L129-L145), [app.rs:448-468](../../crates/hark-app/src/app.rs#L448-L468), [load_save.rs:81-119](../../crates/hark-config/src/load_save.rs#L81-L119)).
+A missing `config.toml` starts Hark with defaults. If an existing file cannot be read, parsed or validated, Hark opens Settings with a default draft, shows the error in the footer and leaves dictation and Meetings stopped. The TOML error includes a line number when available and omits the offending text ([app.rs:78-108](../../crates/hark-app/src/app.rs#L78-L108), [app.rs:129-145](../../crates/hark-app/src/app.rs#L129-L145), [app.rs:461-477](../../crates/hark-app/src/app.rs#L461-L477), [load_save.rs:81-119](../../crates/hark-config/src/load_save.rs#L81-L119)).
 
 On **Save**, Hark validates the draft and reads the file again before replacing it. The result depends on what is on disk ([load_save.rs:164-212](../../crates/hark-config/src/load_save.rs#L164-L212)).
 
@@ -225,10 +227,13 @@ Sources: [Recovery and concurrent save tests](../../crates/hark-config/src/load_
 
 The `hark-keychain` crate is the only place API keys and local at-rest encryption keys touch persistent secret storage, and it goes through the OS credential store via the `keyring` crate rather than any file Hark controls. No error type in the crate carries key material, so nothing in it can accidentally `Debug`/`Display` a secret ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)).
 
-Provider API keys are stored under service `"hark"` with an account named after the provider label, so the STT and cleanup roles share one slot per provider by design; `voice.provider.key_account` is the escape hatch for two distinct `openai-compatible` endpoints needing separate slots. Local data-at-rest encryption uses a dedicated 256-bit random master key under the same `"hark"` service and account `"storage-master-key"` (`STORAGE_KEY_ACCOUNT`):
+Hark stores provider keys under the service `hark`. Speech recognition and cleanup share an account by default. Set `voice.provider.key_account` to give a separate endpoint its own key. Hark [reserves the storage account](../../crates/hark-keychain/src/lib.rs#L32-L51) for the local encryption key. Provider settings cannot use that account to read, store, copy or delete credentials.
+
+The [keychain constants](../../crates/hark-keychain/src/lib.rs) define the account and environment variable names.
+
 
 ```rust
-// crates/hark-keychain/src/lib.rs:18-36
+// crates/hark-keychain/src/lib.rs
 pub const ENV_OVERRIDE: &str = "HARK_STT_KEY";
 pub const CLEANUP_ENV_OVERRIDE: &str = "HARK_CLEANUP_KEY";
 pub const STORAGE_KEY_ENV_OVERRIDE: &str = "HARK_STORAGE_KEY";
@@ -243,13 +248,13 @@ const KEYRING_SERVICE: &str = "hark";
 | `delete_key(account)` | Idempotent: deleting an absent key is success, not an error ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
 | `key_status(account)` | Non-destructive presence check (`Stored` \| `Missing` \| `Backend(detail)`); the stored value is read and immediately dropped ([keychain/lib.rs:89-96](../../crates/hark-keychain/src/lib.rs#L89-L96)) |
 | `resolve_key(provider)` | Thin wrapper over `resolve_key_for(ENV_OVERRIDE, provider)` for the STT role ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
-| `resolve_key_for(env_var, account)` | `env_var` (non-blank) beats the keychain; the keychain is never touched when the env override is present ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
+| `resolve_key_for(env_var, account)` | Uses the trimmed provider override if nonblank, then falls back to the keychain. Inherited cleanup reuses the speech key. Explicit cleanup checks `HARK_CLEANUP_KEY` even when both roles share an account ([lib.rs:185-214](../../crates/hark-keychain/src/lib.rs#L185-L214), [plan.rs:122-134](../../crates/hark-pipeline/src/plan.rs#L122-L134)) |
 | `copy_key_if_empty(from, to)` | Keychain to keychain, for a migration that moved a provider's account. Returns `Copied`, `DestinationOccupied` (a stored key is never overwritten; the source is not even read) or `SourceMissing`; the source entry stays ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
 | `resolve_or_create_storage_keys()` | Resolves the 256-bit `MasterKey` for `hark.db` and encrypted meeting audio: checks `HARK_STORAGE_KEY` (base64, 32 bytes) first, otherwise reads `"storage-master-key"` from the OS keychain, or generates and stores a fresh CSPRNG key on first run. Also parses optional comma-separated legacy base64 keys from `HARK_STORAGE_LEGACY_KEYS` for dual-read rotation and derives domain-separated `StorageKeys` via HKDF-SHA512 ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs), [hark-crypto/src/lib.rs](../../crates/hark-crypto/src/lib.rs)) |
 
-A malformed storage key, invalid legacy key or required keychain read failure produces `KeyError::Backend`. Hark leaves a malformed stored key untouched. Without the storage key it cannot open the encrypted database or start meeting recording and recovery. Check **History** for the cause, restore key access and restart Hark. Dictation can still run with its own speech credentials or a ready local Primary model ([keychain/lib.rs:254-302](../../crates/hark-keychain/src/lib.rs#L254-L302), [app.rs:78-108](../../crates/hark-app/src/app.rs#L78-L108), [meeting.rs:101-127](../../crates/hark-app/src/meeting.rs#L101-L127), [pipeline.rs:192-213](../../crates/hark-app/src/pipeline.rs#L192-L213)).
+A malformed storage key, invalid legacy key or required keychain read failure produces `KeyError::Backend`. Hark leaves a malformed stored key untouched. Without the storage key it cannot open the encrypted database or start meeting recording and recovery. Check **History** for the cause, restore key access and restart Hark. Dictation can still run with its own speech credentials or a ready local Primary model ([keychain/lib.rs:254-302](../../crates/hark-keychain/src/lib.rs#L254-L302), [app.rs:78-108](../../crates/hark-app/src/app.rs#L78-L108), [meeting.rs:101-127](../../crates/hark-app/src/meeting.rs#L101-L127), [pipeline.rs:230-241](../../crates/hark-app/src/pipeline.rs#L230-L241)).
 
-A missing provider key produces `KeyError::Missing`, which identifies the account and environment variable. Diagnostics omit secret values ([keychain/lib.rs:38-53](../../crates/hark-keychain/src/lib.rs#L38-L53), [keychain tests](../../crates/hark-keychain/src/lib.rs#L602-L631)).
+When cloud speech is enabled, a missing key triggers guided setup at startup. If Hark cannot read the keychain, hover over the footer warning for details. Neither diagnostic includes the key ([lib.rs:38-53](../../crates/hark-keychain/src/lib.rs#L38-L53), [pipeline.rs:45-72](../../crates/hark-app/src/pipeline.rs#L45-L72), [app.rs:111-122](../../crates/hark-app/src/app.rs#L111-L122), [footer.rs:126-139](../../crates/hark-app/src/ui/footer.rs#L126-L139)).
 
 Sources: [Keychain accounts and status](../../crates/hark-keychain/src/lib.rs#L18-L96), [provider key resolution](../../crates/hark-keychain/src/lib.rs#L177-L225), [storage keys](../../crates/hark-keychain/src/lib.rs#L228-L250), [key derivation](../../crates/hark-crypto/src/lib.rs#L217-L240)
 <!-- END:AUTOGEN hark_04_configuration_keychain -->
@@ -267,7 +272,11 @@ Look for `config.toml` and its recovery copies in the configuration directory. T
 | macOS | `~/Library/Application Support/hark` | Same as configuration |
 | Linux | `$XDG_CONFIG_HOME/hark` or `~/.config/hark` | `$XDG_DATA_HOME/hark` or `~/.local/share/hark` |
 
-Linux uses each XDG override only when it is an absolute path. If Hark cannot resolve a configuration directory, it loads defaults with a warning. If it cannot resolve a data directory, encrypted storage is unavailable for that session ([lib.rs:301-312](../../crates/hark-config/src/lib.rs#L301-L312), [lib.rs:331-341](../../crates/hark-config/src/lib.rs#L331-L341), [app.rs:448-479](../../crates/hark-app/src/app.rs#L448-L479)).
+On-device weights live in `models/<model-id>/` under the data directory ([lib.rs:344-350](../../crates/hark-config/src/lib.rs#L344-L350)). **Verify and repair** checks each file's SHA-512 digest and downloads only missing or damaged files. A complete, valid partial file can be installed offline ([download.rs:73-94](../../crates/hark-local-stt/src/download.rs#L73-L94), [download.rs:118-151](../../crates/hark-local-stt/src/download.rs#L118-L151)).
+
+**Cancel** keeps partial files and can stop the writer while the server is silent. If **Delete** fails partway, Settings reports the error and checks which files remain ([transport.rs:1-13](../../crates/hark-local-stt/src/download/transport.rs#L1-L13), [transport.rs:75-91](../../crates/hark-local-stt/src/download/transport.rs#L75-L91), [model_download.rs:142-183](../../crates/hark-app/src/model_download.rs#L142-L183)).
+
+Linux uses each XDG override only when it is an absolute path. If Hark cannot resolve a configuration directory, it loads defaults with a warning. If it cannot resolve a data directory, encrypted storage is unavailable for that session ([lib.rs:301-312](../../crates/hark-config/src/lib.rs#L301-L312), [lib.rs:331-341](../../crates/hark-config/src/lib.rs#L331-L341), [app.rs:461-488](../../crates/hark-app/src/app.rs#L461-L488)).
 <!-- END:AUTOGEN hark_04_configuration_locations -->
 
 ---

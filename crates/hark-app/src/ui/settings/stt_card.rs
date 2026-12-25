@@ -69,11 +69,8 @@ impl SettingsPage {
         );
         ui.add_space(theme::GAP);
         let link = help.key_page.as_ref().map(|page| (page.text, page.url));
-        if self.stt_keys.show_with_link(ui, link) {
-            self.test.reset();
-            if self.draft.provider.kind == saved.provider.kind {
-                pipeline.start(saved, ui.ctx());
-            }
+        if let Some(change) = self.stt_keys.show_with_link(ui, saved, &self.draft, link) {
+            self.key_changed(change, ui, saved, pipeline);
         }
         if callout_visible(
             hark_local_stt::LocalEngine::is_available(),
@@ -88,7 +85,7 @@ impl SettingsPage {
             }
         }
         ui.add_space(theme::GAP);
-        self.test.show(ui, &self.draft);
+        self.test.show(ui, saved, &self.draft);
         ui.add_space(theme::GAP);
         form::model_endpoint_section(ui, &mut self.draft, &mut self.bufs);
     }

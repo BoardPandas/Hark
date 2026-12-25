@@ -141,6 +141,8 @@ Neither new job is repeated in release.yml, which does not re-run `cargo audit` 
 
 Since 0.74.51 both workflows set `CARGO_PROFILE_DEV_DEBUG: "0"`, so CI's test builds carry no debug info: they link faster and the caches are smaller. The two must stay equal, because `rust-cache` hashes the variable into the key that the release check jobs restore. `--release` builds never read it, so the shipped binaries are unchanged ([ci.yml](../../.github/workflows/ci.yml), [release.yml](../../.github/workflows/release.yml)).
 
+The [version gate](../../.github/workflows/release.yml#L117-L171) checks out the pushed commit or resolves the manual tag under `refs/tags/`. It checks both manifests and records the commit SHA. Every subsequent checkout, including the signing jobs, uses that SHA.
+
 The workflow's default permission is `contents: read`. Only `release` and the four publish jobs get `contents: write`, and none of them runs cargo, so no job that compiles code holds a token that can publish ([release.yml:83-93](../../.github/workflows/release.yml#L83-L93)). The `version` gate runs first on `ubuntu-26.04`; every other job hangs off it, and the publish jobs only ever append ([release.yml:106-184](../../.github/workflows/release.yml#L106-L184)).
 
 | Job | Runner | Needs | Does |
@@ -154,13 +156,13 @@ The workflow's default permission is `contents: read`. Only `release` and the fo
 | `linux-build` | `ubuntu-24.04` | `version` | Clean release build (`hark-app` + `hark-pq-sign`), `.deb`, `.rpm`, `.tar.gz` and their gates ([release.yml](../../.github/workflows/release.yml)) |
 | `linux` | `ubuntu-26.04` | `linux-check`, `linux-build` | Generates/verifies `.mldsa87.sig` files and attaches the Linux assets ([release.yml](../../.github/workflows/release.yml)) |
 | `arch-build` | Arch container | `version` | `makepkg --nocheck` and the package gate ([release.yml](../../.github/workflows/release.yml)) |
-| `arch` | `ubuntu-26.04` | `linux-check`, `linux-build`, `arch-build` | Generates/verifies `.mldsa87.sig` using `linux-build`'s `hark-pq-sign` and attaches `.pkg.tar.zst` ([release.yml](../../.github/workflows/release.yml)) |
+| `arch` | `ubuntu-26.04` | `linux-check`, `linux-build`, `arch-build` | Uses the same signing and upload steps as the other Linux packages. Verifies the detached signature against the pinned key and checks the uploaded digest of both the package and its `.mldsa87.sig` file ([release workflow](../../.github/workflows/release.yml)). |
 | `macos-check` | `boardpandas-mac-mini` | `version` | fmt, clippy, tests on the macOS cfg ([release.yml](../../.github/workflows/release.yml)) |
 | `macos-build` | `boardpandas-mac-mini` | `version` | Clean release build; uploads `hark-app` and `hark-pq-sign` as separate artifacts ([release.yml](../../.github/workflows/release.yml)) |
 | `macos` | `macos-26` | `macos-check`, `macos-build` | Signs, notarizes, staples, generates/verifies `.mldsa87.sig`, and attaches the DMG + signature ([release.yml](../../.github/workflows/release.yml)) |
 | `release` | `ubuntu-26.04` | `version`, `windows-check`, `windows-clippy`, `linux-check`, `macos-check` | Creates the release object and its notes; every publish job needs it ([release.yml:186-218](../../.github/workflows/release.yml#L186-L218)) |
 
-The macOS checks and build each run in a fresh macOS 26 VM on the BoardPandas Mac mini. The signing job (`macos`) runs on GitHub's `macos-26` image, because `codesign` could not build the certificate chain on the Mini's VM and 0.74.10 and 0.74.11 shipped without a Mac package ([release.yml](../../.github/workflows/release.yml)). CI keeps the `macos-26` check name. The CI, release check and build jobs all require `self-hosted`, `macOS`, `ARM64` and `boardpandas-mac-mini`. If the Mini is offline these jobs queue until it returns.
+Release checks and builds run in macOS 26 VMs on the BoardPandas Mac mini. The signing job uses GitHub's `macos-26` image for its certificate chain ([release workflow](../../.github/workflows/release.yml)). [CI](../../.github/workflows/ci.yml) keeps the `macos-26` check name. Fork pull requests select the hosted image for every job before considering the Mac mini, backup machines or faster runner overrides. [Workflow tests](../../scripts/workflows.test.mjs) check this ordering.
 
 Windows CI and release jobs start on GitHub. After a hosted runner issue, only a retry with `BP_WINDOWS_<run_id>_<run_attempt>` set to `1` can use UTHER. Fork pull requests always stay on GitHub. Release retries must run from a `v*` tag or a manual dispatch on `main`. Checks and builds use `boardpandas-uther` for backup. Signing uses the separate `boardpandas-uther-signing` account.
 

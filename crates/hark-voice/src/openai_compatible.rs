@@ -7,7 +7,7 @@
 //! `OpenAiCompatibleChat` is a thin I/O shell over the pure functions here;
 //! the cleanup spike drives the same functions against real endpoints.
 
-use crate::error::{error_for_status, error_for_transport, json_error_detail, CleanupError};
+use crate::error::{error_for_chat_status, error_for_transport, json_error_detail, CleanupError};
 use crate::{cleanup_timeout_ms, present_terms, system_prompt, Cleaned, CleanupProvider, Voice};
 use reqwest::blocking::Client;
 use std::time::{Duration, Instant};
@@ -209,7 +209,7 @@ pub struct CleanupConfig {
     /// Serialized into the request only when present (GPT-5 family rejects
     /// any non-default temperature).
     pub temperature: Option<f32>,
-    /// Serialized only when present (OpenAI GPT-5 family only).
+    /// Set by an explicit override or the selected model's preset.
     pub reasoning_effort: Option<String>,
     /// The effective voice. Verbatim is rejected at construction: the
     /// pipeline short-circuits it long before an adapter exists.
@@ -316,8 +316,9 @@ impl CleanupProvider for OpenAiCompatibleChat {
         let request_ms = started.elapsed().as_millis();
 
         if !status.is_success() {
-            return Err(error_for_status(
+            return Err(error_for_chat_status(
                 &self.label,
+                &self.model,
                 status.as_u16(),
                 retry_after_s,
                 &body_text,

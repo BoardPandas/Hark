@@ -439,6 +439,15 @@ fn default_deepgram_config_degrades_to_no_cleaner() {
 }
 
 #[test]
+fn primary_without_an_inherited_key_stays_verbatim() {
+    let settings = settings_from("[provider]\nkind = \"openai\"\n[local_stt]\nmode = \"primary\"");
+    for key in ["", "  "] {
+        assert!(build_cleanup(&settings, client(), key).is_none());
+    }
+    assert!(build_cleanup(&settings, client(), "STT-KEY").is_some());
+}
+
+#[test]
 fn openai_stt_inherits_into_a_cleanup_plan_without_keychain() {
     let s = settings_from(
         "[provider]\nkind = \"openai\"\n[voice]\nskip_below_words = 3\n[spellbook]\nterms = [\"Hark\"]",

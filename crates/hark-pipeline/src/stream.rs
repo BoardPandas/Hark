@@ -35,12 +35,25 @@ use hark_audio::ring::Consumer;
 use hark_audio::{window, WindowParams};
 use hark_stt::{LiveSession, LiveStt, SttError, Transcript};
 
-/// Attempt accounting outlives the socket. Losing a pump cannot restore
-/// the retry spent opening and sending the live turn.
-#[derive(Default)]
+/// Both expiration and failure spend the live attempt. Only a failure
+/// signals that Backup should go first when the clip is replayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchReason {
+    NoStream,
+    Expired,
+    Failed,
+}
+
 pub(crate) struct LiveTurn {
-    pub pump: Option<LivePump>,
-    pub attempted: bool,
+    pump: Result<LivePump, BatchReason>,
+}
+
+impl Default for LiveTurn {
+    fn default() -> Self {
+        Self {
+            pump: Err(BatchReason::NoStream),
+        }
+    }
 }
 
 impl LiveTurn {
@@ -51,20 +64,42 @@ impl LiveTurn {
         rate: u32,
         params: &WindowParams,
     ) -> Self {
+        let Some(live) = live else {
+            return Self::default();
+        };
         Self {
-            attempted: live.is_some(),
-            pump: live.and_then(|live| LivePump::start(live, consumer, down, rate, params)),
+            pump: LivePump::start(live, consumer, down, rate, params).ok_or(BatchReason::Failed),
         }
     }
 
+    pub fn is_streaming(&self) -> bool {
+        self.pump.is_ok()
+    }
+
     pub fn push_available(&mut self) -> Result<(), SttError> {
-        if let Some(pump) = self.pump.as_mut() {
-            if let Err(error) = pump.pump(u64::MAX) {
-                self.pump = None;
+        if let Ok(pump) = self.pump.as_mut() {
+            let written = pump.reader.total_written();
+            // Past the limit the batch window slides forward. We cannot
+            // retract the beginning of a live turn, so drop it and let the
+            // worker replay the most recent window at release.
+            if written > pump.max_up_abs {
+                self.pump = Err(BatchReason::Expired);
+            } else if let Err(error) = pump.pump(written) {
+                self.pump = Err(BatchReason::Failed);
                 return Err(error);
             }
         }
         Ok(())
+    }
+
+    /// Release can cross the limit between timer ticks. Check the edge
+    /// itself here, before including the separately configured tail.
+    pub fn into_pump(self, up_abs: u64) -> Result<LivePump, BatchReason> {
+        let pump = self.pump?;
+        if up_abs > pump.max_up_abs {
+            return Err(BatchReason::Expired);
+        }
+        Ok(pump)
     }
 }
 
@@ -73,6 +108,8 @@ pub(crate) struct LivePump {
     session: Box<dyn LiveSession>,
     reader: Consumer,
     resampler: StreamResampler,
+    /// Last valid key-up index, excluding the tail.
+    max_up_abs: u64,
     /// Next device-rate sample index to send. Advances only on a successful
     /// push, so a failed send is never silently skipped over.
     next_abs: u64,
@@ -121,6 +158,7 @@ impl LivePump {
             session,
             reader: consumer.reader(),
             resampler,
+            max_up_abs: down_abs.saturating_add(u64::from(params.max_hold_s) * u64::from(rate)),
             next_abs: start,
             sent: 0,
         })
@@ -128,9 +166,8 @@ impl LivePump {
 
     /// Send whatever the ring holds up to `limit_abs`.
     ///
-    /// Called on a timer during the hold with `u64::MAX`, and once at release
-    /// with the real window end.
-    pub fn pump(&mut self, limit_abs: u64) -> Result<(), SttError> {
+    /// During a hold use the checked ring position. At release include the tail.
+    fn pump(&mut self, limit_abs: u64) -> Result<(), SttError> {
         let available = self.reader.total_written().min(limit_abs);
         if available <= self.next_abs {
             return Ok(());
@@ -282,6 +319,26 @@ mod tests {
         producer.push(&vec![0.5f32; 1_000]);
         pump.pump(u64::MAX).unwrap();
         assert_eq!(pushed.lock().unwrap().len(), after_first + 1_000);
+    }
+
+    #[test]
+    fn a_live_hold_stops_uploading_past_the_limit_and_keeps_the_attempt() {
+        let (producer, consumer) = ring_with(16_000);
+        let live = FakeLive::default();
+        let params = WindowParams {
+            max_hold_s: 1,
+            ..Default::default()
+        };
+        let mut turn = LiveTurn::start(Some(&live), &consumer, 16_000, 16_000, &params);
+        producer.push(&vec![0.5; 16_000]);
+        turn.push_available().unwrap();
+        assert_eq!(live.pushed.lock().unwrap().len(), 4_800 + 16_000);
+        assert!(turn.is_streaming(), "exactly the limit is still valid");
+
+        producer.push(&[0.5]);
+        turn.push_available().unwrap();
+        assert!(matches!(turn.pump, Err(BatchReason::Expired)));
+        assert_eq!(live.pushed.lock().unwrap().len(), 4_800 + 16_000);
     }
 
     #[test]

@@ -6,18 +6,12 @@
 . "$(dirname "$0")/_git-commit-filter.sh"
 . "$(dirname "$0")/_hook-context.sh"
 
-read_hook_input
-
-# The settings.json "if" rule fires conservatively on commands containing opaque
-# substitutions, so re-check here before doing anything.
-is_git_commit || exit 0
+read_git_commit || exit 0
 
 # Same repo, same exemptions and same state checks as check-changelog-staged.sh,
 # from the same helper -- the two must agree, or the reminder fires for commits
 # the blocker then lets through (and, worse, stays silent for ones it blocks).
-anchor_to_repo_root || exit 0
-is_changelog_exempt && exit 0
-changelog_was_edited && version_was_bumped && changelog_names_version && exit 0
+find_changelog_violation || exit 0
 
 # In a function, not inline in $(...): macOS's bash 3.2 reads an apostrophe in a
 # heredoc nested directly inside $(...) as an open quote and fails to parse the

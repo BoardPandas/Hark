@@ -56,6 +56,25 @@ fn segment(text: &str) -> MeetingSegment {
 }
 
 #[test]
+fn encrypted_segment_search_folds_latin_accents_in_queries_and_transcripts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open_encrypted(&dir.path().join("search.db"), &ring()).unwrap();
+    store.create_meeting(&meeting("m1", 1)).unwrap();
+    store
+        .append_meeting_segment(
+            "m1",
+            &segment("José sent the re\u{301}sume\u{301} from Montreal. Йод."),
+        )
+        .unwrap();
+    for query in ["jose", "RESUME", "résumé", "Montréal", "Jose\u{301}", "йод"] {
+        assert_eq!(store.meetings(Some(query)).unwrap().len(), 1, "{query}");
+    }
+    for query in ["resum", "sume", "иод"] {
+        assert!(store.meetings(Some(query)).unwrap().is_empty(), "{query}");
+    }
+}
+
+#[test]
 fn legacy_plaintext_db_migrates_to_encrypted_with_zero_plaintext_residue() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("hark.db");

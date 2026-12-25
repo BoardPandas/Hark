@@ -125,21 +125,21 @@ fn state_side(
         }
         PipelineStatus::Stopped {
             detail,
-            key_related: true,
+            key_issue: Some(issue),
         } => {
             // Short, honest copy up front; the full cause on hover.
             icon_label(
                 ui,
                 theme::icons::KEY,
                 theme::warning(ui.visuals()),
-                "No STT key yet.",
+                issue.label(),
             )
             .on_hover_text(detail);
             jump = settings_jump(ui);
         }
         PipelineStatus::Stopped {
             detail,
-            key_related: false,
+            key_issue: None,
         } => {
             icon_label(
                 ui,

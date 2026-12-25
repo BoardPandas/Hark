@@ -1,6 +1,7 @@
-//! What `download` does when a connected server goes quiet. Loopback only.
+//! Download, recovery and cancellation with a loopback-only server.
 
 use super::*;
+use std::io::Read;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -78,6 +79,15 @@ fn send_half_then_stall(socket: &mut TcpStream) {
     stall(socket);
 }
 
+fn send_half_and_wait_for_disk(socket: &mut TcpStream, partial: &Path) {
+    send(socket, "200 OK", HALF * 2, &content()[..HALF]);
+    let start = Instant::now();
+    while std::fs::metadata(partial).map_or(0, |m| m.len()) < HALF as u64 && start.elapsed() < HOLD
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn run(
     spec: &'static ModelSpec,
     dir: &Path,
@@ -125,41 +135,42 @@ fn missing_headers_are_reported_as_a_stall() {
     assert!(matches!(err, LocalSttError::Stalled), "{err:?}");
 }
 
-#[test]
-fn cancel_during_a_silent_body_reports_cancelled() {
+fn cancel_before_the_server_replies(send_half: bool) {
     let d = tempfile::tempdir().unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
-    let (flag, part) = (cancel.clone(), part(d.path()));
+    let (flag, partial) = (cancel.clone(), part(d.path()));
+    // Keep the peer connected until the caller gets control back. HOLD is
+    // only a deadlock guard and expires before the HTTP stall timeout.
+    let (release, wait) = mpsc::channel();
+    let mut wait = Some(wait);
     let (spec, _requests) = server(move |_, socket| {
-        send(socket, "200 OK", HALF * 2, &content()[..HALF]);
-        // Cancel only once the sent bytes are on disk, plus a moment for the
-        // downloader to enter the read that will never be answered.
-        while std::fs::metadata(&part).map_or(0, |m| m.len()) < HALF as u64 {
-            std::thread::sleep(Duration::from_millis(5));
+        if send_half {
+            send_half_and_wait_for_disk(socket, &partial);
         }
-        std::thread::sleep(Duration::from_millis(100));
         flag.store(true, Ordering::Relaxed);
-        stall(socket);
+        let _ = wait.take().unwrap().recv_timeout(HOLD);
     });
-    // A longer limit than the other tests: the cancel has to land inside it
-    // even on a slow machine.
-    let err = run(spec, d.path(), Duration::from_secs(2), &cancel)
-        .expect_err("a cancelled download must not succeed");
+    let err =
+        run(spec, d.path(), HOLD * 2, &cancel).expect_err("a cancelled download must not succeed");
+    release
+        .send(())
+        .expect("Cancel must finish before the server disconnects");
     assert!(matches!(err, LocalSttError::Cancelled), "{err:?}");
+    if send_half {
+        assert_eq!(std::fs::read(part(d.path())).unwrap(), content()[..HALF]);
+    } else {
+        assert!(!part(d.path()).exists());
+    }
+}
+
+#[test]
+fn cancel_during_a_silent_body_reports_cancelled() {
+    cancel_before_the_server_replies(true);
 }
 
 #[test]
 fn cancel_while_waiting_for_headers_reports_cancelled() {
-    let d = tempfile::tempdir().unwrap();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let flag = cancel.clone();
-    let (spec, _requests) = server(move |_, socket| {
-        flag.store(true, Ordering::Relaxed);
-        stall(socket);
-    });
-    let err = run(spec, d.path(), Duration::from_secs(2), &cancel)
-        .expect_err("a cancelled download must not succeed");
-    assert!(matches!(err, LocalSttError::Cancelled), "{err:?}");
+    cancel_before_the_server_replies(false);
 }
 
 #[test]
@@ -204,4 +215,128 @@ fn a_stalled_download_resumes_and_passes_its_integrity_check() {
         .map(|r| r.contains(&format!("range: bytes={HALF}-")))
         .collect();
     assert_eq!(ranges, [false, true], "only the second attempt resumes");
+}
+
+#[test]
+fn repair_replaces_a_same_sized_damaged_file() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(NAME);
+    let (spec, requests) = server(|_, socket| send(socket, "200 OK", HALF * 2, &content()));
+    std::fs::write(&path, vec![0u8; HALF * 2]).unwrap();
+    assert!(spec.status_in(d.path()).is_ready());
+    let cancel = AtomicBool::new(false);
+    run(spec, d.path(), HOLD, &cancel).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), content());
+    run(spec, d.path(), HOLD, &cancel).unwrap();
+    assert_eq!(
+        requests.try_iter().count(),
+        1,
+        "the second check needs no network"
+    );
+}
+
+#[test]
+fn a_failed_repair_preserves_the_installed_file() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(NAME);
+    let original = vec![1u8; HALF * 2];
+    std::fs::write(&path, &original).unwrap();
+    let (spec, _) = server(|_, socket| send(socket, "200 OK", HALF * 2, &[0; HALF * 2]));
+    let cancel = AtomicBool::new(false);
+    let result = run(spec, d.path(), HOLD, &cancel);
+    assert!(matches!(result, Err(LocalSttError::Checksum { .. })));
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(!part(d.path()).exists());
+}
+
+#[test]
+fn retrying_repair_resumes_the_decoder_without_fetching_the_encoder_again() {
+    const DECODER: &str = "decoder.int8.onnx";
+    let d = tempfile::tempdir().unwrap();
+    let encoder = d.path().join(NAME);
+    let decoder = d.path().join(DECODER);
+    let partial = part_path(&decoder);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let (one, requests) = server(move |attempt, socket| match attempt {
+        0 => send(socket, "200 OK", HALF * 2, &content()),
+        1 => {
+            send_half_and_wait_for_disk(socket, &partial);
+            flag.store(true, Ordering::Relaxed);
+        }
+        _ => send(socket, "206 Partial Content", HALF, &content()[HALF..]),
+    });
+    let spec = Box::leak(Box::new(ModelSpec {
+        files: Box::leak(Box::new([
+            ModelFile {
+                name: NAME,
+                ..one.files[0]
+            },
+            ModelFile {
+                name: DECODER,
+                ..one.files[0]
+            },
+        ])),
+        ..*one
+    }));
+    let damaged = vec![0u8; HALF * 2];
+    std::fs::write(&encoder, &damaged).unwrap();
+    std::fs::write(&decoder, &damaged).unwrap();
+    assert!(spec.status_in(d.path()).is_ready());
+
+    let result = run(spec, d.path(), HOLD, &cancel);
+    assert!(matches!(result, Err(LocalSttError::Cancelled)));
+    assert_eq!(std::fs::read(&encoder).unwrap(), content());
+    assert_eq!(std::fs::read(&decoder).unwrap(), damaged);
+    assert_eq!(
+        std::fs::read(part_path(&decoder)).unwrap(),
+        content()[..HALF]
+    );
+    assert!(requests
+        .try_recv()
+        .unwrap()
+        .starts_with(&format!("get /{NAME} ")));
+    assert!(requests
+        .try_recv()
+        .unwrap()
+        .starts_with(&format!("get /{DECODER} ")));
+
+    run(spec, d.path(), HOLD, &AtomicBool::new(false)).unwrap();
+    let retry: Vec<_> = requests.try_iter().collect();
+    assert_eq!(retry.len(), 1);
+    assert!(retry[0].starts_with(&format!("get /{DECODER} ")));
+    assert!(retry[0].contains(&format!("range: bytes={HALF}-")));
+    assert_eq!(std::fs::read(decoder).unwrap(), content());
+}
+
+#[test]
+fn a_complete_partial_survives_a_failed_rename_and_retries_offline() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(NAME);
+    std::fs::create_dir(&path).unwrap(); // prevent the final rename on any platform
+    let (spec, requests) = server(|_, socket| send(socket, "200 OK", HALF * 2, &content()));
+    let cancel = AtomicBool::new(false);
+    let result = run(spec, d.path(), HOLD, &cancel);
+    assert!(matches!(result, Err(LocalSttError::Io { .. })));
+    assert_eq!(std::fs::read(part(d.path())).unwrap(), content());
+
+    std::fs::remove_dir(&path).unwrap();
+    run(spec, d.path(), HOLD, &cancel).unwrap();
+    assert_eq!(
+        requests.try_iter().count(),
+        1,
+        "retry should need no network"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), content());
+    assert!(!part(d.path()).exists());
+}
+
+#[test]
+fn an_invalid_complete_partial_is_replaced_from_byte_zero() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(part(d.path()), vec![0u8; HALF * 2]).unwrap();
+    let (spec, requests) = server(|_, socket| send(socket, "200 OK", HALF * 2, &content()));
+    run(spec, d.path(), HOLD, &AtomicBool::new(false)).unwrap();
+    assert!(!requests.try_recv().unwrap().contains("range:"));
+    assert_eq!(std::fs::read(d.path().join(NAME)).unwrap(), content());
 }

@@ -351,6 +351,26 @@ pub(super) fn spool_samples(
     hark_audio::spool::sample_count_with_key(path, audio_key).unwrap_or(0)
 }
 
+// An overwrite can race a retry too. Stay within this drain's snapshot
+// and let the caller pad the missing prefix, even if the entire window
+// has gone by the time we get to it.
+fn read_window(
+    start: u64,
+    end: u64,
+    mut read: impl FnMut(u64, u64) -> Result<Vec<f32>, RangeError>,
+) -> io::Result<(u64, Vec<f32>)> {
+    let mut available = start;
+    for _ in 0..3 {
+        match read(available, end) {
+            Ok(samples) => return Ok((available - start, samples)),
+            Err(RangeError::Overwritten { oldest, .. }) if oldest < end => available = oldest,
+            Err(RangeError::Overwritten { .. }) => break,
+            Err(e) => return Err(io::Error::other(e)),
+        }
+    }
+    Ok((end - start, Vec::new()))
+}
+
 impl Track {
     fn new(
         channel: Channel,
@@ -394,25 +414,9 @@ impl Track {
         if total <= self.read {
             return Ok(Vec::new());
         }
-        // A stalled drain can let the ring lap us. Keep the timeline honest:
-        // what was lost becomes silence of the same length.
-        let mut gap = 0;
-        let oldest = self.consumer.oldest_available();
-        if self.read < oldest {
-            gap = oldest - self.read;
-            self.read = oldest;
-        }
-        let device = match self.consumer.read_range(self.read, total) {
-            Ok(s) => s,
-            Err(RangeError::Overwritten { oldest, .. }) => {
-                gap += oldest - self.read;
-                self.read = oldest;
-                self.consumer
-                    .read_range(oldest, total)
-                    .map_err(|e| io::Error::other(e.to_string()))?
-            }
-            Err(e) => return Err(io::Error::other(e.to_string())),
-        };
+        let (gap, device) = read_window(self.read, total, |start, end| {
+            self.consumer.read_range(start, end)
+        })?;
         self.read = total;
 
         let mut out = Vec::new();

@@ -1,7 +1,7 @@
 //! Test connection (spec §3.6): transcribe the bundled fixture clip through
 //! the configured provider on a background thread, plus one tiny chat call
 //! when a cleanup provider would run. Results render inline under the
-//! button and persist until the next test (never a vanishing toast).
+//! button while the tested settings and keys still apply.
 //!
 //! Error strings come verbatim from hark-stt / hark-voice / hark-keychain:
 //! they already name the cause (rejected key vs timeout vs unknown model)
@@ -10,7 +10,7 @@
 
 use crate::theme;
 use egui::{RichText, Ui};
-use hark_config::Settings;
+use hark_config::{Provider, ProviderKind, Settings};
 use std::sync::mpsc::{self, Receiver};
 
 pub struct SttPass {
@@ -39,7 +39,8 @@ enum State {
 
 pub struct TestConnection {
     state: State,
-    tested: Option<Settings>,
+    tested: Option<Provider>,
+    tested_voice: Option<hark_config::Voice>,
 }
 
 impl TestConnection {
@@ -47,6 +48,7 @@ impl TestConnection {
         TestConnection {
             state: State::Idle,
             tested: None,
+            tested_voice: None,
         }
     }
 
@@ -55,16 +57,46 @@ impl TestConnection {
     }
 
     pub fn reset(&mut self) {
-        self.state = State::Idle;
-        self.tested = None;
+        *self = Self::new();
+    }
+
+    /// A cleanup key can be the speech key itself, including in Primary
+    /// where the speech card is hidden. Dropping the receiver also prevents
+    /// a late result from reviving the previous key's report.
+    pub(super) fn key_changed(&mut self, account: &str) {
+        if self
+            .tested
+            .as_ref()
+            .is_some_and(|p| super::keys::same_account(p.kind.label(), account))
+        {
+            self.reset();
+        } else if self
+            .tested_voice
+            .as_ref()
+            .is_some_and(|voice| super::cleanup::uses_account(voice, account))
+        {
+            self.tested_voice = None;
+        }
     }
 
     pub fn passed_for(&self, draft: &Settings) -> bool {
-        self.stt_passed()
-            && self
-                .tested
-                .as_ref()
-                .is_some_and(|s| s.provider == draft.provider)
+        self.stt_passed() && self.matches_speech(&draft.provider)
+    }
+
+    fn matches_speech(&self, provider: &Provider) -> bool {
+        self.tested.as_ref().is_some_and(|tested| {
+            if tested.kind == ProviderKind::Gemini && provider.kind == ProviderKind::Gemini {
+                // Gemini's HTTP URL affects inherited chat only.
+                tested.model == provider.model && tested.live_mode == provider.live_mode
+            } else {
+                tested == provider
+            }
+        })
+    }
+
+    fn matches_cleanup(&self, draft: &Settings) -> bool {
+        self.tested_voice.as_ref() == Some(&draft.voice)
+            && self.tested.as_ref() == Some(&draft.provider)
     }
 
     pub fn poll(&mut self) {
@@ -76,14 +108,19 @@ impl TestConnection {
     }
 
     /// Rendering does not consume completion; SettingsPage polls from App::logic.
-    pub fn show(&mut self, ui: &mut Ui, draft: &Settings) {
+    pub fn show(&mut self, ui: &mut Ui, saved: &Settings, draft: &Settings) {
+        if self.tested.is_some() && !self.matches_speech(&draft.provider) {
+            self.reset();
+        }
         let running = matches!(self.state, State::Running(_));
+        let blocked = super::keys::probe_needs_save(saved, draft, draft.voice.default, true);
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!running, egui::Button::new("Test connection"))
-                .clicked()
-            {
-                self.tested = Some(draft.clone());
+            let button = ui.add_enabled(!running && !blocked, egui::Button::new("Test connection"));
+            if blocked {
+                button.on_disabled_hover_text("Save the address change before testing the key.");
+            } else if button.clicked() {
+                self.tested = Some(draft.provider.clone());
+                self.tested_voice = Some(draft.voice.clone());
                 self.state = State::Running(spawn(draft.clone(), ui.ctx().clone()));
             }
             if running {
@@ -93,12 +130,12 @@ impl TestConnection {
         });
 
         if let State::Done(report) = &self.state {
-            show_report(ui, report);
+            show_report(ui, report, self.matches_cleanup(draft));
         }
     }
 }
 
-fn show_report(ui: &mut Ui, report: &TestReport) {
+fn show_report(ui: &mut Ui, report: &TestReport, cleanup_current: bool) {
     match &report.stt {
         Ok(pass) => {
             ui.horizontal(|ui| {
@@ -118,6 +155,9 @@ fn show_report(ui: &mut Ui, report: &TestReport) {
             );
         }
         Err(detail) => super::form::error_row(ui, detail),
+    }
+    if !cleanup_current {
+        return;
     }
     match &report.cleanup {
         Some(Ok(pass)) => {
@@ -232,13 +272,8 @@ pub(super) fn cleanup_test(
 mod tests {
     use super::*;
 
-    #[test]
-    fn setup_readiness_requires_the_tested_provider_configuration_and_current_key() {
-        let mut settings = Settings::default();
-        let mut connection = TestConnection::new();
-        assert!(!connection.passed_for(&settings));
-        connection.tested = Some(settings.clone());
-        connection.state = State::Done(TestReport {
+    fn pass(settings: &Settings) -> TestReport {
+        TestReport {
             provider: settings.provider.kind.label().into(),
             model: settings.provider.resolved_model(),
             stt: Ok(SttPass {
@@ -246,16 +281,68 @@ mod tests {
                 ms: 20,
             }),
             cleanup: None,
-        });
+        }
+    }
+
+    #[test]
+    fn primary_shared_key_edit_invalidates_success_and_drops_in_flight_results() {
+        let mut settings = Settings::from_toml("[provider]\nkind='openai'").unwrap();
+        let mut connection = TestConnection::new();
+        assert!(!connection.passed_for(&settings));
+        connection.tested = Some(settings.provider.clone());
+        connection.state = State::Done(pass(&settings));
         assert!(connection.passed_for(&settings));
+        settings.local_stt.mode = hark_config::LocalMode::Primary;
+        assert!(connection.passed_for(&settings));
+        connection.key_changed("openai");
+        settings.local_stt.mode = hark_config::LocalMode::Fallback;
+        assert!(matches!(connection.state, State::Idle));
+        assert!(!connection.passed_for(&settings));
+
+        let (tx, rx) = mpsc::channel();
+        connection.tested = Some(settings.provider.clone());
+        connection.state = State::Running(rx);
+        connection.key_changed("openai");
+        assert!(tx.send(pass(&settings)).is_err());
+    }
+
+    #[test]
+    fn gemini_chat_edits_keep_the_speech_pass_but_model_edits_do_not() {
+        let mut settings = Settings::from_toml("[provider]\nkind='gemini'").unwrap();
+        let mut connection = TestConnection {
+            tested: Some(settings.provider.clone()),
+            tested_voice: Some(settings.voice.clone()),
+            state: State::Done(pass(&settings)),
+        };
+        assert!(connection.matches_cleanup(&settings));
+        settings.provider.base_url = Some("https://chat.example/v1".into());
+        assert!(connection.passed_for(&settings));
+        assert!(!connection.matches_cleanup(&settings));
         settings.provider.model = Some("different-model".into());
         assert!(!connection.passed_for(&settings));
-        settings = Settings::default();
-        connection.reset();
-        assert!(
-            !connection.passed_for(&settings),
-            "replacing/removing a key invalidates success"
-        );
+        let mut frame = egui::Context::default().run_ui(Default::default(), |ui| {
+            connection.show(ui, &settings, &settings)
+        });
+        frame.textures_delta.clear();
+        assert!(matches!(connection.state, State::Idle));
+    }
+
+    #[test]
+    fn a_separate_cleanup_key_edit_invalidates_only_its_own_result() {
+        let settings = Settings::from_toml(
+            "[provider]\nkind='openai'\n[voice.provider]\nkind='openai'\nkey_account='secondary'",
+        )
+        .unwrap();
+        let mut connection = TestConnection {
+            tested: Some(settings.provider.clone()),
+            tested_voice: Some(settings.voice.clone()),
+            state: State::Done(pass(&settings)),
+        };
+        connection.key_changed("other");
+        assert!(connection.matches_cleanup(&settings));
+        connection.key_changed("secondary");
+        assert!(!connection.matches_cleanup(&settings));
+        assert!(connection.passed_for(&settings));
     }
 
     #[test]

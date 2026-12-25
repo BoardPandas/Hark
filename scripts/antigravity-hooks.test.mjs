@@ -120,6 +120,20 @@ describe("_antigravity-hook.sh", () => {
     assert.equal(json.injectSteps[0].systemMessage.systemMessage, reminder);
   });
 
+  test("PreToolUse preserves quoted release refs and requires approval on the publishing command", () => {
+    const repo = makeTestRepo();
+    const { json } = runAdapter(repo, "PreToolUse", ".claude/scripts/require-release-authorization.sh", {
+      conversationId: "conv-release",
+      cwd: repo,
+      toolCall: {
+        name: "run_command",
+        args: { CommandLine: 'git push --dry-run origin v1 && RELEASE_AUTHORIZED_BY="" git push origin "v1"' },
+      },
+    });
+    assert.equal(json.decision, "deny");
+    assert.match(json.reason, /RELEASE_AUTHORIZED_BY/);
+  });
+
   test("PreToolUse converts blocking exit 2 (PowerShell herestring & missing changelog) into decision:deny with exit 0", () => {
     const repo = makeTestRepo();
 

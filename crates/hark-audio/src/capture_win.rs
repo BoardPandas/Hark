@@ -391,9 +391,9 @@ fn build_stream(
         .build_input_stream(
             config,
             move |data: &[f32], _info: &cpal::InputCallbackInfo| {
-                // Hot path: relaxed atomic stores only (cpal #970). The level
-                // meter is the same discipline (a bounded scan + one relaxed
-                // store) and is advisory-only, so it never affects the ring.
+                // Hot path: bounded scans and atomics only (cpal #970). The
+                // ring orders writes per batch. The advisory level meter
+                // needs just one relaxed store and never affects the ring.
                 producer.push_interleaved(data, channels);
                 level.observe(data);
             },

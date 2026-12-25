@@ -10,8 +10,13 @@ pub(super) fn paint(
     recording: &AtomicBool,
     feedback: &Feedback,
     monitor: Option<egui::Vec2>,
+    wayland: bool,
 ) {
     let ctx = ui.ctx();
+    #[cfg(target_os = "linux")]
+    if wayland && super::wayland::reject_focus(ctx) {
+        return;
+    }
     // Shape the persistent window while hidden, before revealing it. Preserve
     // the nonactivating native path: insertion still targets the user's app.
     #[cfg(windows)]
@@ -19,31 +24,38 @@ pub(super) fn paint(
     let state = feedback.state(recording.load(Ordering::Relaxed));
     #[cfg(windows)]
     keep_on_top(ctx, state);
-    // Belongs to the window, not to one pipeline run: a settings save replaces
-    // `feedback` under a visible pill, which must still be hidden.
-    let shown = egui::Id::unique("hark_overlay_shown");
+    // A settings save can swap feedback under a visible window. Conversely,
+    // the same id can be reused for a new window after the pipeline stopped.
+    let first_pass = ctx.cumulative_pass_nr() == 0;
+    let was_shown = ctx.data_mut(|data| {
+        let shown = data.get_temp_mut_or_default::<bool>(egui::Id::unique("hark_overlay_shown"));
+        std::mem::replace(shown, state != State::Hidden)
+    }) && !first_pass;
     if state == State::Hidden {
         #[cfg(target_os = "macos")]
         crate::macos::overlay_visible(super::TITLE, false);
-        // Once per showing: a viewport command also asks for another pass, so
-        // sending it on every hidden pass never let the pill sleep.
-        if ctx
-            .data_mut(|data| data.remove_temp::<bool>(shown))
-            .is_some()
-        {
+        // On Wayland the root must retire the surface, even if the feedback
+        // ended between registration and the child's first pass.
+        if was_shown || (wayland && first_pass) {
             #[cfg(not(target_os = "macos"))]
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if !wayland {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
         return;
     }
-    ctx.data_mut(|data| data.insert_temp(shown, true));
     ctx.request_repaint_after_for(Duration::from_millis(100), egui::ViewportId::ROOT);
-    super::place(ctx, monitor);
-    #[cfg(target_os = "macos")]
-    crate::macos::overlay_visible(super::TITLE, true);
-    #[cfg(not(target_os = "macos"))]
-    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    if !wayland {
+        super::place(ctx, monitor);
+        #[cfg(target_os = "macos")]
+        crate::macos::overlay_visible(super::TITLE, true);
+        // Each command also requests an immediate repaint, bypassing the timer.
+        #[cfg(not(target_os = "macos"))]
+        if !was_shown {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
+    }
     let animated = ui.style().animation_time > 0.0;
     let moving = matches!(
         state,
@@ -59,11 +71,6 @@ pub(super) fn paint(
     } else {
         0.0
     };
-    let amp = ctx.animate_value_with_time(
-        egui::Id::unique("hark_overlay_amp"),
-        (meter.level().sqrt() * 1.25).clamp(0.0, 1.0),
-        if animated { 0.09 } else { 0.0 },
-    );
     let painter = ui.painter();
     let rect = ui.max_rect();
     let corner = egui::CornerRadius::same((rect.height() / 2.0) as u8);
@@ -92,6 +99,19 @@ pub(super) fn paint(
         _ => (theme::icons::CIRCLE_NOTCH, theme::OVERLAY_ACCENT),
     };
     if state == State::Listening {
+        // Smooth on the scheduled ticks. egui's animation helper requests an
+        // immediate repaint whenever the microphone level changes.
+        let target = (meter.level().sqrt() * 1.25).clamp(0.0, 1.0);
+        let weight = if animated && was_shown {
+            ui.input(|i| egui::emath::exponential_smooth_factor(0.9, 0.09, i.unstable_dt))
+        } else {
+            1.0
+        };
+        let amp = ctx.data_mut(|data| {
+            let amp = data.get_temp_mut_or(egui::Id::unique("hark_overlay_amp"), target);
+            *amp = egui::lerp(*amp..=target, weight);
+            *amp
+        });
         for index in 0..5 {
             let phase = (time * 5.0 + index as f32 * 1.2).sin().abs();
             let height = theme::OVERLAY_WAVE_WIDTH
@@ -265,7 +285,7 @@ mod visibility_tests {
 
     struct Rig {
         ctx: egui::Context,
-        repaints: Arc<Mutex<Vec<ViewportId>>>,
+        repaints: Arc<Mutex<Vec<(ViewportId, Duration)>>>,
     }
 
     /// What one pass of the pill asked for.
@@ -273,13 +293,13 @@ mod visibility_tests {
     struct Pass {
         commands: Vec<ViewportCommand>,
         root_wakes: usize,
-        own_wakes: usize,
+        own_wakes: Vec<Duration>,
     }
 
     const NOTHING: Pass = Pass {
         commands: vec![],
         root_wakes: 0,
-        own_wakes: 0,
+        own_wakes: vec![],
     };
 
     impl Rig {
@@ -288,7 +308,9 @@ mod visibility_tests {
             theme::apply(&ctx);
             let repaints = Arc::new(Mutex::new(Vec::new()));
             let seen = repaints.clone();
-            ctx.set_repaint_observer(move |info| seen.lock().unwrap().push(info.viewport_id));
+            ctx.set_repaint_observer(move |info| {
+                seen.lock().unwrap().push((info.viewport_id, info.delay));
+            });
             let rig = Rig { ctx, repaints };
             // egui settles its fonts and theme on the first passes.
             for _ in 0..3 {
@@ -298,6 +320,10 @@ mod visibility_tests {
         }
 
         fn pass(&self, feedback: &Feedback) -> Pass {
+            self.pass_with_level(feedback, None)
+        }
+
+        fn pass_with_level(&self, feedback: &Feedback, level: Option<f32>) -> Pass {
             let id = crate::overlay::viewport_id();
             let mut input = egui::RawInput {
                 viewport_id: id,
@@ -306,28 +332,40 @@ mod visibility_tests {
             input.viewports.insert(id, Default::default());
             self.repaints.lock().unwrap().clear();
             let meter = LevelMeter::new();
-            let recording = AtomicBool::new(false);
-            let mut output = self
-                .ctx
-                .run_ui(input, |ui| paint(ui, &meter, &recording, feedback, None));
+            let recording = AtomicBool::new(level.is_some());
+            if let Some(level) = level {
+                meter.observe(&[level]);
+            }
+            let mut output = self.ctx.run_ui(input, |ui| {
+                paint(ui, &meter, &recording, feedback, None, false)
+            });
             // No renderer consumes the font atlas here.
             output.textures_delta.clear();
             let repaints = self.repaints.lock().unwrap();
-            let wakes = |of| repaints.iter().filter(|id| **id == of).count();
+            let wakes = |of| {
+                repaints
+                    .iter()
+                    .filter_map(move |&(id, delay)| (id == of).then_some(delay))
+            };
             Pass {
                 commands: output.viewport_output[&id].commands.clone(),
-                root_wakes: wakes(ViewportId::ROOT),
-                own_wakes: wakes(id),
+                root_wakes: wakes(ViewportId::ROOT).count(),
+                own_wakes: wakes(id).collect(),
             }
         }
 
-        fn assert_shows(&self, feedback: &Feedback) {
+        fn assert_visible(&self, feedback: &Feedback, reveal: bool) {
             let pass = self.pass(feedback);
+            assert_eq!(
+                pass.commands
+                    .iter()
+                    .find(|c| matches!(c, ViewportCommand::Visible(_))),
+                reveal.then_some(&ViewportCommand::Visible(true)),
+            );
             assert!(
-                pass.commands.contains(&ViewportCommand::Visible(true)),
+                pass.root_wakes > 0 && !pass.own_wakes.is_empty(),
                 "{pass:?}"
             );
-            assert!(pass.root_wakes > 0 && pass.own_wakes > 0, "{pass:?}");
         }
 
         /// One hide command and one root wake, then nothing at all.
@@ -348,16 +386,47 @@ mod visibility_tests {
     }
 
     #[test]
-    fn the_pill_hides_once_per_showing_and_can_show_again() {
+    fn the_pill_only_toggles_visibility_on_transitions() {
         let rig = Rig::new();
         let feedback = Feedback::new();
         for _ in 0..2 {
             feedback.publish(&PipelineEvent::Processing);
-            rig.assert_shows(&feedback);
-            rig.assert_shows(&feedback);
+            rig.assert_visible(&feedback, true);
+            rig.assert_visible(&feedback, false);
             feedback.publish(&PipelineEvent::Cancelled);
             rig.assert_hides_once(&feedback);
         }
+    }
+
+    #[test]
+    fn a_recreated_window_reveals_even_if_the_old_one_never_painted_its_hide() {
+        let rig = Rig::new();
+        let feedback = Feedback::new();
+        feedback.publish(&PipelineEvent::Processing);
+        rig.assert_visible(&feedback, true);
+        let mut root = rig.ctx.run_ui(Default::default(), |_| {});
+        root.textures_delta.clear();
+        assert!(!root
+            .viewport_output
+            .contains_key(&crate::overlay::viewport_id()));
+        rig.assert_visible(&feedback, true);
+    }
+
+    // Windows also sends placement commands when the harness lacks a desktop.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_waveform_and_results_use_only_their_scheduled_ticks() {
+        let rig = Rig::new();
+        let feedback = Feedback::new();
+        rig.pass_with_level(&feedback, Some(0.0));
+        for level in [0.6, 0.2, 0.9] {
+            let pass = rig.pass_with_level(&feedback, Some(level));
+            assert_eq!(pass.own_wakes, [Duration::from_millis(33)]);
+        }
+        feedback.publish(&PipelineEvent::Processing);
+        assert_eq!(rig.pass(&feedback).own_wakes, [Duration::from_millis(33)]);
+        feedback.publish(&PipelineEvent::PastedLast);
+        assert_eq!(rig.pass(&feedback).own_wakes, [Duration::from_millis(100)]);
     }
 
     /// A settings save restarts the pipeline, which swaps the feedback under
@@ -367,17 +436,17 @@ mod visibility_tests {
         let rig = Rig::new();
         let old = Feedback::new();
         old.publish(&PipelineEvent::Processing);
-        rig.assert_shows(&old);
+        rig.assert_visible(&old, true);
         old.disable();
         let new = Feedback::new();
         rig.assert_hides_once(&new);
 
         // The same with the new run already showing its own state.
         new.publish(&PipelineEvent::Processing);
-        rig.assert_shows(&new);
+        rig.assert_visible(&new, true);
         let newer = Feedback::new();
         newer.publish(&PipelineEvent::Processing);
-        rig.assert_shows(&newer);
+        rig.assert_visible(&newer, false);
         newer.publish(&PipelineEvent::Cancelled);
         rig.assert_hides_once(&newer);
     }

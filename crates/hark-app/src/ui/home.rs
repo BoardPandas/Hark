@@ -8,6 +8,9 @@ use egui::{RichText, Ui};
 use hark_config::Settings;
 use hark_store::Entry;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+const COPY_FEEDBACK: Duration = Duration::from_millis(800);
 
 pub struct HomePage {
     insights: InsightsCache,
@@ -15,7 +18,7 @@ pub struct HomePage {
     generation: Option<u64>,
     pending: Option<Receiver<Result<Vec<Entry>, String>>>,
     error: Option<String>,
-    copied: Option<i64>,
+    copied: Option<(i64, Instant)>,
 }
 
 impl HomePage {
@@ -39,6 +42,7 @@ impl HomePage {
         unavailable: Option<&str>,
     ) -> Option<Page> {
         let mut target = None;
+        let copied = self.copied_entry(ui.ctx(), Instant::now());
         if let Some(storage) = storage {
             self.insights.refresh(ui.ctx(), storage, 1, false);
             self.refresh_recent(storage);
@@ -63,7 +67,7 @@ impl HomePage {
                         ui.label("Hold your shortcut, speak naturally, and release.\nHark puts the words wherever you’re working.");
                         ui.add_space(theme::SECTION_GAP);
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(&settings.hotkey.ptt_key).monospace().strong());
+                            ui.label(RichText::new(hark_hotkey::pretty_chord(&settings.hotkey.ptt_key)).monospace().strong());
                             ui.label(RichText::new("Hold to talk · release to insert").small().weak());
                             if ui.button("Edit shortcut").clicked() {
                                 target = Some(Page::Settings);
@@ -76,7 +80,7 @@ impl HomePage {
                     ui.horizontal_wrapped(|ui| {
                         summary(ui, &format::count(data.period.words), "words recorded today");
                         summary(ui, &data.period.estimated_saved_ms().map(format::duration).unwrap_or_else(|| "—".into()), "saved, estimated");
-                        summary(ui, &format!("{} days", data.current_streak), "current streak");
+                        summary(ui, &format::plural(data.current_streak.into(), "day"), "current streak");
                         if ui.button("View insights").clicked() {
                             target = Some(Page::Stats);
                         }
@@ -112,9 +116,10 @@ impl HomePage {
                             ui.label(if entry.final_text.chars().count() > 240 { format!("{preview}…") } else { preview });
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(format!("{} · {} · {} · {}", format::relative_time(entry.ts_ms, jiff::Timestamp::now().as_millisecond()), entry.stt_model, entry.voice, entry.cleanup_model.as_deref().unwrap_or("no separate cleanup"))).small().weak());
-                                if ui.button(if self.copied == Some(entry.id) { "Copied" } else { "Copy" }).clicked() {
+                                if ui.button(if copied == Some(entry.id) { "Copied" } else { "Copy" }).clicked() {
                                     ui.ctx().copy_text(entry.final_text.clone());
-                                    self.copied = Some(entry.id);
+                                    self.copied = Some((entry.id, Instant::now() + COPY_FEEDBACK));
+                                    ui.ctx().request_repaint();
                                 }
                                 if ui.button("Delete").clicked() { storage.send(StorageCmd::DeleteEntry(entry.id)); }
                             });
@@ -126,6 +131,17 @@ impl HomePage {
                 ui.label(RichText::new("History stays here. Cloud dictation uses your chosen provider.").small().weak());
             });
         target
+    }
+
+    /// A brief acknowledgement, even if the user leaves Home and returns later.
+    fn copied_entry(&mut self, ctx: &egui::Context, now: Instant) -> Option<i64> {
+        let (id, until) = self.copied?;
+        if now >= until {
+            self.copied = None;
+            return None;
+        }
+        ctx.request_repaint_after(until - now);
+        Some(id)
     }
 
     fn refresh_recent(&mut self, storage: &StorageHandle) {
@@ -201,6 +217,21 @@ mod tests {
         encrypted_worker, meeting_segment, record_command, start_meeting, wait_for_worker,
     };
     use jiff::tz::{Offset, TimeZone};
+
+    #[test]
+    fn copy_confirmation_schedules_its_own_expiry_and_clears_after_time_away() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = mpsc::channel();
+        ctx.set_repaint_observer(move |info| tx.send(info.delay).unwrap());
+        let mut home = HomePage::new();
+        let now = Instant::now();
+        home.copied = Some((42, now + COPY_FEEDBACK));
+        assert_eq!(home.copied_entry(&ctx, now), Some(42));
+        assert_eq!(rx.try_recv().unwrap(), COPY_FEEDBACK);
+        assert_eq!(home.copied_entry(&ctx, now + Duration::from_secs(60)), None);
+        assert!(home.copied.is_none());
+        assert!(rx.try_recv().is_err());
+    }
 
     #[test]
     fn warmed_home_and_insights_skip_meeting_segment_reads() {

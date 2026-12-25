@@ -26,4 +26,5 @@ Current output: 18 skills, 8 agents, 5 rules, 13 hook handlers (existing AGENTS.
 
 - SessionStart: bash "$CLAUDE_PROJECT_DIR"/scripts/seed-target.sh -- inline command without a .claude/ script path is not wrapped for Antigravity.
 - PreToolUse [EnterPlanMode|ExitPlanMode]: bash "$CLAUDE_PROJECT_DIR"/.claude/scripts/pre-plan-kb-check.sh -- Antigravity has no hookable EnterPlanMode/ExitPlanMode tool.
-- Stop/Notification terminal bell -- Antigravity hooks require JSON on stdout.
+- Stop: printf '%s\n' '{"terminalSequence":"\u0007"}' -- inline command without a .claude/ script path is not wrapped for Antigravity.
+- Notification: printf '%s\n' '{"terminalSequence":"\u0007"}' -- Antigravity has no Notification hook event.

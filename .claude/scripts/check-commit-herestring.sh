@@ -1,9 +1,5 @@
 #!/usr/bin/env bash
-# PreToolUse hook (matcher: Bash, if: Bash(git commit*)).
-#
-# The matcher is the bare tool name. "Bash(git commit*)" is permissions syntax;
-# in a matcher it matches nothing and the hook never runs.
-# (LL-G kb/claude-code/hook-matcher-tool-names-only.md)
+# PreToolUse hook on Bash. The shared filter handles Git global options.
 #
 # Blocks git commit commands that contain PowerShell here-string syntax.
 # In the Bash tool, @'...'@ is NOT a here-string: the @ characters are
@@ -21,15 +17,10 @@
 
 . "$(dirname "$0")/_git-commit-filter.sh"
 
-read_hook_input
+read_git_commit || exit 0
 
-# The settings.json "if" rule fires conservatively on commands containing opaque
-# substitutions, so re-check here before doing anything.
-is_git_commit || exit 0
-
-# Detect on the RAW command: is_git_commit strips quoted regions internally, and
-# stripping would erase the very @'...'@ markers this hook looks for.
-if printf '%s' "$HOOK_COMMAND" | grep -qF "@'" || printf '%s' "$HOOK_COMMAND" | grep -qF "'@"; then
+# The marker must belong to a commit, not a different command's documentation.
+if [ "$COMMIT_HERESTRING" = 1 ]; then
   {
     echo "BLOCKED: this git commit uses PowerShell here-string syntax (@'...'@)."
     echo ""

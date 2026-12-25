@@ -131,6 +131,26 @@ pub fn error_for_status(
     }
 }
 
+/// Some custom servers choose a model for an empty ID. If one rejects
+/// the request, flag the unset model without exposing its response.
+pub(crate) fn error_for_chat_status(
+    provider: &str,
+    model: &str,
+    status: u16,
+    retry_after_s: Option<u64>,
+    body: &str,
+) -> CleanupError {
+    if matches!(status, 400 | 422) && model.trim().is_empty() {
+        return CleanupError::Provider {
+            provider: provider.to_owned(),
+            detail: format!(
+                "HTTP {status}. No chat model was set. This endpoint may require a model ID."
+            ),
+        };
+    }
+    error_for_status(provider, status, retry_after_s, body)
+}
+
 /// Map a `reqwest` transport error to safe categories; its Display can expose
 /// credentials or user content in the URL. The CP0 spike verifies that buffered JSON bodies
 /// keep `is_timeout()`/`is_connect()` classifiable (the multipart masking bug,
@@ -170,5 +190,25 @@ pub fn error_for_transport(
             provider: provider.to_string(),
             detail: kind.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_hint_only_for_invalid_requests_with_no_model() {
+        for status in [400, 422] {
+            let error = error_for_chat_status("test", "", status, None, "PRIVATE");
+            assert!(error.to_string().contains("model ID"));
+            assert!(!error.to_string().contains("PRIVATE"));
+            let pinned = error_for_chat_status("test", "pin", status, None, "PRIVATE");
+            assert!(!pinned.to_string().contains("model ID"));
+        }
+        assert!(matches!(
+            error_for_chat_status("test", "", 401, None, "PRIVATE"),
+            CleanupError::Auth { .. }
+        ));
     }
 }

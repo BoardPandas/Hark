@@ -13,8 +13,8 @@
 # the action's own with: inputs (azure-client-id / -tenant-id /
 # -client-secret), which it promotes to DefaultAzureCredential's env.
 #
-# The linux job uses HARK_MLDSA87_SIGNING_KEY for detached signatures on the
-# .deb, .rpm and tarball. Publishing to GitHub Releases requires no GPG key.
+# The linux and arch jobs use HARK_MLDSA87_SIGNING_KEY for detached signatures
+# on all four Linux packages. Publishing to GitHub Releases requires no GPG key.
 #
 # JOB SHAPE
 #
@@ -24,7 +24,7 @@
 #   |- windows-build         release exe, clean build   -+-> windows  sign, package, attach
 #   |- linux-check           fmt, clippy, test          -.
 #   |- linux-build           binary + .deb .rpm .tar.gz -+-> linux    attach
-#   |- arch-build            makepkg in an Arch image   ---> arch     attach (also needs linux-check)
+#   |- arch-build            makepkg in an Arch image   ---> arch     sign, attach (needs linux-check and linux-build)
 #   |- macos-check           fmt, clippy, test          -.
 #   `- macos-build           release binary, clean build-+-> macos    sign, notarize, attach
 #
@@ -123,11 +123,12 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
+      commit: ${{ steps.version.outputs.commit }}
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.sha }}
 
       # The tag is authoritative for the release; package.json must agree so
       # a mistagged build fails loudly instead of shipping a mismatched exe.
@@ -141,9 +142,13 @@ jobs:
       - name: Resolve and verify version
         id: version
         shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
-          $ref = if ('${{ github.event_name }}' -eq 'workflow_dispatch') { '${{ inputs.tag }}' } else { '${{ github.ref_name }}' }
-          if ($ref -notmatch '^v\d+\.\d+\.\d+$') { throw "Expected a vMAJOR.MINOR.PATCH tag, got '$ref'." }
+          $ref = $env:RELEASE_TAG
+          if ($ref -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+\z') { throw "Expected a vMAJOR.MINOR.PATCH tag." }
+          $commit = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0) { throw "Could not resolve the checked-out release commit." }
           $version = $ref.TrimStart('v')
           $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($version -ne $pkg) {
@@ -159,7 +164,8 @@ jobs:
           }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "tag=$ref"
-          Write-Host "Releasing Hark $version from tag $ref"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "commit=$commit"
+          Write-Host "Releasing Hark $version from tag $ref at $commit"
 
       # Dependency-free and a few seconds long, which is why it can sit in front
       # of everything without costing anything.
@@ -261,7 +267,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       # Stable selects the channel. Cargo enforces the workspace rust-version
       # floor in Cargo.toml.
@@ -334,7 +340,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
@@ -375,7 +381,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
@@ -426,7 +432,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       # Into its own folder, so the signing step's non-recursive exe glob can
       # only ever match this one file. download-artifact v8 fails on a digest
@@ -743,7 +749,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       # Same list as ci.yml's (.github/actions/linux-packages) and linux-build
       # below; keep all three in step. The isolated PipeWire socket tests load
@@ -830,7 +836,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       # Same list as linux-check. Linking needs the -dev packages, and
       # dpkg-shlibdeps needs the runtime libraries installed to map the
@@ -899,11 +905,12 @@ jobs:
       - name: Verify package dependencies and required files
         run: |
           set -euo pipefail
-          # Assert exactly one artifact rather than letting a glob quietly pick
-          # one of several: `cp $(ls *.rpm) dest` silently misbehaves on two.
-          [ "$(ls target/debian/*.deb | wc -l)" = 1 ] || { echo "::error::expected exactly one .deb"; exit 1; }
-          [ "$(ls target/generate-rpm/*.rpm | wc -l)" = 1 ] || { echo "::error::expected exactly one .rpm"; exit 1; }
-          deb=$(ls target/debian/*.deb)
+          shopt -s nullglob
+          debs=(target/debian/*.deb)
+          rpms=(target/generate-rpm/*.rpm)
+          [ "${#debs[@]}" = 1 ] || { echo "::error::expected exactly one .deb"; exit 1; }
+          [ "${#rpms[@]}" = 1 ] || { echo "::error::expected exactly one .rpm"; exit 1; }
+          deb=${debs[0]}
           depends=$(dpkg-deb -f "$deb" Depends)
           echo "deb Depends: $depends"
           for want in libayatana-appindicator3-1 libasound2 libgtk-3-0 libc6 libpipewire-0.3-0; do
@@ -913,7 +920,7 @@ jobs:
             esac
           done
 
-          rpm=$(ls target/generate-rpm/*.rpm)
+          rpm=${rpms[0]}
           requires=$(rpm -qpR "$rpm")
           echo "rpm Requires:"; echo "$requires"
           for want in libayatana-appindicator3.so.1 libasound.so.2 libgtk-3.so.0 libpipewire-0.3.so.0; do
@@ -989,13 +996,16 @@ jobs:
     name: Linux (attach deb, rpm, tarball)
     needs: [version, release, linux-check, linux-build]
     runs-on: ubuntu-26.04
+    env:
+      PACKAGE_SUFFIXES: deb rpm tar.gz
     permissions:
       contents: write
     steps:
-      - name: Check out the tagged commit (keys/release-mldsa87.pub)
+      - &linux_checkout
+        name: Check out the tagged commit (keys/release-mldsa87.pub)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       - name: Fetch the packages
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1003,20 +1013,22 @@ jobs:
           name: linux-packages
           path: dist
 
-      - name: Fetch the PQ signer
+      - &linux_signer
+        name: Fetch the PQ signer
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-pq-sign
           path: ${{ runner.temp }}/pq-sign
 
-      - name: Sign Linux packages with ML-DSA-87
+      - &linux_sign
+        name: Sign Linux packages with ML-DSA-87
         shell: bash
         env:
           HARK_MLDSA87_SIGNING_KEY: ${{ secrets.HARK_MLDSA87_SIGNING_KEY }}
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          has_pinned_pub=$(grep -vE '^\s*(#|$)' keys/release-mldsa87.pub | wc -l)
+          has_pinned_pub=$(awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n+0 }' keys/release-mldsa87.pub)
           if [ -z "$HARK_MLDSA87_SIGNING_KEY" ]; then
             if [ "$has_pinned_pub" -gt 0 ]; then
               echo "::error::keys/release-mldsa87.pub has pinned key(s) but HARK_MLDSA87_SIGNING_KEY is empty"
@@ -1025,9 +1037,12 @@ jobs:
             exit 0
           fi
           chmod 755 "$RUNNER_TEMP/pq-sign/hark-pq-sign"
-          for name in "Hark-${VERSION}-linux-x64.deb" "Hark-${VERSION}-linux-x64.rpm" "Hark-${VERSION}-linux-x64.tar.gz"; do
-            asset="dist/${name}"
+          read -ra suffixes <<< "$PACKAGE_SUFFIXES"
+          for suffix in "${suffixes[@]}"; do
+            asset="dist/Hark-${VERSION}-linux-x64.${suffix}"
+            test -s "$asset"
             "$RUNNER_TEMP/pq-sign/hark-pq-sign" sign --key-env HARK_MLDSA87_SIGNING_KEY --asset "$asset" --out "${asset}.mldsa87.sig"
+            test -s "${asset}.mldsa87.sig"
             if [ "$has_pinned_pub" -gt 0 ]; then
               "$RUNNER_TEMP/pq-sign/hark-pq-sign" verify --pub keys/release-mldsa87.pub --asset "$asset" --sig "${asset}.mldsa87.sig"
             fi
@@ -1047,7 +1062,8 @@ jobs:
       # `--clobber` replaces a partial asset left by a failed attempt, the
       # digest check catches a silent truncation rather than publishing one,
       # and every request is bounded so a stall leaves time to retry.
-      - name: Attach the Linux assets to the release
+      - &linux_upload
+        name: Attach the Linux assets to the release
         shell: bash
         timeout-minutes: 12
         env:
@@ -1059,17 +1075,16 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           set -euo pipefail
-          # Deliberately unquoted below: these names never contain spaces, and
-          # word splitting is how the list becomes three iterations.
-          names="Hark-${VERSION}-linux-x64.deb"
-          names="${names} Hark-${VERSION}-linux-x64.rpm"
-          names="${names} Hark-${VERSION}-linux-x64.tar.gz"
-          for base in $names; do
+          read -ra suffixes <<< "$PACKAGE_SUFFIXES"
+          names=()
+          for suffix in "${suffixes[@]}"; do
+            base="Hark-${VERSION}-linux-x64.${suffix}"
+            names+=("$base")
             if [ -s "dist/${base}.mldsa87.sig" ]; then
-              names="${names} ${base}.mldsa87.sig"
+              names+=("${base}.mldsa87.sig")
             fi
           done
-          for name in $names; do
+          for name in "${names[@]}"; do
             asset="dist/${name}"
             test -s "$asset"
             digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
@@ -1149,13 +1164,14 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       # makepkg refuses to run as root, by design, and the container is root.
       # --nocheck because the `arch` job will not publish until linux-check has
       # run the whole suite against this exact commit; the PKGBUILD keeps
       # check() defined for AUR consumers, who have no such guarantee.
       - name: Build the package
+        shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
@@ -1182,13 +1198,13 @@ jobs:
           # PKGBUILD sets !debug so the second package is not produced at all;
           # this glob is the belt to that braces, the same way the deb/rpm job
           # asserts exactly one artifact rather than trusting its globs.
-          count=$(ls /home/builder/hark-[0-9]*-x86_64.pkg.tar.zst | wc -l)
-          if [ "$count" != 1 ]; then
-            echo "::error::expected exactly one package, found $count"
-            ls -la /home/builder/*.pkg.tar.zst
+          shopt -s nullglob
+          packages=(/home/builder/hark-[0-9]*-x86_64.pkg.tar.zst)
+          if [ "${#packages[@]}" != 1 ]; then
+            echo "::error::expected exactly one package, found ${#packages[@]}"
             exit 1
           fi
-          cp "$(ls /home/builder/hark-[0-9]*-x86_64.pkg.tar.zst)" \
+          cp "${packages[0]}" \
              "dist/Hark-${VERSION}-linux-x64.pkg.tar.zst"
 
       # Same gate as the deb/rpm: the tray library is dlopened, so nothing
@@ -1249,55 +1265,24 @@ jobs:
   # through arch-build.
   arch:
     name: Arch (attach pkg.tar.zst)
-    needs: [version, release, linux-check, arch-build]
+    needs: [version, release, linux-check, linux-build, arch-build]
     runs-on: ubuntu-26.04
+    env:
+      PACKAGE_SUFFIXES: pkg.tar.zst
     permissions:
       contents: write
     steps:
+      - *linux_checkout
       - name: Fetch the package
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: arch-package
           path: dist
 
-      - name: Attach the Arch package to the release
-        shell: bash
-        timeout-minutes: 7
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          # Recovery completed over HTTP/1.1 after HTTP/2 uploads stalled.
-          GODEBUG: http2client=0
-          TAG: ${{ needs.version.outputs.tag }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          set -euo pipefail
-          name="Hark-${VERSION}-linux-x64.pkg.tar.zst"
-          pkg="dist/${name}"
-          test -s "$pkg"
-          digest="sha256:$(sha256sum "$pkg" | cut -d ' ' -f 1)"
-
-          # v0.42.0 built successfully but GitHub rejected the asset with
-          # "Error saving asset". Retry the upload without rebuilding, and
-          # replace any incomplete asset left behind by a failed attempt.
-          # Bound each request so a stalled upload leaves time for retries.
-          for attempt in 1 2 3; do
-            if timeout 90s gh release upload "$TAG" "$pkg" --clobber; then
-              if remote_digest=$(timeout 30s gh release view "$TAG" --json assets \
-                --jq ".assets[] | select(.name == \"${name}\" and .state == \"uploaded\") | .digest") \
-                && [ "$remote_digest" = "$digest" ]; then
-                echo "Verified uploaded asset ${name}: ${digest}"
-                exit 0
-              fi
-              echo "::warning::Could not verify the uploaded asset's SHA-256 digest"
-            fi
-            if [ "$attempt" -lt 3 ]; then
-              echo "::warning::Arch asset upload attempt ${attempt} failed; retrying"
-              sleep "$((attempt * 5))"
-            fi
-          done
-          echo "::error::Arch asset upload failed after 3 attempts"
-          exit 1
+      # linux-build supplies the same signer used for Debian, RPM and tarballs.
+      - *linux_signer
+      - *linux_sign
+      - *linux_upload
 
   # ---------------------------------------------------------------------------
   # macOS: a signed, notarized Apple Silicon disk image. Same three-way split
@@ -1311,7 +1296,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
@@ -1364,7 +1349,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
@@ -1408,7 +1393,7 @@ jobs:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          ref: ${{ needs.version.outputs.commit }}
 
       # upload-artifact drops Unix mode bits; package-macos.sh chmods the copy
       # it bundles to 755, so the downloaded file needs no fix-up.
@@ -1475,7 +1460,7 @@ jobs:
         run: |
           set -euo pipefail
           dmg="dist/Hark-$VERSION-macos-$ARCH.dmg"
-          has_pinned_pub=$(grep -vE '^\s*(#|$)' keys/release-mldsa87.pub | wc -l)
+          has_pinned_pub=$(awk '!/^[[:space:]]*(#|$)/ { n++ } END { print n+0 }' keys/release-mldsa87.pub)
           assets=("$dmg")
           if [[ -n "$HARK_MLDSA87_SIGNING_KEY" ]]; then
             chmod 755 "$RUNNER_TEMP/pq-sign/hark-pq-sign"

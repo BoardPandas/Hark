@@ -39,7 +39,7 @@ is_git_subcommand push || exit 0
 # Judge the repo the push targeted (`git -C <repo> push`, `cd <repo> && git push`),
 # not the one the session started in.
 # (LL-G kb/claude-code/hook-cwd-is-not-the-commit-target-repo.md)
-anchor_to_repo_root push || exit 0
+anchor_to_repo_root || exit 0
 
 # Git Bash spells one directory as /c/x, C:/x and C:\x, so compare canonical forms.
 # (LL-G kb/bash/git-bash-spells-one-directory-several-ways-so-path-compares-silently-never-match.md)

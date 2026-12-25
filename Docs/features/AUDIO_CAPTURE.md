@@ -26,7 +26,6 @@ The following files were used as evidence for this page:
 - [crates/hark-hotkey/src/hook_mac.rs:106-148](../../crates/hark-hotkey/src/hook_mac.rs#L106-L148)
 - [crates/hark-hotkey/src/shortcuts.rs:35-165](../../crates/hark-hotkey/src/shortcuts.rs#L35-L165)
 - [crates/hark-hotkey/src/known.rs:77-161](../../crates/hark-hotkey/src/known.rs#L77-L161)
-- [crates/hark-hotkey/src/evdev_nodes.rs](../../crates/hark-hotkey/src/evdev_nodes.rs)
 - [crates/hark-hotkey/src/keycode.rs](../../crates/hark-hotkey/src/keycode.rs)
 
 </details>
@@ -40,9 +39,9 @@ The following files were used as evidence for this page:
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_overview -->
 ## Overview
 
-`hark-audio` captures device-rate mono samples into a lock-free ring. `hark-hotkey` reports press and release edges. After release, the worker checks the hold duration and loudness, resamples accepted audio to 16 kHz and normalizes the result ([ring.rs:28-64](../../crates/hark-audio/src/ring.rs#L28-L64), [edges.rs:241-295](../../crates/hark-hotkey/src/edges.rs#L241-L295), [lib.rs:109-187](../../crates/hark-audio/src/lib.rs#L109-L187)).
+`hark-audio` captures device-rate mono samples into a lock-free ring. `hark-hotkey` reports press and release edges. After release, the worker checks the hold duration and loudness, resamples accepted audio to 16 kHz and normalizes the result ([ring.rs:26-44](../../crates/hark-audio/src/ring.rs#L26-L44), [edges.rs:241-295](../../crates/hark-hotkey/src/edges.rs#L241-L295), [lib.rs:109-187](../../crates/hark-audio/src/lib.rs#L109-L187)).
 
-Gemini Live and OpenAI Live can read the same ring during the hold. The live reader leaves the samples available for release-time checks and batch fallback ([ring.rs:107-139](../../crates/hark-audio/src/ring.rs#L107-L139), [stream.rs:1-20](../../crates/hark-pipeline/src/stream.rs#L1-L20)).
+Gemini Live and OpenAI Live can read the same ring during the hold. The live reader leaves the samples available for release-time checks and batch fallback ([ring.rs:116-134](../../crates/hark-audio/src/ring.rs#L116-L134), [stream.rs:1-20](../../crates/hark-pipeline/src/stream.rs#L1-L20)).
 
 Meeting archiving and audio export use the default `mp3` feature. Dictation-only consumers can disable default features to omit LAME and Symphonia ([Cargo.toml:9-15](../../crates/hark-audio/Cargo.toml#L9-L15)).
 
@@ -65,21 +64,25 @@ graph TD
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_ring -->
 ## Ring Buffer and Pre-roll
 
-The ring allocates all storage up front as atomic `f32` bit patterns plus an absolute sample counter. The callback performs no allocation, locking, or syscall: it writes samples and publishes the new counter once ([ring.rs:1-12](../../crates/hark-audio/src/ring.rs#L1-L12), [ring.rs:34-64](../../crates/hark-audio/src/ring.rs#L34-L64)).
+The callback reserves each batch before reusing any slots, stores the sample bits in preallocated atomic cells, then publishes the completed batch. These operations require no allocation, lock or system call ([ring.rs:26-44](../../crates/hark-audio/src/ring.rs#L26-L44), [ring.rs:59-73](../../crates/hark-audio/src/ring.rs#L59-L73)).
 
-Multi-channel devices contribute channel 0 rather than an average. Laptop microphone arrays often expose a quiet reference channel; averaging it with speech costs about 6 dB and can turn valid audio into a false silence gate ([ring.rs:77-104](../../crates/hark-audio/src/ring.rs#L77-L104), [capture_win.rs:369-388](../../crates/hark-audio/src/capture_win.rs#L369-L388)).
+For multichannel input Hark keeps channel 0. Averaging speech with a quiet reference channel on a laptop microphone array can cost about 6 dB and trip the silence gate ([ring.rs:86-105](../../crates/hark-audio/src/ring.rs#L86-L105), [capture_win.rs:378-399](../../crates/hark-audio/src/capture_win.rs#L378-L399)).
 
-`Consumer::read_range` uses absolute indexes and rejects ranges that are not yet produced, already overwritten, or overwritten during the copy. Independent readers are safe because neither owns cursor state and each verifies the producer counter ([ring.rs:107-180](../../crates/hark-audio/src/ring.rs#L107-L180)).
+Each reader checks the requested end against `written` before copying and the start against `oldest_available()` afterward. That boundary excludes slots the producer has reserved for reuse. If a new batch overlaps the requested range, the reader can return `Overwritten` before the batch is published ([ring.rs:136-184](../../crates/hark-audio/src/ring.rs#L136-L184), [wrap regression](../../crates/hark-audio/src/ring.rs#L254-L285)).
 
-The ring has room for the maximum hold, pre-roll, tail and at least one second of slack. A press near startup clamps pre-roll at zero. An overlong hold keeps the most recent allowed audio. If capture wraps during assembly, the worker retries the read once from the oldest available sample ([window.rs:32-74](../../crates/hark-audio/src/window.rs#L32-L74), [lib.rs:145-157](../../crates/hark-audio/src/lib.rs#L145-L157)).
+The ring holds the maximum dictation, pre-roll, tail and at least one second of slack. Pre-roll stops at sample zero. On overrun, dictation clamps the start to the oldest available sample and retries once if the copy races another wrap. Meeting capture makes up to three attempts within the same window and pads any lost audio with silence to preserve timing ([window.rs:32-74](../../crates/hark-audio/src/window.rs#L32-L74), [lib.rs:145-157](../../crates/hark-audio/src/lib.rs#L145-L157), [recorder.rs:354-372](../../crates/hark-pipeline/src/meeting/recorder.rs#L354-L372), [recorder.rs:412-431](../../crates/hark-pipeline/src/meeting/recorder.rs#L412-L431)).
 
-Windows and macOS loopback use `Producer::push_silence` to fill gaps in batches of up to 512 zero samples without allocating in the callback ([ring.rs:66-75](../../crates/hark-audio/src/ring.rs#L66-L75), [win.rs:393-419](../../crates/hark-audio/src/loopback/win.rs#L393-L419), [core_audio_mac.rs:63-94](../../crates/hark-audio/src/core_audio_mac.rs#L63-L94)).
+If a hold exceeds `max_hold_s`, Hark drops the live session and transcribes the most recent allowed window with pre-roll and tail. It checks the limit during the hold and again at release, before adding the tail. An expired live turn keeps the usual cloud-first order. Replaying the clip after expiration or failure uses the one retry ([window.rs:38-56](../../crates/hark-audio/src/window.rs#L38-L56), [stream.rs:79-103](../../crates/hark-pipeline/src/stream.rs#L79-L103), [worker.rs:506-512](../../crates/hark-pipeline/src/worker.rs#L506-L512), [worker.rs:543-553](../../crates/hark-pipeline/src/worker.rs#L543-L553)).
+
+Windows and macOS loopback use `Producer::push_silence` to fill gaps in batches of up to 512 zero samples without allocating in the callback ([ring.rs:75-84](../../crates/hark-audio/src/ring.rs#L75-L84), [win.rs:393-419](../../crates/hark-audio/src/loopback/win.rs#L393-L419), [core_audio_mac.rs:63-94](../../crates/hark-audio/src/core_audio_mac.rs#L63-L94)).
 <!-- END:AUTOGEN hark_06_audio_capture_ring -->
 
 ---
 
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_device -->
 ## Device Capture and Resampling
+
+On Windows the microphone picker marks the **Windows communications default** by matching the device name for the `eCommunications` role. The system default used by cpal can differ, and individual calling apps can select their own microphone ([capture_win.rs:122-132](../../crates/hark-audio/src/capture_win.rs#L122-L132), [capture_win.rs:161-170](../../crates/hark-audio/src/capture_win.rs#L161-L170), [form.rs:207-217](../../crates/hark-app/src/ui/settings/form.rs#L207-L217)).
 
 Capture selects the requested or default input and requires an `f32` configuration at the device's default rate. The callback writes channel 0 to the ring and updates an advisory level meter. The error callback counts an `Xrun` as a recovered discontinuity. All other stream errors set the fatal capture flag ([capture_win.rs:314-362](../../crates/hark-audio/src/capture_win.rs#L314-L362), [capture_win.rs:385-413](../../crates/hark-audio/src/capture_win.rs#L385-L413)).
 
@@ -88,7 +91,7 @@ Capture selects the requested or default input and requires an `f32` configurati
 | Path | Rate and timing |
 |---|---|
 | Finished clip | `resample_to_16k` calls the whole-clip converter. It uses the same FFT constructor as streaming and passes matching rates through unchanged ([resample.rs:48-95](../../crates/hark-audio/src/resample.rs#L48-L95), [resample.rs:129-155](../../crates/hark-audio/src/resample.rs#L129-L155)). |
-| Live dictation | `StreamResampler::with_target` converts directly from the device rate to the provider's rate, 16 kHz for Gemini Live or 24 kHz for OpenAI Live ([stream.rs:8-12](../../crates/hark-pipeline/src/stream.rs#L8-L12), [stream.rs:96-110](../../crates/hark-pipeline/src/stream.rs#L96-L110)). |
+| Live dictation | `StreamResampler::with_target` converts directly from the device rate to the provider's rate, 16 kHz for Gemini Live or 24 kHz for OpenAI Live ([stream.rs:8-12](../../crates/hark-pipeline/src/stream.rs#L8-L12), [stream.rs:137-148](../../crates/hark-pipeline/src/stream.rs#L137-L148)). |
 | Stream ending | `drain` flushes the filter delay even after a complete input block, trims padding to the remaining output count and returns no samples on subsequent calls. Fixtures compare chunked and whole-clip output at both target rates ([resample.rs:202-238](../../crates/hark-audio/src/resample.rs#L202-L238), [resample.rs:317-352](../../crates/hark-audio/src/resample.rs#L317-L352)). |
 <!-- END:AUTOGEN hark_06_audio_capture_device -->
 
@@ -97,27 +100,27 @@ Capture selects the requested or default input and requires an `f32` configurati
 <!-- BEGIN:AUTOGEN hark_06_audio_capture_hotkey -->
 ## Push-to-Talk Key Hooks
 
-The desktop app uses one native listener for dictation, the optional meeting toggle and paste-last. Windows and Linux allocate a boxed `ShortcutTracker` before listening. Recording a shortcut in Settings routes physical key edges to the recorder and bypasses normal actions ([lib.rs:293-330](../../crates/hark-hotkey/src/lib.rs#L293-L330), [hook_win.rs:427-456](../../crates/hark-hotkey/src/hook_win.rs#L427-L456), [hook_linux.rs:410-426](../../crates/hark-hotkey/src/hook_linux.rs#L410-L426), [hook_win.rs:313-347](../../crates/hark-hotkey/src/hook_win.rs#L313-L347)).
+The desktop app uses one native listener for dictation, the optional meeting toggle and paste-last. Windows and Linux allocate a boxed `ShortcutTracker` before listening. Recording a shortcut in Settings routes physical key edges to the recorder and bypasses normal actions ([lib.rs:293-330](../../crates/hark-hotkey/src/lib.rs#L293-L330), [hook_win.rs:427-456](../../crates/hark-hotkey/src/hook_win.rs#L427-L456), [hook_linux.rs:413-431](../../crates/hark-hotkey/src/hook_linux.rs#L413-L431), [hook_linux.rs:625-639](../../crates/hark-hotkey/src/hook_linux.rs#L625-L639), [hook_win.rs:313-347](../../crates/hark-hotkey/src/hook_win.rs#L313-L347)).
 
 ### Portable keys and native maps
 
 The parser trims each token and looks up the canonical spelling in `ALL_KEYS` case-insensitively before trying aliases such as `LCommand` → `LWin`, `ROption` → `RAlt` and `Return` → `Enter`. Escape cancels recording. A parsed chord has one to four distinct keys. The recorder remembers up to four but waits for **every** pressed key to be released, including a fifth key ([keycode.rs:725-757](../../crates/hark-hotkey/src/keycode.rs#L725-L757), [chord.rs:27-50](../../crates/hark-hotkey/src/edges/chord.rs#L27-L50), [capture.rs:198-238](../../crates/hark-hotkey/src/capture.rs#L198-L238)).
 
-Windows and Linux build 256-entry reverse lookup tables at compile time from the same mappings used to check physical key state. The native event path looks up the incoming code by index ([hook_win.rs:66-86](../../crates/hark-hotkey/src/hook_win.rs#L66-L86), [hook_linux.rs:65-92](../../crates/hark-hotkey/src/hook_linux.rs#L65-L92)).
+Windows and Linux build 256-entry reverse lookup tables at compile time from the same mappings used to check physical key state. The native event path looks up the incoming code by index ([hook_win.rs:66-86](../../crates/hark-hotkey/src/hook_win.rs#L66-L86), [hook_linux.rs:72-95](../../crates/hark-hotkey/src/hook_linux.rs#L72-L95)).
 
 | Platform | Mapping and filtering |
 |---|---|
 | Windows | The low-level hook maps Win32 virtual keys and checks `LLKHF_INJECTED`. Round-trip tests cover every listed key ([hook_win.rs:298-333](../../crates/hark-hotkey/src/hook_win.rs#L298-L333), [hook_win.rs:575-582](../../crates/hark-hotkey/src/hook_win.rs#L575-L582)). |
-| Linux | Both evdev Enter codes map to `Enter`. Only `Oem8` has no counterpart. Hark warns about unmappable bindings and skips devices named `Hark*` to avoid observing its own virtual keyboard ([hook_linux.rs:807-839](../../crates/hark-hotkey/src/hook_linux.rs#L807-L839), [hook_linux.rs:392-409](../../crates/hark-hotkey/src/hook_linux.rs#L392-L409), [hook_linux.rs:252-260](../../crates/hark-hotkey/src/hook_linux.rs#L252-L260)). |
+| Linux | Main and keypad Enter share the `Enter` binding for both events and physical hold checks. Only `Oem8` lacks an evdev mapping. The listener skips `Hark*` devices to exclude its own virtual keyboard ([hook_linux.rs:652-668](../../crates/hark-hotkey/src/hook_linux.rs#L652-L668), [hook_linux.rs:981-1034](../../crates/hark-hotkey/src/hook_linux.rs#L981-L1034), [hook_linux.rs:250-261](../../crates/hark-hotkey/src/hook_linux.rs#L250-L261)). |
 | macOS | The Quartz event tap handles key and modifier transitions, filters software events by source PID and rejects unsupported held keys such as Caps Lock ([hook_mac.rs:106-148](../../crates/hark-hotkey/src/hook_mac.rs#L106-L148)). |
 
-Settings checks for known system and app shortcuts separately. The warning lookup merges left and right modifiers, tries exact matches before digit wildcards and then checks lock-key side effects ([known.rs:77-132](../../crates/hark-hotkey/src/known.rs#L77-L132)).
+Settings merges left and right modifiers for shortcut warnings, checks exact matches before digit wildcards, then checks lock keys. Linux uses desktop-specific warnings and selected common app shortcuts. The default Paste Last chord gets no Windows Quick Settings warning on Linux ([known.rs:94-132](../../crates/hark-hotkey/src/known.rs#L94-L132), [known.rs:675-695](../../crates/hark-hotkey/src/known.rs#L675-L695), [hotkey.rs:255-265](../../crates/hark-app/src/ui/settings/hotkey.rs#L255-L265)).
 
 ### Routing and suppression
 
 - Dictation follows the press and release edges. Meeting toggles once on physical engagement. Paste-last arms on engagement and fires after all its keys are released. Completing a paste-last chord such as `LCtrl+LWin+V` cancels an existing `LCtrl+LWin` hold or suppresses a simultaneous dictation start ([shortcuts.rs:58-113](../../crates/hark-hotkey/src/shortcuts.rs#L58-L113)).
-- Linux reconstructs held state from queued transitions before polling the keyboard. A complete tap can therefore survive a dispatch delay. Watchdog recovery cannot create a meeting toggle or a paste. Every two seconds, and never while a chord is held, the loop lists `/dev/input` and opens only nodes that are new or changed, because closing an evdev node stalls the thread that reads the keys ([shortcuts.rs:115-165](../../crates/hark-hotkey/src/shortcuts.rs#L115-L165), [node tracking](../../crates/hark-hotkey/src/evdev_nodes.rs)).
-- Windows may suppress a physical key-down only while the relevant chord is engaged. Optional lock suppression requires a multi-key chord with exactly one suppressible lock and no Alt or Win modifier. Paste-last can suppress its trigger when another key masks any Alt or Win modifier. Linux leaves suppression disabled because it would require grabbing the device ([edges.rs:47-123](../../crates/hark-hotkey/src/edges.rs#L47-L123), [edges.rs:190-211](../../crates/hark-hotkey/src/edges.rs#L190-L211), [hook_linux.rs:392-397](../../crates/hark-hotkey/src/hook_linux.rs#L392-L397)).
+- Linux uses queued transitions to reconstruct complete taps before consulting current key state. Both listener entry points disable lock suppression, so release recovery checks lock keys even with `swallow_lock_keys` enabled ([shortcuts.rs:115-141](../../crates/hark-hotkey/src/shortcuts.rs#L115-L141), [hook_linux.rs:354-404](../../crates/hark-hotkey/src/hook_linux.rs#L354-L404)).
+- With Windows lock suppression enabled, pressing Caps Lock or Scroll Lock **last** can prevent a toggle during dictation. The chord needs at least two keys, exactly one suppressible lock and no Alt or Win. Num Lock still toggles. Paste Last can suppress its trigger when another key masks any Alt or Win modifier ([edges.rs:47-123](../../crates/hark-hotkey/src/edges.rs#L47-L123), [edges.rs:190-211](../../crates/hark-hotkey/src/edges.rs#L190-L211), [known.rs:273-275](../../crates/hark-hotkey/src/known.rs#L273-L275)).
 <!-- END:AUTOGEN hark_06_audio_capture_hotkey -->
 
 ---
@@ -129,6 +132,11 @@ Settings checks for known system and app shortcuts separately. The warning looku
 
 - `UpMissed` marks a release found by polling when no release callback arrived. The pipeline abandons an overlong hold with unknown release time. Recent key-down evidence takes precedence over a contradictory poll for 1.5 seconds ([edges.rs:25-31](../../crates/hark-hotkey/src/edges.rs#L25-L31), [edges.rs:129-135](../../crates/hark-hotkey/src/edges.rs#L129-L135), [edges.rs:323-363](../../crates/hark-hotkey/src/edges.rs#L323-L363)).
 - `Intercepted(key)` warns once per member per tracker when auto-repeat shows that an unconfirmed key is held while the OS reports it up. A key Hark suppressed is exempt ([edges.rs:37-44](../../crates/hark-hotkey/src/edges.rs#L37-L44), [edges.rs:412-430](../../crates/hark-hotkey/src/edges.rs#L412-L430)).
+### Linux release recovery and hotplug
+
+While a shortcut is held or a paste is pending, evdev uses a 250 ms poll timeout. The watchdog can report a missed dictation release or clear meeting and paste state without firing either action. Polling returns to the two-second idle timeout once all holds clear. A failed send to a disconnected receiver stops the listener ([hook_linux.rs:53-62](../../crates/hark-hotkey/src/hook_linux.rs#L53-L62), [hook_linux.rs:523-531](../../crates/hark-hotkey/src/hook_linux.rs#L523-L531), [hook_linux.rs:567-578](../../crates/hark-hotkey/src/hook_linux.rs#L567-L578), [hook_linux.rs:640-650](../../crates/hark-hotkey/src/hook_linux.rs#L640-L650), [shortcuts.rs:143-165](../../crates/hark-hotkey/src/shortcuts.rs#L143-L165)).
+
+The listener removes disconnected or invalid descriptors and drops keyboards with permanent read errors before polling again. Every two seconds outside a hold, it lists the input nodes without reopening healthy devices. The [node cache](../../crates/hark-hotkey/src/evdev_nodes.rs) tracks replacements and retries failed opens. A rescan can open a replacement at the same `/dev/input/eventN` path while keeping healthy keyboards and their queued events ([hook_linux.rs:581-608](../../crates/hark-hotkey/src/hook_linux.rs#L581-L608), [hook_linux.rs:670-689](../../crates/hark-hotkey/src/hook_linux.rs#L670-L689)).
 <!-- END:AUTOGEN hark_06_audio_capture_edges -->
 
 ---

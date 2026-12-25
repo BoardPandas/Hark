@@ -8,11 +8,7 @@
 . "$(dirname "$0")/_git-commit-filter.sh"
 . "$(dirname "$0")/_hook-context.sh"
 
-read_hook_input
-
-# The settings.json "if" rule fires conservatively on commands containing opaque
-# substitutions, so re-check here before doing anything.
-is_git_commit || exit 0
+read_git_commit || exit 0
 
 # Summarise the repo that was committed to, not the one this process started in.
 # A summary of the wrong repo is worse than none, so an unresolvable target says

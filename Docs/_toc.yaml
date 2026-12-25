@@ -419,6 +419,7 @@ pages:
       - "crates/hark-hotkey/src/mac_keycode.rs"
       - "crates/hark-hotkey/src/mac_ffi.rs"
       - "crates/hark-hotkey/src/hook_linux.rs"
+      - "crates/hark-hotkey/src/evdev_nodes*.rs"
       - "crates/hark-hotkey/src/edges.rs"
       - "crates/hark-hotkey/src/edges/*.rs"
       - "crates/hark-hotkey/src/shortcuts.rs"
@@ -469,6 +470,8 @@ pages:
         title: "Chord Edge Detection"
         autogen: true
         source_files:
+          - "crates/hark-hotkey/src/hook_linux.rs"
+          - "crates/hark-hotkey/src/evdev_nodes*.rs"
           - "crates/hark-hotkey/src/edges.rs"
           - "crates/hark-hotkey/src/edges/*.rs"
           - "crates/hark-hotkey/src/shortcuts.rs"
@@ -605,6 +608,7 @@ pages:
       - "crates/hark-local-stt/src/lib.rs"
       - "crates/hark-local-stt/src/model.rs"
       - "crates/hark-local-stt/src/download.rs"
+      - "crates/hark-local-stt/src/download/*.rs"
       - "crates/hark-local-stt/src/engine.rs"
       - "crates/hark-local-stt/src/error.rs"
       - "crates/hark-pipeline/src/local.rs"
@@ -627,6 +631,7 @@ pages:
         source_files:
           - "crates/hark-local-stt/src/model.rs"
           - "crates/hark-local-stt/src/download.rs"
+          - "crates/hark-local-stt/src/download/*.rs"
         diagrams_needed: false
         diagram_types: []
       - id: hark_07b_on_device_stt_fallback
@@ -956,6 +961,7 @@ pages:
       - "crates/hark-update/src/macos-install.sh"
       - "keys/release-mldsa87.pub"
       - "crates/hark-autostart/src/lib.rs"
+      - "crates/hark-autostart/src/linux.rs"
       - "crates/hark-autostart/src/macos.rs"
       - "crates/hark-app/src/update.rs"
     sections:
@@ -994,6 +1000,7 @@ pages:
         autogen: true
         source_files:
           - "crates/hark-autostart/src/lib.rs"
+          - "crates/hark-autostart/src/linux.rs"
           - "crates/hark-autostart/src/macos.rs"
         diagrams_needed: false
         diagram_types: []
@@ -1117,6 +1124,7 @@ pages:
       - ".github/workflows/ci.yml"
       - ".github/actions/linux-packages/action.yml"
       - "scripts/ci-rust-changed.mjs"
+      - "scripts/workflows.test.mjs"
       - "deny.toml"
     sections:
       - id: hark_13_release_packaging_overview
@@ -1142,6 +1150,7 @@ pages:
           - ".github/workflows/ci.yml"
           - ".github/actions/linux-packages/action.yml"
           - "scripts/ci-rust-changed.mjs"
+          - "scripts/workflows.test.mjs"
           - "deny.toml"
         diagrams_needed: false
         diagram_types: []

@@ -51,15 +51,12 @@ impl KnownWords {
     /// only that of its first letters ("support@example.com" reads as
     /// "support"). A word equal to the term's own is not being changed.
     pub fn forbids(&self, entry: &TermEntry, tokens: &[Token]) -> bool {
-        entry
-            .word_texts()
-            .zip(tokens)
-            .any(|(term, token)| term != token.lower && self.contains(&token.lower))
+        entry.word_texts().zip(tokens).any(|(term, token)| {
+            term != token.lower && term != token.stem() && self.contains(token.stem())
+        })
     }
 
-    fn contains(&self, lower: &str) -> bool {
-        // "support's" and "support’s" are as known as "support".
-        let stem = lower.split(['\'', '\u{2019}']).next().unwrap_or(lower);
+    fn contains(&self, stem: &str) -> bool {
         stem.chars().count() < MIN_REWRITABLE_CHARS
             || !stem.chars().all(char::is_alphabetic)
             || self.terms.contains(stem)

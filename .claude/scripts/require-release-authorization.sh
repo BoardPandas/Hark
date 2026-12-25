@@ -28,11 +28,12 @@ HOOK_INPUT=$(cat)
 # scripts/commit-hooks.test.mjs fails if a program listed there has no blocked
 # example. `\u00` is here because an encoder may spell a letter that way.
 case "$HOOK_INPUT" in
-  *push*|*release*|*deploy*|*publish*|*railway*|*--prod*|*apply*|*upgrade*|*'\u00'*) ;;
+  *push*|*release*|*workflow*|*deploy*|*publish*|*railway*|*--prod*|*apply*|*upgrade*|*'\u00'*) ;;
   *) exit 0 ;;
 esac
 
 . "$(dirname "${BASH_SOURCE[0]}")/_json-parser.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/_shell-commands.sh"
 
 CMD=$(json_field "$HOOK_INPUT" tool_input.command)
 # Degraded path: no working interpreter. Use the over-eager extraction, because
@@ -41,109 +42,58 @@ CMD=$(json_field "$HOOK_INPUT" tool_input.command)
 [ -n "$CMD" ] || CMD=$(json_field_greedy "$HOOK_INPUT" command)
 [ -n "$CMD" ] || exit 0
 
-# ------------------------------------------------------------- is this a deploy?
-# Match against the command with quoted regions collapsed, NOT the raw text. A
-# substring match on raw text cannot tell a deploy from a command that merely
-# mentions one -- `echo '{"command":"wrangler deploy"}' | bash gate.sh` is not a
-# deploy, and blocking it makes the gate fire on its own tests. This is the same
-# distinction _git-commit-filter.sh draws, for the same reason; each quoted
-# region collapses to one opaque token rather than being deleted, so a flag's
-# quoted value cannot let the following word slide into a command position.
-#
-# Newlines become separators so the second line of a multi-line script is still
-# checked.
-SCAN=$(printf '%s' "$CMD" \
-  | sed -e "s/'[^']*'/__Q__/g" -e 's/"[^"]*"/__Q__/g' \
-  | tr '\n' ';' \
-  | sed -e 's/[;&|()][;&|()]*/ ; /g')
-
-is_production_deploy() {
-  case "$SCAN" in
-    *--dry-run*|*--help*|*" -h"*) return 1 ;;
-  esac
-  is_release_command
-}
-
-# True when the command actually runs a production deploy.
-#
-#   git push origin v1.2.3                      -> yes
-#   git push --follow-tags                      -> yes
-#   git -C /repo push origin refs/tags/v1       -> yes
-#   gh release create v1.2.3                    -> yes
-#   wrangler deploy                             -> yes
-#   git push origin main                        -> NO (publishes nothing to users)
-#   sed -i s/x/y/ .github/workflows/rel.yml     -> NO
-#   git commit -m "gate wrangler deploy pushes" -> NO
-#
-# A whole-command glob can block commits or heredocs that merely mention a deploy.
-# Globs cannot tell a command position from prose. The walk models argv: it
-# splits on command separators, skips env-assignment prefixes, resolves the
-# program name (so `/usr/bin/git` counts and `mygit` does not), and only then
-# looks at that program's own arguments.
-# (LL-G kb/claude-code/hook-git-commit-filter-needs-argv-walk.md)
-is_release_command() {
-  local normalized restore_glob segment tok result
-
-  # Quoted regions collapse to ONE opaque token rather than being deleted:
-  # `git -C "/path with space" push` must not become `git -C  push`, where -C
-  # would swallow `push` as its own value. Newlines become separators so line
-  # two of a script is still a command position.
-  normalized=$(printf '%s' "$CMD" \
-    | sed -e "s/'[^']*'/__RQ__/g" -e 's/"[^"]*"/__RQ__/g' \
-    | tr '\n' ';' \
-    | sed -e 's/[;&|()][;&|()]*/ ; /g')
-
-  # Unquoted word splitting below would otherwise glob-expand a token like `*`
-  # against the working directory.
-  restore_glob=0
-  case $- in
-    *f*) ;;
-    *)   restore_glob=1; set -f ;;
-  esac
-
-  result=1
-  segment=""
-  for tok in $normalized; do
-    if [ "$tok" = ";" ]; then
-      if segment_deploys $segment; then result=0; break; fi
-      segment=""
-      continue
-    fi
-    segment="$segment $tok"
+# A name or email must be a complete, literal assignment on this deploy.
+# In particular a placeholder for a quoted value is never an identity.
+check_segment() {
+  [ "$1" = command ] || return 0
+  shift 2
+  local auth='' name='^[A-Za-z0-9][A-Za-z0-9_.-]*( [A-Za-z0-9][A-Za-z0-9_.-]*)*$'
+  local email='^[A-Za-z0-9][A-Za-z0-9_.+-]*@[A-Za-z0-9][A-Za-z0-9.-]*$'
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      RELEASE_AUTHORIZED_BY=*) auth=${1#*=} ;;
+      *=*) ;;
+      *) is_command_prefix "$1" || break ;;
+    esac
+    shift
   done
-  # The last segment has no trailing separator to flush it.
-  if [ "$result" != 0 ] && [ -n "$segment" ]; then
-    segment_deploys $segment && result=0
+  [ "$#" -gt 0 ] || return 0
+  segment_deploys "$@" || return 0
+  if [[ $auth =~ [A-Za-z] && ( $auth =~ $name || $auth =~ $email ) ]]; then
+    printf 'Release authorised by: %s\n' "$auth"
+    return 0
   fi
-
-  [ "$restore_glob" = 1 ] && set +f
-  return "$result"
+  return 1
 }
 
-# True when ONE command segment is a production deploy. The segment's argv
-# arrives as positional arguments.
+# True when ONE command segment is a production deploy.
 #
 # ADD THIS PROJECT'S DEPLOY COMMAND HERE. The list travels with the repo, so
 # keep it accurate rather than broad. Then add a word from it to the `case` at the
 # top of this file, or the gate exits before it gets here.
 segment_deploys() {
-  local prog
-
-  # Skip env-assignment prefixes: `RELEASE_AUTHORIZED_BY=x git push ...` is
-  # still a git invocation, and so is `GIT_AUTHOR_NAME=x git push`.
-  while [ "$#" -gt 0 ]; do
-    case "$1" in
-      *=*) shift ;;
-      *)   break ;;
-    esac
-  done
-  [ "$#" -gt 0 ] || return 1
+  local prog arg skip=0
 
   # Resolve the program name out of a path, so /usr/bin/git counts. Exact after
   # that: `mygit` and `deploy-notes.md` are not git.
   prog=${1##*/}
   prog=${prog%.exe}
   shift
+
+  for arg in "$@"; do
+    # Options used as values (for example release notes) cannot exempt a deploy.
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$prog/$arg" in
+      git/-C|git/-c|git/--git-dir|git/--work-tree|git/--namespace|git/-o|git/--push-option|git/--receive-pack|git/--exec|\
+      gh/-R|gh/--repo|gh/-n|gh/--notes|gh/-t|gh/--title|gh/-F|gh/--notes-file|gh/--target|\
+      gh/-f|gh/--field|gh/--raw-field|gh/-r|gh/--ref)
+        skip=1; continue ;;
+    esac
+    case "$arg" in
+      --) break ;;
+      --help|-h|--dry-run) return 1 ;;
+    esac
+  done
 
   case "$prog" in
     git)           git_pushes_a_tag "$@" ;;
@@ -203,7 +153,7 @@ git_pushes_a_tag() {
       --tags|--follow-tags|--mirror) return 0 ;;
       tag)                           return 0 ;;
       *refs/tags/*)                  return 0 ;;
-      v[0-9]*)                       return 0 ;;
+      v[0-9$]*|+v[0-9$]*|*:v[0-9$]*) return 0 ;;
     esac
   done
   return 1
@@ -212,13 +162,22 @@ git_pushes_a_tag() {
 # True when a `gh` invocation publishes a release, or re-runs the workflow that
 # does (release.yml's workflow_dispatch takes an existing tag).
 gh_publishes() {
-  local tok sub="" verb=""
+  local tok sub="" verb="" skip=0
   for tok in "$@"; do
-    case "$tok" in -*) continue ;; esac
+    if [ "$skip" = 1 ]; then skip=0; continue; fi
+    case "$tok" in
+      -R|--repo|-r|--ref|-f|--raw-field|-F|--field) skip=1; continue ;;
+      -*) continue ;;
+    esac
     if [ -z "$sub" ]; then sub=$tok; continue; fi
     if [ -z "$verb" ]; then verb=$tok; continue; fi
     if [ "$sub" = workflow ] && [ "$verb" = run ]; then
-      case "$tok" in *release*) return 0 ;; esac
+      # Only the first positional argument selects the workflow. A branch
+      # named 'release' or an input containing that word can target any CI job.
+      case "${tok##*/}" in
+        [Rr]elease|[Rr]elease.yml|[Rr]elease.yaml) return 0 ;;
+        *) return 1 ;;
+      esac
     fi
   done
   case "$sub/$verb" in
@@ -227,25 +186,10 @@ gh_publishes() {
   return 1
 }
 
-is_production_deploy || exit 0
-
-# ------------------------------------------------------------------ the gate
-# Authorisation rides on the command itself, exactly like SKIP_CHANGELOG. The
-# hook is spawned by the harness and does NOT inherit variables exported in an
-# earlier shell command, so reading the environment would silently never match.
-# (LL-G kb/claude-code/hook-does-not-inherit-command-env.md)
-RELEASE_AUTH=$(printf '%s' "$SCAN" | sed -n 's/.*RELEASE_AUTHORIZED_BY=\([A-Za-z0-9._@-]\{1,\}\).*/\1/p' | head -1)
-
-if [ -n "$RELEASE_AUTH" ]; then
-  # The command prefix records the asserted authoriser. This echo is diagnostic.
-  echo "Release authorised by: $RELEASE_AUTH"
-  exit 0
-fi
+walk_shell_commands "$CMD" check_segment && exit 0
 
 {
-  echo "BLOCKED: this looks like a production deploy, and no release authorisation is attached."
-  echo ""
-  echo "  Command: $(printf '%s' "$CMD" | cut -c1-120)"
+  echo "BLOCKED: a production deploy is missing a valid release authorisation."
   echo ""
   echo "Production deploys require a named person to authorise the specific release,"
   echo "so the authorisation is a recorded fact rather than an unremembered click."

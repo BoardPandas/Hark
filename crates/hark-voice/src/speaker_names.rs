@@ -117,8 +117,7 @@ struct RawItem {
 
 #[derive(serde::Deserialize)]
 struct RawList {
-    #[serde(default)]
-    speakers: Vec<RawItem>,
+    speakers: Vec<serde_json::Value>,
 }
 
 /// Parse the answer: a raw, fenced or prose-wrapped object, or, when the
@@ -126,17 +125,24 @@ struct RawList {
 /// label, no name or no line number are dropped here; everything else is
 /// the caller's validation.
 pub fn parse_guesses(content: &str) -> Result<Vec<RawGuess>, SummaryError> {
-    let items = match extract_json_object(content)
-        .ok()
-        .and_then(|json| serde_json::from_str::<RawList>(json).ok())
-    {
-        Some(list) => list.speakers,
-        None => salvage(content).ok_or_else(|| SummaryError::Provider {
-            provider: PARSE_ERROR_TAG.to_string(),
-            detail: "no speaker list found in response".to_string(),
-        })?,
+    let invalid = || SummaryError::Provider {
+        provider: PARSE_ERROR_TAG.to_string(),
+        detail: "no usable speaker list found in response".to_string(),
     };
-    Ok(items
+    let items = match extract_json_object(content) {
+        Ok(json) => {
+            let list = serde_json::from_str::<RawList>(json).map_err(|_| invalid())?;
+            if list.speakers.is_empty() {
+                return Ok(Vec::new());
+            }
+            list.speakers
+                .into_iter()
+                .filter_map(|item| serde_json::from_value(item).ok())
+                .collect()
+        }
+        Err(_) => salvage(content).ok_or_else(invalid)?,
+    };
+    let guesses: Vec<_> = items
         .into_iter()
         .filter_map(|i| {
             let label = i.label.trim().trim_matches(['{', '}']).trim().to_string();
@@ -144,21 +150,35 @@ pub fn parse_guesses(content: &str) -> Result<Vec<RawGuess>, SummaryError> {
             let line = usize::try_from(i.line).ok()?.checked_sub(1)?;
             (!label.is_empty() && !name.is_empty()).then_some(RawGuess { label, name, line })
         })
-        .collect())
+        .collect();
+    // Only an explicit empty list is evidence the provider found no names.
+    if guesses.is_empty() {
+        return Err(invalid());
+    }
+    Ok(guesses)
 }
 
 /// The complete objects of a `"speakers": [...]` list that was cut off.
 fn salvage(content: &str) -> Option<Vec<RawItem>> {
-    let list = content.find("\"speakers\"")?;
-    let mut rest = &content[list..];
-    rest = &rest[rest.find('[')? + 1..];
+    let (_, list) = content.split_once("\"speakers\"")?;
+    let mut rest = list
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start()
+        .strip_prefix('[')?
+        .trim_start();
     let mut items = Vec::new();
-    while let Ok(object) = extract_json_object(rest) {
+    while rest.starts_with('{') {
+        let Ok(object) = extract_json_object(rest) else {
+            break;
+        };
         if let Ok(item) = serde_json::from_str::<RawItem>(object) {
             items.push(item);
         }
-        let end = rest.find(object)? + object.len();
-        rest = &rest[end..];
+        let Some(next) = rest[object.len()..].trim_start().strip_prefix(',') else {
+            break;
+        };
+        rest = next.trim_start();
     }
     Some(items)
 }
@@ -289,6 +309,29 @@ mod tests {
     }
 
     #[test]
+    fn absent_or_unusable_speaker_lists_allow_local_naming() {
+        for content in [
+            r#"{}"#,
+            r#"{"speakers":[{"label":"Speaker 1","na"#,
+            r#"{"speakers":[{},{"label":"Speaker 2""#,
+            r#"{"speakers":null,"other":[{"label":"Me","name":"Sam","line":1}]}"#,
+        ] {
+            assert!(parse_guesses(content).is_err(), "{content}");
+        }
+    }
+
+    #[test]
+    fn one_malformed_entry_does_not_discard_other_names() {
+        let content = r#"{"speakers":[
+            {"label":"Speaker 1","name":"Sam","line":"two"},
+            {"label":"Speaker 2","name":"Pat","line":3}
+        ]}"#;
+        let guesses = parse_guesses(content).unwrap();
+        assert_eq!(guesses.len(), 1);
+        assert_eq!((guesses[0].name.as_str(), guesses[0].line), ("Pat", 2));
+    }
+
+    #[test]
     fn answers_parse_raw_fenced_or_cut_off() {
         let raw = r#"{"speakers":[{"label":"{Speaker 2}","name":" Sam ","line":2}]}"#;
         let got = parse_guesses(raw).unwrap();
@@ -305,7 +348,7 @@ mod tests {
         assert_eq!(salvaged[0].name, "Sam");
         // Entries without a usable line number are dropped, not guessed at.
         let bad = r#"{"speakers":[{"label":"Speaker 2","name":"Sam","line":0},{"label":"","name":"X","line":1}]}"#;
-        assert!(parse_guesses(bad).unwrap().is_empty());
+        assert!(parse_guesses(bad).is_err());
         assert!(parse_guesses("no json at all").is_err());
         assert!(parse_guesses(r#"{"speakers":[]}"#).unwrap().is_empty());
     }

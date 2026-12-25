@@ -22,30 +22,28 @@ The following files were used as evidence for this page:
 <!-- BEGIN:AUTOGEN hark_11_updates_autostart_overview -->
 ## Overview
 
-Hark ships on Windows as a signed Inno Setup installer, `Hark-<version>-windows-x64-setup.exe`, published as a GitHub release asset ([lib.rs:11](../../crates/hark-update/src/lib.rs#L11)). A separate crate, `hark-autostart`, registers Hark to launch hidden into the tray at login by writing directly to the Windows `Run` registry key ([lib.rs:1-5](../../crates/hark-autostart/src/lib.rs#L1-L5)).
+Hark checks GitHub Releases for a newer version. Windows runs a signed Inno Setup installer, macOS replaces a verified app bundle, and Linux leaves installation to the package manager. Launch at login is a separate preference ([lib.rs:1-24](../../crates/hark-update/src/lib.rs#L1-L24), [autostart](../../crates/hark-autostart/src/lib.rs#L1-L26)).
 
-The update lifecycle has four stages, each blocking and run on a worker thread so the UI thread never stalls: check the GitHub Releases API against the running SemVer, download the signed installer (and its detached `.mldsa87.sig` signature when published) next to the running exe, verify both its native OS signature (Windows Authenticode + publisher match, or macOS codesign + Gatekeeper + Team ID match) and its post-quantum FIPS 204 **ML-DSA-87** signature against `keys/release-mldsa87.pub` via the cross-platform `verify_release` entry point, then start the installer and exit ([lib.rs](../../crates/hark-update/src/lib.rs), [pq.rs](../../crates/hark-update/src/pq.rs)). Linux falls back to the release page (where detached `.mldsa87.sig` files can be verified with `hark-pq-sign verify`); macOS selects an Apple Silicon `-macos-arm64.dmg` and verifies its app bundle plus ML-DSA-87 signature before self-installing ([verify.rs:18-23](../../crates/hark-update/src/verify.rs#L18-L23)).
+The app checks, downloads, verifies and starts installation on workers. Before offering a restart, Hark checks the native signature and the detached ML-DSA-87 signature policy. A download or verification failure leaves the current version running and appears in the [update banner](#app-integration) unless dismissed ([update.rs:132-181](../../crates/hark-app/src/update.rs#L132-L181), [lib.rs:44-54](../../crates/hark-update/src/lib.rs#L44-L54), [update.rs:258-284](../../crates/hark-app/src/update.rs#L258-L284)).
 
-**The last stage is an install, not a swap.** Earlier versions downloaded a portable `.exe` and replaced the running image with `self-replace`. That updated the binary while leaving Inno's uninstall record pinned at whatever version first installed Hark, so Add or remove programs and the running build disagreed after every update ([lib.rs:22-29](../../crates/hark-update/src/lib.rs#L22-L29)). `install` now starts the downloaded installer with `/SILENT /SUPPRESSMSGBOXES /NORESTART /relaunch=yes` and returns so the caller can exit ([lib.rs:74-79](../../crates/hark-update/src/lib.rs#L74-L79)), and the asset picker matches `-windows-x64-setup.exe` rather than the portable name ([lib.rs:67](../../crates/hark-update/src/lib.rs#L67)).
-
-Exiting promptly is part of the contract: Windows will not overwrite a running image, so `hark.iss` sets `CloseApplications=yes` and lets the Restart Manager close Hark ([hark.iss:63](../../installer/hark.iss#L63)). Because the installer's interactive launch entry is `skipifsilent`, a silent update would otherwise finish with Hark closed and nothing restarting it; a second `[Run]` entry gated on `RelaunchRequested` starts it again with `--hidden --relaunched-after-update` ([hark.iss:112-120](../../installer/hark.iss#L112-L120)).
+On Windows, Setup updates the installed files and uninstall record together. Hark passes `/SILENT /SUPPRESSMSGBOXES /NORESTART /relaunch=yes` and exits after Setup starts. The installer relaunches Hark with `--hidden --relaunched-after-update` ([lib.rs:73-90](../../crates/hark-update/src/lib.rs#L73-L90), [hark.iss:117-140](../../installer/hark.iss#L117-L140)).
 
 ```mermaid
 graph TD
     A["Startup or manual check"] --> B["Query GitHub releases/latest"]
     B --> C{"Newer than running version?"}
     C -->|"No"| D["Up to date"]
-    C -->|"Yes"| E["Download signed installer"]
-    E --> F["Verify Authenticode + signer"]
-    F --> G{"Signature valid?"}
-    G -->|"No"| H["Fail, stay on running build"]
+    C -->|"Install on Windows"| E["Download signed installer"]
+    E --> F["Check native and detached signature policy"]
+    F --> G{"Checks passed?"}
+    G -->|"No"| H["Report failure"]
     G -->|"Yes"| I["Start installer silently"]
-    I --> J["Hark exits, Restart Manager closes it"]
+    I --> J["Hark exits"]
     J --> K["Setup replaces files"]
     K --> L["Setup relaunches Hark hidden"]
 ```
 
-Sources: [lib.rs:1-29](../../crates/hark-update/src/lib.rs#L1-L29), [lib.rs:67-79](../../crates/hark-update/src/lib.rs#L67-L79), [lib.rs:259-263](../../crates/hark-update/src/lib.rs#L259-L263), [verify.rs:18-23](../../crates/hark-update/src/verify.rs#L18-L23), [hark.iss:63](../../installer/hark.iss#L63), [hark.iss:112-120](../../installer/hark.iss#L112-L120)
+Sources: [Windows install](../../crates/hark-update/src/lib.rs#L267-L289), [restart handoff](../../crates/hark-app/src/update.rs#L192-L215), [installer](../../installer/hark.iss#L117-L140)
 <!-- END:AUTOGEN hark_11_updates_autostart_overview -->
 
 ---
@@ -81,7 +79,7 @@ pub fn check(
 
 Sources: [lib.rs:118-158](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L118-L158)
 
-GitHub requires a `User-Agent` header on every API request or it returns 403, so `check` and `download` both set one derived from the crate's own version (`hark-update/<version> (BoardPandas/Hark)`) ([lib.rs:32-37](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L32-L37)). The published asset is matched by filename suffix (`-windows-x64-setup.exe`), not an exact name, so a version bump in the middle of the filename never breaks the picker ([lib.rs:59-67](../../crates/hark-update/src/lib.rs#L59-L67), [lib.rs:184-186](../../crates/hark-update/src/lib.rs#L184-L186)). The suffix was `-windows-x64.exe` until 0.39.0, when the portable build stopped being published. The two do not overlap — the installer's name ends `-setup.exe` — so a build from before that change, meeting a release from after it, matches nothing and falls back to offering the release page ([lib.rs:59-66](../../crates/hark-update/src/lib.rs#L59-L66)). `Ok(None)` is returned when the release is not strictly newer, so callers cannot show a stale or same-version update prompt ([lib.rs:133-137](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L133-L137)).
+GitHub requires a `User-Agent` header on every API request or it returns 403, so `check` and `download` both set one derived from the crate's own version (`hark-update/<version> (BoardPandas/Hark)`) ([lib.rs:32-37](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L32-L37)). The published asset is matched by filename suffix (`-windows-x64-setup.exe`), not an exact name, so a version bump in the middle of the filename never breaks the picker ([lib.rs:67-71](../../crates/hark-update/src/lib.rs#L67-L71), [lib.rs:200-207](../../crates/hark-update/src/lib.rs#L200-L207)). The suffix was `-windows-x64.exe` until 0.39.0, when the portable build stopped being published. The two do not overlap — the installer's name ends `-setup.exe` — so a build from before that change, meeting a release from after it, matches nothing and falls back to offering the release page ([lib.rs:67-71](../../crates/hark-update/src/lib.rs#L67-L71)). `Ok(None)` is returned when the release is not strictly newer, so callers cannot show a stale or same-version update prompt ([lib.rs:133-137](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L133-L137)).
 
 `ReleaseInfo` is the shared shape both the checker and the app UI operate on:
 
@@ -94,9 +92,9 @@ GitHub requires a `User-Agent` header on every API request or it returns 403, so
 | `asset_name` / `asset_url` | `String` | Platform asset filename and direct download URL, empty when the release has no matching asset ([lib.rs](../../crates/hark-update/src/lib.rs)) |
 | `signature_name` / `signature_url` | `String` | Matching detached ML-DSA-87 signature filename (`<asset_name>.mldsa87.sig`) and download URL when published beside the release asset ([lib.rs](../../crates/hark-update/src/lib.rs)) |
 
-`ReleaseInfo::has_windows_asset()` reports whether `asset_url` is non-empty; the UI uses it to decide between self-install and opening the release page ([lib.rs:86-92](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L86-L92)). Once a release passes the version check, `download` streams the Windows asset to `<dir-of-running-exe>/<asset_name>.download`, staging it on the same volume the running exe lives on, which the later in-place swap requires ([lib.rs:160-187](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L160-L187)). Because a binary download can run far longer than the STT client's 15 s total timeout, the download request overrides it with a 600 s ceiling ([lib.rs:43-45](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L43-L45), [lib.rs:175](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L175)).
+The UI checks both `ReleaseInfo::has_installable_asset()` and the installation's self-update capability. The download has a 600-second timeout. Windows stages `<asset_name>.download` beside the executable. macOS stages a temporary DMG outside the app bundle ([update.rs:118-122](../../crates/hark-app/src/update.rs#L118-L122), [lib.rs:92-94](../../crates/hark-update/src/lib.rs#L92-L94), [lib.rs:230-250](../../crates/hark-update/src/lib.rs#L230-L250), [lib.rs:291-298](../../crates/hark-update/src/lib.rs#L291-L298)).
 
-Sources: [lib.rs:1-158](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L1-L158), [lib.rs:160-187](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-update/src/lib.rs#L160-L187)
+Sources: [lib.rs:122-153](../../crates/hark-update/src/lib.rs#L122-L153), [lib.rs:173-228](../../crates/hark-update/src/lib.rs#L173-L228), [lib.rs:309-329](../../crates/hark-update/src/lib.rs#L309-L329)
 <!-- END:AUTOGEN hark_11_updates_autostart_checker -->
 
 ---
@@ -152,29 +150,16 @@ Sources: [verify.rs](../../crates/hark-update/src/verify.rs), [pq.rs](../../crat
 <!-- BEGIN:AUTOGEN hark_11_updates_autostart_appglue -->
 ## App Integration
 
-`hark-app`'s `update.rs` owns a single `Updater` state machine shared by the startup banner and the Settings section, so both surfaces always agree on where the update is in its lifecycle ([update.rs:1-4](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L1-L4)). Network and disk work run on detached worker threads and report back over an `mpsc` channel; the UI thread only drains results in `Updater::poll`, called every frame, and never blocks ([update.rs:6-11](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L6-L11), [update.rs:196-227](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L196-L227)).
+The banner and **Settings → Updates** share one `Updater`. Workers send results over a channel and wake the main window. `App::logic` calls `Updater::poll` to apply the result ([update.rs:217-257](../../crates/hark-app/src/update.rs#L217-L257), [app.rs:529-535](../../crates/hark-app/src/app.rs#L529-L535)).
 
-`Phase` models every stage the UI can render:
+| Phase | What the user sees |
+|---|---|
+| `Idle`, `Checking`, `UpToDate` | Starting a check clears the banner. Settings shows progress and the result, including any check failure ([update.rs:132-149](../../crates/hark-app/src/update.rs#L132-L149), [updates.rs:21-35](../../crates/hark-app/src/ui/settings/updates.rs#L21-L35), [updates.rs:53-62](../../crates/hark-app/src/ui/settings/updates.rs#L53-L62)). |
+| `Available` | Finding a newer release opens the banner again. **Install** requires a matching asset and a supported installation. Otherwise **View release** opens the release page ([update.rs:118-129](../../crates/hark-app/src/update.rs#L118-L129), [update.rs:263-276](../../crates/hark-app/src/update.rs#L263-L276), [shell.rs:157-180](../../crates/hark-app/src/ui/shell.rs#L157-L180)). |
+| `Installing`, `Ready` | Hark downloads the asset and checks its signatures before offering **Restart now**. The restart worker prepares the handoff while the banner shows progress. Hark exits only after a successful handoff ([update.rs:166-181](../../crates/hark-app/src/update.rs#L166-L181), [update.rs:192-215](../../crates/hark-app/src/update.rs#L192-L215), [update.rs:258-262](../../crates/hark-app/src/update.rs#L258-L262)). |
+| `Failed` | Download, verification and restart errors stay on the current page unless the banner was dismissed. **Details** opens the full message in Updates, where **Check for updates** starts another check ([shell.rs:104-135](../../crates/hark-app/src/ui/shell.rs#L104-L135), [shell.rs:170-180](../../crates/hark-app/src/ui/shell.rs#L170-L180), [update.rs:313-345](../../crates/hark-app/src/update.rs#L313-L345)). |
 
-| Phase | Meaning | Source |
-|---|---|---|
-| `Idle` | Nothing attempted this session | [update.rs:25-26](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L25-L26) |
-| `Checking` | A check is in flight | [update.rs:27-28](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L27-L28) |
-| `UpToDate` | Checked, running build is current | [update.rs:29-30](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L29-L30) |
-| `Available(ReleaseInfo)` | A newer release exists | [update.rs:31-32](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L31-L32) |
-| `Installing(ReleaseInfo)` | Downloading + verifying the newer release | [update.rs:33-34](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L33-L34) |
-| `Ready { release, staged }` | Verified and staged; a restart finishes the update | [update.rs:35-39](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L35-L39) |
-| `Failed(String)` | Last check or install failed, message is user-facing | [update.rs:40-41](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L40-L41) |
-
-`start_check` and `start_install` each build a fresh `reqwest::blocking::Client` per operation via `hark_stt::shared_client()` (using `hark-crypto`'s PQ TLS 1.3 policy) rather than sharing the pipeline's hot-path client, since update checks are rare and off the latency-critical path. During `start_install`, after downloading the platform asset, the worker fetches the matching detached `.mldsa87.sig` into memory (bounded to 64 KiB) via `hark_update::download_signature` when `signature_url` is present and validates the staged asset with `hark_update::verify_release` before entering `Ready` ([update.rs](../../crates/hark-app/src/update.rs), [pq.rs](../../crates/hark-update/src/pq.rs)). Both are no-ops while `is_busy()` is already true, which is `true` exactly during `Checking` or `Installing`.
-
-`can_self_install()` requires an asset for the current platform and a supported installation. Signed, writable installed Mac bundles can self-update; development builds and read-only locations use “View release.” Windows uses the signed installer; Linux uses its package manager ([app integration](../../crates/hark-app/src/update.rs)).
-
-
-
-The startup banner and the Settings page share `banner_visible()`, which only raises the banner for `Available`, `Installing`, or `Ready`, and stays hidden once the user calls `dismiss_banner()` until the next successful check re-arms it ([update.rs:96-109](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L96-L109), [update.rs:207-210](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L207-L210)). `restart()` calls `hark_update::install` and then exits the process immediately; there is no relaunch step here, because Setup starts Hark again itself once it has replaced the files ([update.rs:183-193](../../crates/hark-app/src/update.rs#L183-L193)). Exiting is the contract rather than tidiness: Windows will not overwrite a running image, and lingering only means waiting to be closed by the Restart Manager. If the installer cannot be started at all, the phase lands back in `Failed` with the reason, and the running build is untouched ([update.rs:188-191](../../crates/hark-app/src/update.rs#L188-L191)).
-
-Sources: [update.rs:1-228](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/crates/hark-app/src/update.rs#L1-L228)
+Hark attempts to remove the staged file if verification fails or the updater drops the result before delivery. A successful Windows handoff leaves the installer for Setup. On macOS the helper has already copied the app, so Hark can remove the DMG ([update.rs:52-79](../../crates/hark-app/src/update.rs#L52-L79), [update.rs:200-214](../../crates/hark-app/src/update.rs#L200-L214)).
 <!-- END:AUTOGEN hark_11_updates_autostart_appglue -->
 
 ---
@@ -182,16 +167,22 @@ Sources: [update.rs:1-228](https://github.com/BoardPandas/Hark/blob/1c1738716fa4
 <!-- BEGIN:AUTOGEN hark_11_updates_autostart_autostart -->
 ## Launch at Login
 
-Hark applies the saved launch preference after loading a valid configuration and again when the user saves Settings. A failed load leaves the login registration alone ([app.rs:78-106](../../crates/hark-app/src/app.rs#L78-L106), [settings](../../crates/hark-app/src/ui/settings/mod.rs#L230-L245)).
+Hark applies the launch preference after a successful settings load or save. A failed load leaves registration alone. Hark logs registration failures and continues startup or the save ([app.rs:99-109](../../crates/hark-app/src/app.rs#L99-L109), [mod.rs:236-242](../../crates/hark-app/src/ui/settings/mod.rs#L236-L242), [app.rs:449-455](../../crates/hark-app/src/app.rs#L449-L455)).
 
-Windows and Linux login commands pass `--hidden`. A second launch from a login command or the updater leaves the running instance alone. A manual second launch asks it to open its window ([main.rs:55-85](../../crates/hark-app/src/main.rs#L55-L85)).
+Windows and Linux login commands pass `--hidden`. A second launch from a login command or the updater leaves the running instance alone. A manual second launch asks it to open History ([app.rs:422-447](../../crates/hark-app/src/app.rs#L422-L447), [main.rs:55-85](../../crates/hark-app/src/main.rs#L55-L85)).
 
 | Platform | Registration and diagnostics |
 |---|---|
-| Windows | Hark writes its quoted executable path to the current user's `Run` value. Disabling deletes the value. The diagnostic checks the command against the current executable. Task Manager controls the separate startup approval flag ([command](../../crates/hark-autostart/src/lib.rs#L75-L80), [registry operations](../../crates/hark-autostart/src/lib.rs#L89-L151)). |
-| Linux | The desktop entry contains an escaped `Exec` line. The diagnostic compares that line because a desktop can add its own settings. The current path nests `autostart/hark.desktop` under Hark's config directory. Desktops that scan only the parent XDG autostart directory may miss it ([entry path and check](../../crates/hark-autostart/src/lib.rs#L201-L238), [config directory](../../crates/hark-config/src/lib.rs#L285-L313)). |
+| Windows | Hark writes its quoted executable path to the current user's `Run` value. Disabling deletes the value. The diagnostic checks the command against the current executable. Task Manager controls the separate startup approval flag ([lib.rs:3-12](../../crates/hark-autostart/src/lib.rs#L3-L12), [lib.rs:72-110](../../crates/hark-autostart/src/lib.rs#L72-L110)). |
+| Linux | Hark writes `$XDG_CONFIG_HOME/autostart/hark.desktop`, falling back to `~/.config/autostart/hark.desktop` when the variable is empty, unset or relative. The old nested `hark/autostart` entry stays untouched ([linux.rs:18-27](../../crates/hark-autostart/src/linux.rs#L18-L27), [lib.rs:299-312](../../crates/hark-config/src/lib.rs#L299-L312), [linux.rs:303-329](../../crates/hark-autostart/src/linux.rs#L303-L329)). |
 | macOS | Hark registers the app through `SMAppService`. When macOS requires approval the user can grant it in Login Items ([macos.rs:5-36](../../crates/hark-autostart/src/macos.rs#L5-L36)). |
 
+### Linux launcher safeguards
+
+- Hark updates or deletes only regular desktop files marked `X-Hark-Managed=true`. A matching command needs no rewrite. An unrelated launcher or a user-created override stays in place ([linux.rs:42-52](../../crates/hark-autostart/src/linux.rs#L42-L52), [linux.rs:78-101](../../crates/hark-autostart/src/linux.rs#L78-L101)).
+- After an upgrade replaces the running executable, Hark uses the path without the kernel's ` (deleted)` suffix only if it finds an executable replacement. Otherwise it preserves the previous entry. A real filename ending in that suffix is recognized by device and inode ([linux.rs:181-207](../../crates/hark-autostart/src/linux.rs#L181-L207)).
+- The quoted `Exec` command doubles literal percent signs and uses `/usr/bin/env --` for paths containing them. Paths that launchers parse inconsistently, such as those containing a dollar sign or backslash, use a uniquely named symlink. The diagnostic checks both the command and the link target ([linux.rs:54-76](../../crates/hark-autostart/src/linux.rs#L54-L76), [linux.rs:149-163](../../crates/hark-autostart/src/linux.rs#L149-L163), [linux.rs:209-222](../../crates/hark-autostart/src/linux.rs#L209-L222), [linux.rs:249-272](../../crates/hark-autostart/src/linux.rs#L249-L272)).
+- A failed write rolls back the new symlink. Hark removes the previous link only after changing the desktop file successfully and only if the link still points to the original target ([linux.rs:102-113](../../crates/hark-autostart/src/linux.rs#L102-L113), [linux.rs:121-145](../../crates/hark-autostart/src/linux.rs#L121-L145)).
 <!-- END:AUTOGEN hark_11_updates_autostart_autostart -->
 
 ---

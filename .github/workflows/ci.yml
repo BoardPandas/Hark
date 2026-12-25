@@ -54,13 +54,14 @@ jobs:
   # to compile; it stays a fail-fast gate on both legs.
   wiring:
     name: Claude wiring guard (${{ matrix.os }})
-    # Keep the public fork leg on a GitHub-hosted Windows machine.
+    # Route fork pull requests to the hosted image before considering any override.
     runs-on: >-
-      ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
+      ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+          && matrix.os ||
+          startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
           && 'boardpandas-linux-backup' ||
           github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && matrix.windows_runner || matrix.os }}
+          matrix.windows_runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -101,7 +102,10 @@ jobs:
   # claim that the resulting prose is complete or correct.
   docs:
     name: Documentation drift
-    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
+    runs-on: &linux_runner >-
+      ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+          && 'ubuntu-26.04' ||
+          vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -136,7 +140,7 @@ jobs:
   #   manual run    no base, so everything runs.
   changes:
     name: What changed
-    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
+    runs-on: *linux_runner
     permissions:
       contents: read
       actions: read # to look up the last green run on main
@@ -151,8 +155,8 @@ jobs:
         with:
           node-version: "26"
 
-      - name: Change filter tests
-        run: node --test scripts/ci-rust-changed.test.mjs
+      - name: Change filter and workflow tests
+        run: node --test scripts/ci-rust-changed.test.mjs scripts/workflows.test.mjs
 
       - name: Decide whether the Rust jobs are needed
         id: decide
@@ -171,7 +175,7 @@ jobs:
   # from `wiring` so it is not run twice by that job's matrix.
   fmt:
     name: Formatting
-    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
+    runs-on: *linux_runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -193,7 +197,7 @@ jobs:
   # the ttf-parser maintenance notice. Keep this gate enabled.
   audit:
     name: cargo audit
-    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
+    runs-on: *linux_runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -235,7 +239,7 @@ jobs:
   # release.yml repeats neither this check nor cargo audit.
   deny:
     name: cargo deny (licenses, bans, sources)
-    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
+    runs-on: *linux_runner
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -271,9 +275,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust != 'false'
     runs-on: >-
-      ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' ||
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && vars.CI_LINUX_RUNNER || 'ubuntu-26.04' }}
+      ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+          && 'ubuntu-26.04' ||
+          vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' ||
+          vars.CI_LINUX_RUNNER || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -371,18 +376,18 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust != 'false'
     runs-on: >-
-      ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
+      ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+          && matrix.os ||
+          startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
           && 'boardpandas-linux-backup' || matrix.runner ||
           github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && matrix.windows_runner ||
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && matrix.fast_runner || matrix.os }}
+          matrix.windows_runner ||
+          matrix.fast_runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-26, ubuntu-26.04]
-        # Keep the check names stable. Fork PRs use the Windows image above.
+        # Check names and hosted fallbacks use the same image labels.
         include:
           - os: windows-latest
             windows_runner: [self-hosted, Windows, X64, boardpandas-uther]
@@ -482,11 +487,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust != 'false'
     runs-on: >-
-      ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') ||
-          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && vars.CI_WINDOWS_RUNNER || 'windows-latest' }}
+      ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+          && 'windows-latest' ||
+          github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
+          fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') ||
+          vars.CI_WINDOWS_RUNNER || 'windows-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

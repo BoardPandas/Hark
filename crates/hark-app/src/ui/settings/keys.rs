@@ -6,7 +6,137 @@
 use crate::theme;
 use crate::ui::widgets::Confirm;
 use egui::{Color32, Key, RichText, TextEdit, Ui};
+use hark_config::{
+    CleanupKeySource, CleanupResolution, FinalPass, Provider, ProviderKind, Settings, VoiceName,
+};
 use hark_keychain::KeyStatus;
+
+/// The status travels with the change so other editors can refresh without
+/// re-reading the keychain or ever receiving the credential.
+pub(super) struct KeyChange {
+    pub account: String,
+    status: KeyStatus,
+    source: &'static str,
+}
+
+impl KeyChange {
+    pub(super) fn affects_pipeline(&self, saved: &Settings) -> bool {
+        same_account(&self.account, saved.provider.kind.label())
+            || super::cleanup::uses_account(&saved.voice, &self.account)
+    }
+}
+
+pub(super) fn same_account(a: &str, b: &str) -> bool {
+    a == b || (cfg!(windows) && a.eq_ignore_ascii_case(b))
+}
+
+fn speech_address(provider: &Provider) -> Option<String> {
+    if provider.kind == ProviderKind::Gemini {
+        super::cleanup::default_provider(ProviderKind::Gemini).resolved_base_url()
+    } else {
+        provider.resolved_base_url()
+    }
+}
+
+/// Every address that can use this account, including meeting notes when
+/// dictation is Verbatim. Use Gemini's chat default as the identity of its
+/// built-in Google services. The Live socket never follows a chat override.
+fn destinations(settings: &Settings, account: &str) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut add = |url: Option<String>| {
+        if let Some(url) = url {
+            urls.push(url.trim().trim_end_matches('/').to_owned());
+        }
+    };
+    let speech = &settings.provider;
+    if same_account(speech.kind.label(), account) {
+        add(speech_address(speech));
+        if speech.kind == ProviderKind::Gemini && settings.voice.provider.is_none() {
+            if let CleanupResolution::Resolved(chat) =
+                hark_config::resolve_cleanup_provider(speech, &settings.voice, VoiceName::Notes)
+            {
+                add(Some(chat.base_url));
+            }
+        }
+    }
+    if let Some(p) = &settings.voice.provider {
+        if same_account(
+            p.key_account.as_deref().unwrap_or_else(|| p.kind.label()),
+            account,
+        ) {
+            add(p.resolved_base_url());
+        }
+    }
+    // The final-pass editor is also available while Meetings is disabled.
+    let meeting = match settings.meeting.final_pass {
+        FinalPass::Deepgram => Some(ProviderKind::Deepgram),
+        FinalPass::Gemini => Some(ProviderKind::Gemini),
+        FinalPass::None => None,
+    };
+    if let Some(kind) = meeting.filter(|kind| same_account(kind.label(), account)) {
+        add(speech_address(&Provider {
+            kind,
+            ..Provider::default()
+        }));
+    }
+    urls.sort_unstable();
+    urls.dedup();
+    urls
+}
+
+/// Keychain writes are immediate, while address edits take effect on Save.
+/// Check by account across all editors, even if the saved key is missing.
+#[derive(Debug, PartialEq, Eq)]
+enum StorePolicy {
+    Single,
+    Shared,
+    SaveFirst,
+}
+
+fn store_policy(saved: &Settings, draft: &Settings, account: &str) -> StorePolicy {
+    let current = destinations(saved, account);
+    let next = destinations(draft, account);
+    if !current.is_empty() && current != next {
+        StorePolicy::SaveFirst
+    } else if next.len() > 1 {
+        StorePolicy::Shared
+    } else {
+        StorePolicy::Single
+    }
+}
+
+/// A probe would otherwise send the existing credential to the edited address.
+pub(super) fn probe_needs_save(
+    saved: &Settings,
+    draft: &Settings,
+    voice: VoiceName,
+    speech: bool,
+) -> bool {
+    if saved.provider == draft.provider
+        && saved.voice.provider == draft.voice.provider
+        && saved.meeting.final_pass == draft.meeting.final_pass
+    {
+        return false;
+    }
+    let changed = |account: &str, url: &str| {
+        let current = destinations(saved, account);
+        let target = url.trim().trim_end_matches('/');
+        !current.is_empty() && !current.iter().any(|saved| saved == target)
+    };
+    if speech
+        && speech_address(&draft.provider)
+            .is_some_and(|url| changed(draft.provider.kind.label(), &url))
+    {
+        return true;
+    }
+    match hark_config::resolve_cleanup_provider(&draft.provider, &draft.voice, voice) {
+        CleanupResolution::Resolved(p) => match p.key_source {
+            CleanupKeySource::ReuseSttKey => changed(p.kind.label(), &p.base_url),
+            CleanupKeySource::Account(account) => changed(&account, &p.base_url),
+        },
+        _ => false,
+    }
+}
 
 pub struct KeySection {
     /// Stable modal/widget salt ("stt" / "cleanup"), not the account.
@@ -22,10 +152,14 @@ pub struct KeySection {
 
 impl KeySection {
     pub fn new(id_salt: &'static str, account: &str) -> Self {
+        Self::with_status(id_salt, account, hark_keychain::key_status(account))
+    }
+
+    pub(super) fn with_status(id_salt: &'static str, account: &str, status: KeyStatus) -> Self {
         KeySection {
             id_salt,
             account: account.to_string(),
-            status: hark_keychain::key_status(account),
+            status,
             paste: String::new(),
             notice: None,
             confirm: None,
@@ -57,15 +191,38 @@ impl KeySection {
         &self.status
     }
 
-    /// Render. Returns true when a store or remove changed the keychain.
-    pub fn show(&mut self, ui: &mut Ui) -> bool {
-        self.show_with_link(ui, None)
+    pub(super) fn apply_change(&mut self, change: &KeyChange) {
+        if self.id_salt != change.source && same_account(&self.account, &change.account) {
+            self.status = change.status.clone();
+            self.paste.clear();
+            self.confirm = None;
+            self.notice = None;
+        }
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        saved: &Settings,
+        draft: &Settings,
+    ) -> Option<KeyChange> {
+        self.show_with_link(ui, saved, draft, None)
     }
 
     /// `link` is (text, url) for the provider's key page, drawn on the
     /// status row only until a key is stored (spec A3).
-    pub fn show_with_link(&mut self, ui: &mut Ui, link: Option<(&str, &str)>) -> bool {
+    pub(super) fn show_with_link(
+        &mut self,
+        ui: &mut Ui,
+        saved: &Settings,
+        draft: &Settings,
+        link: Option<(&str, &str)>,
+    ) -> Option<KeyChange> {
         let mut changed = false;
+        if hark_keychain::is_storage_account(&self.account) {
+            crate::ui::widgets::inline_error(ui, "This account is reserved for encrypted storage. Choose a different keychain account.");
+            return None;
+        }
 
         // Which provider this key is for, in its hue. On a row of its own: a
         // hue never shares a row with the status glyph below it.
@@ -82,36 +239,57 @@ impl KeySection {
             }
         });
 
-        ui.horizontal(|ui| {
-            let response = ui.add(
-                TextEdit::singleline(&mut self.paste)
-                    .password(true)
-                    .hint_text("Paste API key")
-                    .desired_width(280.0),
+        let policy = store_policy(saved, draft, &self.account);
+        if policy == StorePolicy::SaveFirst {
+            self.paste.clear();
+            crate::ui::widgets::inline_error(
+                ui,
+                if self.stored() {
+                    "Saving will reuse this key at the new address. For a different key, use a separate cleanup account or remove the old key before saving."
+                } else {
+                    "Choose Save changes to apply the new address before storing or testing its key. You can also use a separate cleanup account."
+                },
             );
-            let entered = response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            let has_input = !self.paste.trim().is_empty();
-            let store = ui
-                .add_enabled(has_input, egui::Button::new("Store"))
-                .clicked();
-            if (store || entered) && has_input {
-                match hark_keychain::store_key(&self.account, &self.paste) {
-                    Ok(()) => {
-                        self.notice = Some(Ok("Key stored".to_string()));
-                        changed = true;
+        } else if policy == StorePolicy::Shared {
+            crate::ui::widgets::inline_error(ui, "This key will go to multiple addresses. Use a separate cleanup account if they need different keys.");
+        }
+        ui.horizontal_wrapped(|ui| {
+            if policy != StorePolicy::SaveFirst {
+                let response = ui.add(
+                    TextEdit::singleline(&mut self.paste)
+                        .password(true)
+                        .hint_text("Paste API key")
+                        .desired_width(280.0),
+                );
+                let shared = policy == StorePolicy::Shared;
+                let entered =
+                    !shared && response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let has_input = !self.paste.trim().is_empty();
+                let store = ui
+                    .add_enabled(
+                        has_input,
+                        egui::Button::new(if shared { "Store for all" } else { "Store" }),
+                    )
+                    .clicked();
+                if (store || entered) && has_input {
+                    match hark_keychain::store_key(&self.account, &self.paste) {
+                        Ok(()) => {
+                            self.notice = Some(Ok("Key stored".to_string()));
+                            changed = true;
+                        }
+                        Err(e) => self.notice = Some(Err(e.to_string())),
                     }
-                    Err(e) => self.notice = Some(Err(e.to_string())),
+                    // The paste buffer never outlives the store attempt.
+                    self.paste.clear();
+                    self.refresh();
                 }
-                // The paste buffer never outlives the store attempt.
-                self.paste.clear();
-                self.refresh();
             }
             if self.stored() && ui.button("Remove").clicked() {
                 self.confirm = Some(Confirm::new(
                     "Remove key?",
                     format!(
                         "Hark forgets the \"{}\" key stored in the OS keychain. \
-                         Dictation stops until a new key is stored.",
+                         All features using this key will lose access.",
                         self.account
                     ),
                     "Remove key",
@@ -143,6 +321,7 @@ impl KeySection {
                 Some(true) => {
                     match hark_keychain::delete_key(&self.account) {
                         Ok(()) => {
+                            self.paste.clear();
                             self.notice = Some(Ok("Key removed".to_string()));
                             changed = true;
                         }
@@ -155,7 +334,11 @@ impl KeySection {
                 None => {}
             }
         }
-        changed
+        changed.then(|| KeyChange {
+            account: self.account.clone(),
+            status: self.status.clone(),
+            source: self.id_salt,
+        })
     }
 }
 
@@ -188,6 +371,112 @@ fn status_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cleanup_gateway_change_blocks_every_editor_for_its_account() {
+        let saved = Settings::from_toml(
+            "[provider]\nkind='gemini'\n[meeting]\nfinal_pass='gemini'\n\
+             [voice.provider]\nkind='openai-compatible'\nkey_account='gemini'\nbase_url='https://a.example/v1'",
+        )
+        .unwrap();
+        let mut draft = saved.clone();
+        draft.voice.provider.as_mut().unwrap().base_url = Some("https://b.example/v1".into());
+        assert!(probe_needs_save(&saved, &draft, VoiceName::Clean, true));
+        assert!(probe_needs_save(&saved, &draft, VoiceName::Clean, false));
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for source in ["stt", "cleanup", "meetings-gemini"] {
+            let mut key = KeySection::with_status(source, "gemini", KeyStatus::Stored);
+            key.paste = "new value".into();
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                assert!(key.show(ui, &saved, &draft).is_none());
+            });
+            frame.textures_delta.clear();
+            let labels: Vec<_> = frame
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(key.paste.is_empty());
+            assert!(!labels.iter().any(|s| s.starts_with("Store")));
+            assert!(labels.contains(&"Remove"));
+        }
+        assert_eq!(store_policy(&draft, &draft, "gemini"), StorePolicy::Shared);
+    }
+
+    #[test]
+    fn first_setup_and_safe_edits_allow_key_storage() {
+        let saved = Settings::default();
+        let mut draft = Settings::from_toml(
+            "[provider]\nkind='openai-compatible'\nbase_url='https://gateway.example/v1'",
+        )
+        .unwrap();
+        let account = draft.provider.kind.label();
+        assert_eq!(store_policy(&saved, &draft, account), StorePolicy::Single);
+        let saved = draft.clone();
+        draft.provider.model = Some("other-model".to_owned());
+        draft.provider.base_url = Some("https://gateway.example/v1/".to_owned());
+        assert_eq!(store_policy(&saved, &draft, account), StorePolicy::Single);
+        draft.provider.base_url = Some("https://gateway.example/other".to_owned());
+        assert_eq!(
+            store_policy(&saved, &draft, account),
+            StorePolicy::SaveFirst
+        );
+        assert!(probe_needs_save(&saved, &draft, VoiceName::Verbatim, true));
+        assert_eq!(
+            store_policy(&saved, &draft, "separate"),
+            StorePolicy::Single
+        );
+    }
+
+    #[test]
+    fn gemini_live_stays_fixed_while_inherited_chat_can_move() {
+        let saved = Settings::from_toml("[provider]\nkind='gemini'").unwrap();
+        let mut draft = saved.clone();
+        draft.provider.base_url = saved.provider.resolved_base_url();
+        assert_eq!(store_policy(&saved, &draft, "gemini"), StorePolicy::Single);
+        draft.provider.base_url = Some("https://gateway.example/v1".into());
+        assert_eq!(
+            store_policy(&saved, &draft, "gemini"),
+            StorePolicy::SaveFirst
+        );
+        assert!(!probe_needs_save(&saved, &draft, VoiceName::Verbatim, true));
+        assert!(probe_needs_save(&saved, &draft, VoiceName::Clean, false));
+        // The same account name may instead belong only to a saved gateway.
+        let alias = Settings::from_toml(
+            "[voice.provider]\nkind='openai-compatible'\nkey_account='gemini'\nbase_url='https://gateway.example/v1'",
+        ).unwrap();
+        assert!(probe_needs_save(&alias, &draft, VoiceName::Verbatim, true));
+    }
+
+    #[test]
+    fn a_meeting_key_removal_reaches_shared_editors_and_only_affected_pipelines() {
+        for account in ["deepgram", "gemini"] {
+            let mut editor = KeySection::with_status("stt", account, KeyStatus::Stored);
+            editor.paste = "stale input".into();
+            editor.notice = Some(Ok("Key stored".into()));
+            editor.confirm = Some(Confirm::new("Remove?", String::new(), "Remove"));
+            let removed = KeyChange {
+                account: account.into(),
+                status: KeyStatus::Missing,
+                source: "meetings",
+            };
+            editor.apply_change(&removed);
+            assert!(!editor.stored());
+            assert!(editor.paste.is_empty() && editor.confirm.is_none() && editor.notice.is_none());
+            let mut saved = Settings::from_toml(&format!("[provider]\nkind='{account}'")).unwrap();
+            assert!(removed.affects_pipeline(&saved));
+            saved.provider.kind = ProviderKind::Openai;
+            assert!(!removed.affects_pipeline(&saved));
+            let mut chat = super::super::cleanup::default_provider(ProviderKind::Openai);
+            chat.key_account = Some(account.into());
+            saved.voice.provider = Some(chat);
+            assert!(removed.affects_pipeline(&saved));
+        }
+    }
 
     #[test]
     fn status_lines_name_the_account_and_never_leak_key_material() {

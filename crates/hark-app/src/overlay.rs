@@ -7,9 +7,8 @@
 //! (which runs even while Hark's main window is hidden in the tray, unlike
 //! `ui`), so the overlay works during normal daemon operation.
 //!
-//! **It is ONE window for the life of the pipeline, shown and hidden — never a
-//! window per dictation.** It used to be the latter, keyed on a per-dictation
-//! viewport id, and that cost us both of the bugs this design exists to avoid:
+//! On Windows, macOS and X11, keep one window for the life of the pipeline.
+//! Creating a window per dictation caused two problems:
 //!
 //! 1. *A crash.* A new viewport is a new OS window and a new `wgpu::Surface`,
 //!    created and destroyed on **every dictation** — dozens an hour in real
@@ -30,6 +29,10 @@
 //! there. A window with no repaint scheduled simply sleeps, so an idle overlay
 //! costs nothing.
 //!
+//! Native Wayland cannot hide or position a winit window. There we register
+//! only while feedback is visible, with an empty input region even before
+//! the parent gets its next chance to retire the viewport.
+//!
 //! **The parent cannot be relied on to be awake, so this window still takes
 //! itself off screen.** While the pill animates the parent may not get a pass
 //! for seconds: a visible window is painted only when the OS delivers a paint,
@@ -46,13 +49,10 @@
 //! wrong does not look like a bug — the pill is created and painted as usual,
 //! just at coordinates no monitor covers.
 //!
-//! The window is transparent and never takes focus: Hark injects text into
-//! whatever app is focused, so the overlay must not steal that focus.
-//! `with_active(false)` (never activate) and `with_taskbar(false)` handle
-//! that, and are validated on real Windows/macOS/Linux hardware, not on this
-//! build-only machine.
+//! Hark injects into the focused app. Request a nonactivating window and
+//! disable the pill for this session if a Wayland compositor focuses it.
 //!
-//! It deliberately does NOT set `with_mouse_passthrough`. On Windows winit
+//! Only native Wayland sets `with_mouse_passthrough`. On Windows winit
 //! implements passthrough by adding `WS_EX_LAYERED` to the window, and a
 //! layered window is composited by DWM from a redirection bitmap that our
 //! hardware surface never fills with per-pixel alpha — so the transparent area
@@ -75,9 +75,13 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 mod feedback;
 mod paint;
+#[cfg(target_os = "linux")]
+mod wayland;
 pub use feedback::Feedback;
 #[cfg(windows)]
 pub(crate) use paint::{find_window, raise};
+#[cfg(target_os = "linux")]
+pub(crate) use wayland::init_display;
 
 const TITLE: &str = "Hark recording";
 // Window lookup runs every frame. Encode the title only once.
@@ -96,17 +100,13 @@ const WINDOW: egui::Vec2 = theme::OVERLAY_SIZE;
 #[cfg(not(target_os = "macos"))]
 const BOTTOM_MARGIN_FRAC: f32 = 0.09;
 
-/// The overlay's viewport id. One window for the life of the pipeline, so this
-/// is a constant — see the module docs for what keying it per dictation cost.
+/// The event pump and the parent must always address the same viewport.
 pub fn viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("hark_recording_overlay")
 }
 
-/// Register (or keep alive) the overlay viewport for this frame. Call it on
-/// every parent pass while the pipeline is live, whether or not a dictation is
-/// running: egui retires a deferred viewport at the end of the first parent
-/// pass that stops registering it, and this window is meant to outlive
-/// individual dictations. Visibility is `paint`'s business, not registration's.
+/// Called on every parent pass while the pipeline is live. Skipping registration
+/// retires the deferred viewport at the end of the parent pass.
 ///
 /// `recording` is the pipeline's live capture flag, which `paint` uses both to
 /// reveal the pill and to take it off screen without waiting for a parent pass
@@ -122,6 +122,21 @@ pub fn register(
     monitor: Option<egui::Vec2>,
 ) {
     let id = viewport_id();
+    #[cfg(target_os = "linux")]
+    let wayland = match wayland::status(ctx) {
+        None => false,
+        Some(wayland::Status::Suppressed) => return,
+        Some(wayland::Status::Passive) => {
+            if feedback.state(recording.load(std::sync::atomic::Ordering::Relaxed))
+                == feedback::State::Hidden
+            {
+                return;
+            }
+            true
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
     #[cfg(target_os = "macos")]
     {
         let visible = feedback.state(recording.load(std::sync::atomic::Ordering::Relaxed))
@@ -147,29 +162,26 @@ pub fn register(
         .with_resizable(false)
         .with_always_on_top()
         .with_taskbar(false)
-        // Created hidden, and left that way in the builder for the life of the
-        // window: `paint` drives visibility with explicit viewport commands
-        // instead. egui diffs this builder against the stored one each pass and
-        // emits commands only for what changed, so a value that never changes
-        // never fights the commands. Being born hidden is what lets the window
-        // be placed, stripped and clipped before anyone can see it.
-        .with_visible(false)
+        // Persistent windows start hidden for placement and shaping. Keep the
+        // builder constant so its diff never fights paint's visibility commands.
+        .with_visible(wayland)
         // Never take focus: injection targets the previously focused app.
-        // (No `with_mouse_passthrough`: on Windows it forces a layered window
-        // that breaks per-pixel transparency — see the module docs.)
         .with_active(false);
 
     // Windows places the pill itself, from the real work area of the monitor
     // the user is on (`place`); a creation-time guess would only put it
     // somewhere wrong until the first paint moves it.
     #[cfg(not(any(windows, target_os = "macos")))]
-    let builder = match monitor {
-        Some(monitor) => builder.with_position(bottom_centre(monitor)),
-        None => builder,
+    let builder = if wayland {
+        builder.with_mouse_passthrough(true)
+    } else if let Some(monitor) = monitor {
+        builder.with_position(bottom_centre(monitor))
+    } else {
+        builder
     };
 
     ctx.show_viewport_deferred(id, builder, move |ui, _class| {
-        paint::paint(ui, &meter, &recording, &feedback, monitor);
+        paint::paint(ui, &meter, &recording, &feedback, monitor, wayland);
     });
 }
 

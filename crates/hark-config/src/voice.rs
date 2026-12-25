@@ -5,8 +5,12 @@
 //! warning the pipeline logs at startup. The default configuration
 //! (Deepgram STT + Clean voice) must work out of the box.
 
+use crate::groq_migration::GROQ_BASE_URL;
+use crate::provider::{GEMINI_REST_BASE_URL, OPENAI_BASE_URL};
 use crate::{ConfigError, Provider, ProviderKind};
 use serde::{Deserialize, Serialize};
+
+const GEMINI_CHAT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
 
 /// Which voice rewrites the transcript before injection. `Verbatim` never
 /// makes a cleanup call at all.
@@ -92,7 +96,7 @@ pub struct VoiceProvider {
     /// Defaults per kind; required (validated) for `openai-compatible`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
-    /// Defaults to the model for this provider.
+    /// Defaults to the preset model, or the server's default if it supports one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Serialized into the request only when present; the openai preset
@@ -100,7 +104,7 @@ pub struct VoiceProvider {
     /// temperature. Gemini preset: 0.2.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
-    /// OpenAI reasoning models only; openai preset "none", others unset.
+    /// Optional model-specific override. Only OpenAI's Luna gets a preset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     /// Keychain account override for the edge where two distinct
@@ -119,8 +123,8 @@ fn default_chat_model(kind: ProviderKind) -> &'static str {
         // the cheapest fast model that can follow the voice prompt is the
         // right tool. Measured 554 ms for a one-sentence rewrite (2026-09-17).
         ProviderKind::Gemini => "gemini-3.5-flash-lite",
-        // Validation guarantees explicit config for openai-compatible and
-        // rejects deepgram outright; empty keeps the function total.
+        // Some compatible servers select a model for an empty ID. The
+        // resolver checks endpoints known to require an explicit model.
         ProviderKind::OpenaiCompatible | ProviderKind::Deepgram => "",
     }
 }
@@ -132,25 +136,24 @@ fn preset_temperature(kind: ProviderKind) -> Option<f32> {
     }
 }
 
-fn preset_reasoning_effort(kind: ProviderKind) -> Option<&'static str> {
-    match kind {
-        // gpt-6-luna has no "minimal"; a short rewrite needs no reasoning.
-        ProviderKind::Openai => Some("none"),
+fn preset_reasoning_effort(kind: ProviderKind, model: &str) -> Option<&'static str> {
+    match (kind, model) {
+        // "none" is valid for Luna but not for every OpenAI model. Let
+        // other pins and gateway aliases use their own defaults.
+        (ProviderKind::Openai, "gpt-6-luna") => Some("none"),
         _ => None,
     }
 }
 
 /// The per-kind default chat base URL. Shared by [`VoiceProvider`] and the
 /// inherit path in [`resolve_cleanup_provider`], so the two cannot drift.
-fn voice_default_base_url(kind: ProviderKind) -> Option<String> {
+fn voice_default_base_url(kind: ProviderKind) -> Option<&'static str> {
     match kind {
-        ProviderKind::Openai => Some("https://api.openai.com/v1".to_string()),
+        ProviderKind::Openai => Some(OPENAI_BASE_URL),
         // Gemini publishes an OpenAI-compatible chat endpoint, so the same
         // adapter reaches it unchanged -- note the `/openai` suffix, which
         // the STT base URL does not carry.
-        ProviderKind::Gemini => {
-            Some("https://generativelanguage.googleapis.com/v1beta/openai".to_string())
-        }
+        ProviderKind::Gemini => Some(GEMINI_CHAT_BASE_URL),
         // Deepgram does not speak the OpenAI chat contract hark-voice is
         // built on, so it cannot host a cleanup pass on its own key.
         ProviderKind::OpenaiCompatible | ProviderKind::Deepgram => None,
@@ -160,17 +163,38 @@ fn voice_default_base_url(kind: ProviderKind) -> Option<String> {
 impl VoiceProvider {
     /// The effective base URL: explicit value, else the kind's default.
     pub fn resolved_base_url(&self) -> Option<String> {
-        if let Some(url) = &self.base_url {
-            return Some(url.clone());
-        }
-        voice_default_base_url(self.kind)
+        self.base_url
+            .as_deref()
+            .or_else(|| voice_default_base_url(self.kind))
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+            .map(str::to_owned)
+    }
+
+    fn chat_model(&self) -> &str {
+        self.model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .unwrap_or_else(|| default_chat_model(self.kind))
     }
 
     /// The effective model: explicit value, else the kind's default.
     pub fn resolved_model(&self) -> String {
-        self.model
-            .clone()
-            .unwrap_or_else(|| default_chat_model(self.kind).to_string())
+        self.chat_model().to_owned()
+    }
+
+    /// Known chat endpoints that require a model even when configured as
+    /// OpenAI-compatible. Preserve the empty-ID convention of custom servers.
+    pub fn missing_required_model(&self) -> bool {
+        self.kind == ProviderKind::OpenaiCompatible
+            && self.chat_model().is_empty()
+            && self.base_url.as_deref().is_some_and(|url| {
+                let base = url.trim().trim_end_matches('/');
+                [OPENAI_BASE_URL, GEMINI_CHAT_BASE_URL, GROQ_BASE_URL]
+                    .iter()
+                    .any(|known| base.eq_ignore_ascii_case(known))
+            })
     }
 
     /// Explicit temperature wins; otherwise the kind's preset.
@@ -178,11 +202,14 @@ impl VoiceProvider {
         self.temperature.or_else(|| preset_temperature(self.kind))
     }
 
-    /// Explicit effort wins; otherwise the kind's preset.
+    /// Explicit effort wins; otherwise use the selected model's preset.
     pub fn resolved_reasoning_effort(&self) -> Option<String> {
         self.reasoning_effort
-            .clone()
-            .or_else(|| preset_reasoning_effort(self.kind).map(str::to_string))
+            .as_deref()
+            .map(str::trim)
+            .filter(|effort| !effort.is_empty())
+            .or_else(|| preset_reasoning_effort(self.kind, self.chat_model()))
+            .map(str::to_owned)
     }
 }
 
@@ -261,8 +288,8 @@ pub enum CleanupResolution {
 /// 1. Effective voice Verbatim: no provider, no warning.
 /// 2. Explicit `[voice.provider]` wins; its key account is `key_account`
 ///    when set, else the kind's label.
-/// 3. Absent: an openai/gemini STT provider is inherited (same kind, same
-///    resolved base_url, the kind's default chat model and presets) and the
+/// 3. Absent: an openai/gemini STT provider is inherited (same kind, chat
+///    URL or gateway override, default chat model and presets) and the
 ///    already-resolved STT key is reused. An openai-compatible STT endpoint
 ///    is NOT inherited: speaking /audio/transcriptions does not imply
 ///    /chat/completions.
@@ -281,11 +308,19 @@ pub fn resolve_cleanup_provider(
         let Some(base_url) = p.resolved_base_url() else {
             return CleanupResolution::VerbatimWithWarning {
                 reason: format!(
-                    "voice.provider \"{}\" has no usable base_url; running verbatim",
+                    "Set a base URL for the \"{}\" cleanup provider in Settings.",
                     p.kind.label()
                 ),
             };
         };
+        // Keep old settings loadable even when optional cleanup cannot run.
+        if p.missing_required_model() {
+            return CleanupResolution::VerbatimWithWarning {
+                reason: "This endpoint requires a chat model. \
+                         Set one under Cleanup provider in Settings."
+                    .into(),
+            };
+        }
         let account = p
             .key_account
             .clone()
@@ -304,30 +339,31 @@ pub fn resolve_cleanup_provider(
         // OpenAI with Live transcribe on is still OpenAI here: the realtime
         // model hands back a verbatim transcript, and gpt-6-luna cleans it.
         ProviderKind::Openai | ProviderKind::Gemini => {
+            let model = default_chat_model(stt.kind);
+            // Earlier Settings showed the Gemini REST URL as the speech
+            // default. A saved copy needs the chat suffix just like an
+            // unset URL. Keep all actual gateway overrides intact.
+            let base_url = stt.base_url.as_deref().filter(|url| {
+                let base = url.trim().trim_end_matches('/');
+                stt.kind != ProviderKind::Gemini || !base.eq_ignore_ascii_case(GEMINI_REST_BASE_URL)
+            });
             CleanupResolution::Resolved(ResolvedCleanupProvider {
                 kind: stt.kind,
-                // An explicit STT base_url is a deliberate override (a proxy,
-                // a gateway) and cleanup must follow it. Only the *default*
-                // falls back to the per-kind chat URL, which matters for
-                // Gemini: its chat endpoint lives under a different path from
-                // its transcription API, so reusing the STT default would
-                // POST /chat/completions to the wrong place.
-                base_url: stt.base_url.clone().unwrap_or_else(|| {
-                    voice_default_base_url(stt.kind)
-                        .expect("openai/gemini always resolve a chat base URL")
-                }),
-                model: default_chat_model(stt.kind).to_string(),
+                base_url: base_url
+                    .or_else(|| voice_default_base_url(stt.kind))
+                    .expect("openai/gemini always resolve a chat base URL")
+                    .to_owned(),
+                model: model.to_owned(),
                 temperature: preset_temperature(stt.kind),
-                reasoning_effort: preset_reasoning_effort(stt.kind).map(str::to_string),
+                reasoning_effort: preset_reasoning_effort(stt.kind, model).map(str::to_owned),
                 key_source: CleanupKeySource::ReuseSttKey,
             })
         }
         ProviderKind::Deepgram | ProviderKind::OpenaiCompatible => {
             CleanupResolution::VerbatimWithWarning {
                 reason: format!(
-                    "a non-verbatim voice is configured but the \"{}\" STT provider cannot \
-                     be inherited for chat cleanup and no [voice.provider] is set; \
-                     running verbatim",
+                    "Hark has no chat preset for the \"{}\" speech provider. \
+                     Choose a cleanup provider in Settings.",
                     stt.kind.label()
                 ),
             }
@@ -344,6 +380,13 @@ mod tests {
         resolve_cleanup_provider(&s.provider, &s.voice, s.voice.default)
     }
 
+    fn resolved(s: &Settings) -> ResolvedCleanupProvider {
+        match resolve(s) {
+            CleanupResolution::Resolved(p) => p,
+            other => panic!("expected Resolved, got {other:?}"),
+        }
+    }
+
     #[test]
     fn default_config_degrades_to_verbatim_with_warning() {
         // Default config is Deepgram STT + Clean voice: must load fine and
@@ -355,7 +398,8 @@ mod tests {
         match resolve(&s) {
             CleanupResolution::VerbatimWithWarning { reason } => {
                 assert!(reason.contains("deepgram"));
-                assert!(reason.contains("running verbatim"));
+                assert!(reason.contains("cleanup provider"));
+                assert!(reason.ends_with('.'));
             }
             other => panic!("expected VerbatimWithWarning, got {other:?}"),
         }
@@ -442,6 +486,28 @@ mod tests {
     }
 
     #[test]
+    fn inherited_gemini_cleanup_corrects_only_the_old_rest_hint() {
+        let mut s = Settings::from_toml("[provider]\nkind = \"gemini\"").unwrap();
+        let default = resolved(&s);
+        for url in [
+            GEMINI_REST_BASE_URL.to_owned(),
+            format!("{GEMINI_REST_BASE_URL}/"),
+        ] {
+            s.provider.base_url = Some(url);
+            assert_eq!(resolved(&s), default);
+        }
+        for url in [GEMINI_CHAT_BASE_URL, "https://gateway.example/v1beta"] {
+            s.provider.base_url = Some(url.to_owned());
+            assert_eq!(resolved(&s).base_url, url);
+        }
+        let explicit = Settings::from_toml(&format!(
+            "[voice.provider]\nkind = \"gemini\"\nbase_url = \"{GEMINI_REST_BASE_URL}\""
+        ))
+        .unwrap();
+        assert_eq!(resolved(&explicit).base_url, GEMINI_REST_BASE_URL);
+    }
+
+    #[test]
     fn verbatim_voice_never_resolves_a_provider() {
         // Even with a perfectly good explicit provider table.
         let s = Settings::from_toml(
@@ -501,10 +567,51 @@ mod tests {
             CleanupResolution::Resolved(p) => {
                 assert_eq!(p.model, "gpt-4.1-mini");
                 assert_eq!(p.temperature, Some(0.5));
-                // Unset fields still take the kind's preset.
-                assert_eq!(p.reasoning_effort.as_deref(), Some("none"));
+                assert_eq!(p.reasoning_effort, None);
             }
             other => panic!("expected Resolved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn openai_effort_follows_the_model_and_respects_explicit_overrides() {
+        let mut s = Settings::from_toml("[voice.provider]\nkind = \"openai\"").unwrap();
+        for (model, preset) in [
+            ("gpt-5-mini", None),
+            ("gpt-5-mini-2025-08-07", None),
+            ("gateway-model", None),
+            ("gpt-6-luna", Some("none")),
+        ] {
+            s.voice.provider.as_mut().unwrap().model = Some(model.into());
+            let p = resolved(&s);
+            assert_eq!(p.model, model);
+            assert_eq!(p.reasoning_effort.as_deref(), preset, "{model}");
+        }
+        s.voice.provider.as_mut().unwrap().reasoning_effort = Some("low".into());
+        assert_eq!(resolved(&s).reasoning_effort.as_deref(), Some("low"));
+    }
+
+    #[test]
+    fn known_compatible_endpoints_require_a_model_without_breaking_settings_load() {
+        for url in [
+            "https://API.OPENAI.COM/v1/",
+            GEMINI_CHAT_BASE_URL,
+            GROQ_BASE_URL,
+        ] {
+            let mut s = Settings::from_toml(&format!(
+                "[voice.provider]\nkind = \"openai-compatible\"\nbase_url = \"{url}\""
+            ))
+            .unwrap();
+            for model in [None, Some("   ".into())] {
+                s.voice.provider.as_mut().unwrap().model = model;
+                let CleanupResolution::VerbatimWithWarning { reason } = resolve(&s) else {
+                    panic!("a model is required for {url}");
+                };
+                assert!(reason.contains("chat model"));
+                assert!(!reason.contains(url));
+            }
+            s.voice.provider.as_mut().unwrap().model = Some("chat-pin".into());
+            assert_eq!(resolved(&s).model, "chat-pin");
         }
     }
 

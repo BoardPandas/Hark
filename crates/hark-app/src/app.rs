@@ -6,7 +6,7 @@
 
 use crate::meeting::{MeetingController, MeetingStatus};
 use crate::meeting_prompt::{PromptWindow, Reply};
-use crate::pipeline::{PipelineController, PipelineStatus};
+use crate::pipeline::{KeyIssue, PipelineController, PipelineStatus};
 use crate::ui::history::HistoryPage;
 use crate::ui::home::HomePage;
 use crate::ui::invocations::InvocationsPage;
@@ -74,6 +74,8 @@ impl HarkApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         theme::apply(&cc.egui_ctx);
         install_gpu_diagnostics(cc);
+        #[cfg(target_os = "linux")]
+        crate::overlay::init_display(cc);
 
         let (settings, load_error) = load_settings();
         let (storage, storage_error) = open_storage(&cc.egui_ctx);
@@ -111,7 +113,7 @@ impl HarkApp {
         let onboarding = matches!(
             pipeline.status(),
             PipelineStatus::Stopped {
-                key_related: true,
+                key_issue: Some(KeyIssue::Missing),
                 ..
             }
         );
@@ -308,19 +310,6 @@ impl HarkApp {
         }
     }
 
-    /// Open History on a second launch so the user can see what Hark captured.
-    fn handle_activations(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.activations else { return };
-        // Drain fully: several impatient clicks collapse into one show, and
-        // leaving any queued would re-show the window on later frames.
-        if rx.try_iter().count() == 0 {
-            return;
-        }
-        log::info!("activated by a second launch; showing the window");
-        self.page = pages::Page::History;
-        show_window(ctx);
-    }
-
     /// A close that hides the window also cancels shortcut capture.
     fn handle_close(&mut self, ctx: &egui::Context) {
         if self
@@ -430,8 +419,29 @@ pub(crate) fn wake_ui(ctx: &egui::Context) {
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 
+/// A second launch changes pages before the shell can observe navigation.
+/// Release the shortcut recorder here just as we would on a sidebar click.
+fn handle_activations(
+    ctx: &egui::Context,
+    rx: &Receiver<()>,
+    page: &mut pages::Page,
+    leave_settings: impl FnOnce(),
+) {
+    // Drain fully so several clicks collapse into one show.
+    if rx.try_iter().count() == 0 {
+        return;
+    }
+    log::info!("activated by a second launch; showing the window");
+    if *page == pages::Page::Settings {
+        leave_settings();
+    }
+    *page = pages::Page::History;
+    show_window(ctx);
+}
+
 fn show_window(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     window_behavior::set_shown(ctx, true);
 }
@@ -519,7 +529,11 @@ impl eframe::App for HarkApp {
         self.views.settings.poll();
         self.updater.poll();
         self.handle_tray_actions(ctx);
-        self.handle_activations(ctx);
+        if let Some(rx) = &self.activations {
+            handle_activations(ctx, rx, &mut self.page, || {
+                self.views.settings.leave(&mut self.pipeline);
+            });
+        }
         self.handle_close(ctx);
         self.show_recording_overlay(ctx);
         let meeting_tray = self.meeting_tray();
@@ -565,5 +579,41 @@ impl eframe::App for HarkApp {
         if self.views.settings.take_close_request() {
             self.window_behavior.quit(ui.ctx());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{ViewportCommand, ViewportId};
+
+    #[test]
+    fn second_launch_leaves_settings_and_restores_the_window_before_focus() {
+        let ctx = egui::Context::default();
+        ctx.options_mut(|options| options.sync_window_theme = false);
+        let (tx, rx) = mpsc::channel();
+        let mut page = pages::Page::Settings;
+        let mut leaves = 0;
+        handle_activations(&ctx, &rx, &mut page, || leaves += 1);
+        assert!(page == pages::Page::Settings);
+        assert_eq!(leaves, 0);
+
+        tx.send(()).unwrap();
+        tx.send(()).unwrap();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            handle_activations(ui.ctx(), &rx, &mut page, || leaves += 1);
+        });
+        output.textures_delta.clear();
+        assert_eq!(leaves, 1);
+        assert!(page == pages::Page::History);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(
+            output.viewport_output[&ViewportId::ROOT].commands,
+            [
+                ViewportCommand::Visible(true),
+                ViewportCommand::Minimized(false),
+                ViewportCommand::Focus,
+            ]
+        );
     }
 }

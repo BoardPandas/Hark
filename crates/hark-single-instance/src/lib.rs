@@ -429,11 +429,10 @@ mod imp {
 mod imp {
     use super::Error;
     use std::fs::{File, OpenOptions};
+    use std::io::{self, PipeReader, PipeWriter};
     use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
     use std::thread::JoinHandle;
 
     const LOCK_FILE: &str = "instance.lock";
@@ -526,18 +525,17 @@ mod imp {
         }
     }
 
-    /// `Drop` tries to wake the blocking `accept` by connecting to the
-    /// socket, then joins the thread before unlinking the path.
+    /// Closing the only pipe writer wakes the listener even if the public
+    /// socket was unlinked or the process has no file descriptors left.
     pub(super) struct Listener {
         path: PathBuf,
-        stopping: Arc<AtomicBool>,
+        stop: Option<PipeWriter>,
         thread: Option<JoinHandle<()>>,
     }
 
     impl Drop for Listener {
         fn drop(&mut self) {
-            self.stopping.store(true, Ordering::SeqCst);
-            let _ = UnixStream::connect(&self.path);
+            drop(self.stop.take());
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
@@ -552,7 +550,7 @@ mod imp {
         listen_at(&dir.join(ACTIVATION_SOCKET), on_activate)
     }
 
-    fn listen_at(path: &Path, mut on_activate: Box<dyn FnMut() + Send>) -> Result<Listener, Error> {
+    fn listen_at(path: &Path, on_activate: Box<dyn FnMut() + Send>) -> Result<Listener, Error> {
         let err = |source| Error::ActivationSocket {
             path: path.to_path_buf(),
             source,
@@ -560,35 +558,66 @@ mod imp {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(err)?;
         }
+        let (shutdown, stop) = io::pipe().map_err(err)?;
         // A socket left by a crashed instance would fail `bind` with EADDRINUSE
         // forever. Removing it is safe here and only here: the caller holds the
         // single-instance lock, so no live Hark is listening on it.
         let _ = std::fs::remove_file(path);
         let listener = UnixListener::bind(path).map_err(err)?;
+        // Readiness can go stale before accept. Never block outside poll.
+        listener.set_nonblocking(true).map_err(err)?;
 
-        let stopping = Arc::new(AtomicBool::new(false));
-        let thread_stopping = Arc::clone(&stopping);
         let thread = std::thread::Builder::new()
             .name("hark-activation".into())
-            .spawn(move || {
-                for stream in listener.incoming() {
-                    if thread_stopping.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    // One connection is one activation; the peer sends nothing,
-                    // so there is no payload to read.
-                    if stream.is_ok() {
-                        on_activate();
-                    }
-                }
-            })
+            .spawn(move || run_listener(&listener, &shutdown, on_activate, wait))
             .map_err(|_| Error::NoListener)?;
 
         Ok(Listener {
             path: path.to_path_buf(),
-            stopping,
+            stop: Some(stop),
             thread: Some(thread),
         })
+    }
+
+    fn run_listener(
+        listener: &UnixListener,
+        shutdown: &PipeReader,
+        mut on_activate: impl FnMut(),
+        mut wait: impl FnMut(&mut [libc::pollfd], i32) -> bool,
+    ) {
+        let mut fds = [shutdown.as_raw_fd(), listener.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
+        while wait(&mut fds, -1) {
+            if listener.accept().is_ok() {
+                // One connection is one activation. The peer sends no payload.
+                on_activate();
+            } else if !wait(&mut fds[..1], 100) {
+                // EMFILE can leave the listener continuously readable. Watch
+                // only the shutdown pipe during the retry delay.
+                return;
+            }
+        }
+    }
+
+    /// Proceed on socket readiness or retry timeout. Shutdown takes priority
+    /// over pending connections, and a broken poll must not spin the thread.
+    fn wait(fds: &mut [libc::pollfd], timeout_ms: i32) -> bool {
+        loop {
+            // SAFETY: poll borrows this writable slice for the call, and the
+            // listener thread owns both descriptors for the entire loop.
+            let ready =
+                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+            if ready >= 0 {
+                return ready == 0
+                    || matches!(fds, [stop, socket] if stop.revents == 0 && socket.revents & libc::POLLIN != 0);
+            }
+            if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                return false;
+            }
+        }
     }
 
     pub(super) fn signal() -> Result<bool, Error> {
@@ -663,6 +692,51 @@ mod imp {
             drop(listener);
             assert!(!path.exists(), "Drop must unlink the socket");
             assert!(!signal_at(&path), "a dropped listener answers nothing");
+        }
+
+        #[test]
+        fn shutdown_does_not_require_the_socket_path() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(ACTIVATION_SOCKET);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let listener = listen_at(&path, Box::new(move || tx.send(()).unwrap())).unwrap();
+            assert!(signal_at(&path));
+            wait_for(&rx, 1);
+            std::fs::remove_file(&path).unwrap();
+
+            let (done, joined) = std::sync::mpsc::channel();
+            let dropper = std::thread::spawn(move || {
+                drop(listener);
+                done.send(()).unwrap();
+            });
+            wait_for(&joined, 1);
+            dropper.join().unwrap();
+            assert!(
+                rx.try_recv().is_err(),
+                "shutdown must not trigger activation"
+            );
+        }
+
+        #[test]
+        fn repeated_accept_errors_wait_for_shutdown_between_attempts() {
+            let dir = tempfile::tempdir().unwrap();
+            let listener = UnixListener::bind(dir.path().join(ACTIVATION_SOCKET)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let (shutdown, _stop) = io::pipe().unwrap();
+            // Simulate persistent readiness with no pending client. Each real
+            // nonblocking accept fails, and the fake poll records the waits.
+            let mut waits = Vec::new();
+            run_listener(
+                &listener,
+                &shutdown,
+                || panic!("failed accepts must not activate"),
+                |fds, timeout| {
+                    assert_eq!(fds[0].fd, shutdown.as_raw_fd());
+                    waits.push((fds.len(), timeout));
+                    waits.len() < 4
+                },
+            );
+            assert_eq!(waits, [(2, -1), (1, 100), (2, -1), (1, 100)]);
         }
 
         #[test]

@@ -36,7 +36,39 @@ pub enum PipelineStatus {
     /// cannot hear them. Sticky until the next dictation starts.
     Hint { detail: String },
     /// Not running (no key, startup failure, or config error).
-    Stopped { detail: String, key_related: bool },
+    Stopped {
+        detail: String,
+        key_issue: Option<KeyIssue>,
+    },
+}
+
+/// Only a confirmed missing key should start first-run setup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeyIssue {
+    Missing,
+    Unreadable,
+}
+
+impl KeyIssue {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Missing => "No STT key yet.",
+            Self::Unreadable => "Can't read the STT key from the OS keychain.",
+        }
+    }
+}
+
+impl PipelineStatus {
+    pub fn key_failure(error: &hark_keychain::KeyError) -> Self {
+        let issue = match error {
+            hark_keychain::KeyError::Missing { .. } => KeyIssue::Missing,
+            _ => KeyIssue::Unreadable,
+        };
+        Self::Stopped {
+            detail: error.to_string(),
+            key_issue: Some(issue),
+        }
+    }
 }
 
 /// Owns the `PipelineHandle` and the UI-side end of the event stream.
@@ -88,7 +120,7 @@ impl PipelineController {
             events: None,
             status: PipelineStatus::Stopped {
                 detail: "Not started".to_string(),
-                key_related: false,
+                key_issue: None,
             },
             injected: 0,
             storage,
@@ -203,11 +235,7 @@ impl PipelineController {
             Ok(k) => k,
             Err(_) if !settings.local_stt.mode.uses_cloud() => String::new(),
             Err(e) => {
-                // Missing/unreadable key: by construction key-related.
-                self.status = PipelineStatus::Stopped {
-                    detail: e.to_string(),
-                    key_related: true,
-                };
+                self.status = PipelineStatus::key_failure(&e);
                 return;
             }
         };
@@ -292,7 +320,7 @@ impl PipelineController {
         self.stop();
         self.status = PipelineStatus::Stopped {
             detail,
-            key_related: false,
+            key_issue: None,
         };
     }
 

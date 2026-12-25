@@ -11,12 +11,12 @@
 //! than duplicating them; only the notes-specific prompt, JSON schema, and
 //! validation live here.
 
-use crate::error::json_error_detail;
+use crate::error::{error_for_chat_status, json_error_detail};
 use crate::openai_compatible::{
     chat_completions_url, max_completion_tokens, parse_response, retry_after_secs,
 };
 use crate::speaker_refs::{jaccard, match_words, render_text, tokenize, SpeakerRefs};
-use crate::{error_for_status, error_for_transport, CleanupError};
+use crate::{error_for_transport, CleanupError};
 use reqwest::blocking::Client;
 use std::time::Duration;
 
@@ -234,7 +234,7 @@ pub struct SummaryConfig {
     /// Serialized into the request only when present (GPT-5 family rejects
     /// any non-default temperature).
     pub temperature: Option<f32>,
-    /// Serialized only when present (OpenAI GPT-5 family only).
+    /// Set by an explicit override or the selected model's preset.
     pub reasoning_effort: Option<String>,
 }
 
@@ -511,8 +511,9 @@ pub fn summarize(
         .map_err(|e| error_for_transport(&cfg.label, SUMMARY_TIMEOUT_MS, &e))?;
 
     if !status.is_success() {
-        return Err(error_for_status(
+        return Err(error_for_chat_status(
             &cfg.label,
+            &cfg.model,
             status.as_u16(),
             retry_after_s,
             &body_text,

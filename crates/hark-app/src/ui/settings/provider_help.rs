@@ -42,11 +42,11 @@ pub fn describe(kind: ProviderKind) -> String {
 
 /// The Model and endpoint header (R12). Only a custom endpoint has no
 /// recommended model to fall back on.
-pub fn model_header(custom: bool) -> &'static str {
-    if custom {
-        "Model and endpoint (required)"
-    } else {
-        "Model and endpoint (optional)"
+pub fn model_header(kind: ProviderKind) -> &'static str {
+    match kind {
+        ProviderKind::Gemini => "Model (optional)",
+        ProviderKind::OpenaiCompatible => "Model and endpoint (required)",
+        ProviderKind::Deepgram | ProviderKind::Openai => "Model and endpoint (optional)",
     }
 }
 

@@ -3,6 +3,25 @@ use hark_audio::ring::{ring, Producer};
 use hark_audio::spool::f32_to_i16;
 use std::sync::mpsc;
 
+#[test]
+fn consecutive_overruns_keep_the_surviving_audio_and_bound_the_gap_to_the_snapshot() {
+    let (producer, consumer) = ring(4);
+    producer.push(&[1., 2., 3., 4.]);
+    let mut pushes = [5., 6.].into_iter();
+    let (gap, samples) = read_window(0, 4, |start, end| {
+        if let Some(value) = pushes.next() {
+            producer.push(&[value]);
+        }
+        consumer.read_range(start, end)
+    })
+    .unwrap();
+    assert_eq!((gap, samples), (2, vec![3., 4.]));
+
+    producer.push(&[7., 8., 9., 10., 11.]);
+    let lost = read_window(4, 6, |start, end| consumer.read_range(start, end)).unwrap();
+    assert_eq!(lost, (2, Vec::new()));
+}
+
 fn track(dir: &std::path::Path, channel: Channel, rate: u32) -> (Producer, Track) {
     let (producer, consumer) = ring(rate as usize * 10);
     let name = if channel == Channel::Me {

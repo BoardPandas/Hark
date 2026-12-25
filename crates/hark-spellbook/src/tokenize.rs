@@ -2,7 +2,7 @@
 //!
 //! A token is the comparable core of a word. Leading/trailing punctuation
 //! is never part of the span, so replacement (splicing canonical text over
-//! core spans) preserves it without any reattachment step. Interior hyphens
+//! core spans) preserves it without any reattachment step. Hyphens and dashes
 //! split a chunk into separate tokens so hyphen-split spellbook terms
 //! ("hark-stt") match both "hark stt" and "hark-stt" with one window size.
 
@@ -19,6 +19,38 @@ pub(crate) struct Token {
     pub lower: String,
 }
 
+impl Token {
+    /// A spellbook correction may end before a possessive. Keep the full
+    /// token for exact aliases, contractions and invocation triggers.
+    pub fn stem(&self) -> &str {
+        self.lower
+            .strip_suffix("'s")
+            .or_else(|| self.lower.strip_suffix("’s"))
+            .filter(|stem| {
+                !matches!(
+                    *stem,
+                    "it" | "he"
+                        | "she"
+                        | "that"
+                        | "there"
+                        | "here"
+                        | "who"
+                        | "what"
+                        | "when"
+                        | "where"
+                        | "why"
+                        | "how"
+                        | "let"
+                )
+            })
+            .unwrap_or(&self.lower)
+    }
+}
+
+pub(crate) fn separator(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '-' | '\u{2010}'..='\u{2015}' | '\u{2212}')
+}
+
 /// Byte offset of `slice` within `parent`. Only valid for subslices of
 /// `parent`. Both splitting and `trim_matches` preserve the original subslice.
 fn offset_in(parent: &str, slice: &str) -> usize {
@@ -27,19 +59,17 @@ fn offset_in(parent: &str, slice: &str) -> usize {
 
 pub(crate) fn tokenize(text: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
-    for chunk in text.split_whitespace() {
-        for segment in chunk.split('-') {
-            let core = segment.trim_matches(|c: char| !c.is_alphanumeric());
-            if core.is_empty() {
-                continue; // all punctuation (or empty between hyphens)
-            }
-            let start = offset_in(text, core);
-            tokens.push(Token {
-                start,
-                end: start + core.len(),
-                lower: core.to_lowercase(),
-            });
+    for segment in text.split(separator) {
+        let core = segment.trim_matches(|c: char| !c.is_alphanumeric());
+        if core.is_empty() {
+            continue; // all punctuation (or empty between separators)
         }
+        let start = offset_in(text, core);
+        tokens.push(Token {
+            start,
+            end: start + core.len(),
+            lower: core.to_lowercase(),
+        });
     }
     tokens
 }

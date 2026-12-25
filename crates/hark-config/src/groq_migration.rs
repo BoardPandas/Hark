@@ -16,7 +16,7 @@ use toml::{Table, Value};
 /// The keychain account the retired preset stored its key under: its label.
 pub(crate) const GROQ_KEY_ACCOUNT: &str = "groq";
 const GROQ_KIND: &str = "groq";
-const GROQ_BASE_URL: &str = "https://api.groq.com/openai/v1";
+pub(crate) const GROQ_BASE_URL: &str = "https://api.groq.com/openai/v1";
 const GROQ_STT_MODEL: &str = "whisper-large-v3-turbo";
 const GROQ_CHAT_MODEL: &str = "llama-3.1-8b-instant";
 /// The preset's cleanup temperature. `openai-compatible` has no preset, so

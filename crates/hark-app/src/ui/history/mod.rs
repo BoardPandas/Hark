@@ -15,6 +15,7 @@ mod selection;
 
 use crate::storage::{StorageCmd, StorageHandle};
 use crate::theme;
+use crate::ui::format::plural;
 use crate::ui::selectable::Selection;
 use crate::ui::spellbook::{added_line, AddedChoice};
 use crate::ui::{format, widgets};
@@ -121,7 +122,10 @@ impl HistoryPage {
                 ui,
                 theme::icons::CLOCK_COUNTER_CLOCKWISE,
                 "Your next thought starts here.",
-                &format!("Hold {chord} and speak into any text field."),
+                &format!(
+                    "Hold {} and speak into any text field.",
+                    hark_hotkey::pretty_chord(chord)
+                ),
             );
             return None;
         }
@@ -349,19 +353,6 @@ impl HistoryPage {
             None => {}
         }
         None
-    }
-}
-
-/// "1 dictation" / "214 dictations" / "1 match" / "3 matches" / "5 entries".
-fn plural(n: u64, noun: &str) -> String {
-    let formatted = format::count(n as i64);
-    if n == 1 {
-        return format!("{formatted} {noun}");
-    }
-    match noun {
-        "match" => format!("{formatted} matches"),
-        "entry" => format!("{formatted} entries"),
-        _ => format!("{formatted} {noun}s"),
     }
 }
 

@@ -1,9 +1,8 @@
-//! Settings > Meetings (plan §4.7): detection, capture, speaker labels (the
-//! Deepgram key, independent of the dictation provider), and the audio
-//! storage cap. Edits go into the draft like every other section; the
-//! Deepgram key writes straight to the keychain like the STT key does.
+//! Settings > Meetings (plan §4.7): detection, capture, speaker labels and
+//! the audio storage cap. Final-pass keys share the provider's keychain
+//! account with dictation and write immediately.
 
-use super::keys::KeySection;
+use super::keys::{KeyChange, KeySection};
 use crate::meeting::MeetingController;
 use crate::storage::meetings::{stored_audio, MeetingCmd};
 use crate::storage::{StorageCmd, StorageHandle};
@@ -47,7 +46,12 @@ impl MeetingsSettings {
         self.toggle_key = settings.meeting.toggle_key.clone().unwrap_or_default();
     }
 
-    pub fn show(
+    pub(super) fn key_changed(&mut self, change: &KeyChange) {
+        self.deepgram.apply_change(change);
+        self.gemini.apply_change(change);
+    }
+
+    pub(super) fn show(
         &mut self,
         ui: &mut Ui,
         draft: &mut Settings,
@@ -55,16 +59,17 @@ impl MeetingsSettings {
         mic_devices: &[String],
         meetings: &MeetingController,
         storage: Option<&StorageHandle>,
-    ) {
+    ) -> Option<KeyChange> {
         theme::card(ui, |ui| self.general(ui, draft, mic_devices));
         ui.add_space(theme::SECTION_GAP);
         theme::card(ui, |ui| self.shortcut(ui, draft));
         ui.add_space(theme::SECTION_GAP);
         theme::card(ui, |ui| self.detection(ui, draft));
         ui.add_space(theme::SECTION_GAP);
-        theme::card(ui, |ui| self.speakers(ui, draft));
+        let change = theme::card(ui, |ui| self.speakers(ui, draft, saved)).inner;
         ui.add_space(theme::SECTION_GAP);
         theme::card(ui, |ui| self.storage(ui, draft, saved, meetings, storage));
+        change
     }
 
     fn shortcut(&mut self, ui: &mut Ui, draft: &mut Settings) {
@@ -220,7 +225,12 @@ impl MeetingsSettings {
         ui.label(RichText::new("Program names (zoom.exe) or packaged app ids. Browsers count only while a meeting tab is open.").small().weak());
     }
 
-    fn speakers(&mut self, ui: &mut Ui, draft: &mut Settings) {
+    fn speakers(
+        &mut self,
+        ui: &mut Ui,
+        draft: &mut Settings,
+        saved: &Settings,
+    ) -> Option<KeyChange> {
         let m = &mut draft.meeting;
         ui.label(RichText::new("Speaker labels").text_style(theme::subheading()));
         ui.radio_value(
@@ -264,25 +274,28 @@ impl MeetingsSettings {
             .weak(),
         );
         if m.final_pass == FinalPass::Gemini {
-            self.gemini.show(ui);
+            let change = self.gemini.show(ui, saved, draft);
             ui.horizontal(|ui| {
                 ui.label("Gemini model");
-                ui.text_edit_singleline(&mut m.gemini_model);
+                ui.text_edit_singleline(&mut draft.meeting.gemini_model);
             });
-            ui.label(RichText::new("Uploads each audio track in five-minute windows, then requests deletion. Speaker numbers restart in each window. Uses your Gemini key; provider charges apply. Live dictation settings stay separate.").small().weak());
-        }
-        if m.final_pass == FinalPass::Deepgram {
+            ui.label(RichText::new("Uploads each audio track in five-minute windows, then requests deletion. Speaker numbers restart in each window. Shares the Gemini key with dictation. Provider charges apply.").small().weak());
+            change
+        } else if m.final_pass == FinalPass::Deepgram {
             ui.add_space(theme::GAP);
-            self.deepgram.show(ui);
+            let change = self.deepgram.show(ui, saved, draft);
             ui.label(
                 RichText::new(
                     "About $0.52 per meeting hour on Deepgram, or about $0.67 if the Spellbook has \
-                     any terms. This key is separate from your dictation provider. Without it, \
+                     any terms. Deepgram dictation shares this key. Without it, \
                      meetings keep the Me / Them transcript.",
                 )
                 .small()
                 .weak(),
             );
+            change
+        } else {
+            None
         }
     }
 

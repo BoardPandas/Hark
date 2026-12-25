@@ -90,19 +90,16 @@
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git commit*)",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/scripts/check-commit-herestring.sh",
             "statusMessage": "Checking commit message syntax..."
           },
           {
             "type": "command",
-            "if": "Bash(git commit*)",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/scripts/pre-commit-changelog-reminder.sh",
             "statusMessage": "Checking changelog update..."
           },
           {
             "type": "command",
-            "if": "Bash(git commit*)",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/scripts/check-changelog-staged.sh",
             "statusMessage": "Verifying changelog is staged..."
           },
@@ -140,7 +137,6 @@
         "hooks": [
           {
             "type": "command",
-            "if": "Bash(git commit*)",
             "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/scripts/post-commit-kb-contribute.sh",
             "statusMessage": "Checking for knowledge base contributions..."
           },
@@ -168,7 +164,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "printf '\\a'"
+            "command": "printf '%s\\n' '{\"terminalSequence\":\"\\u0007\"}'"
           }
         ]
       }
@@ -178,7 +174,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "printf '\\a'"
+            "command": "printf '%s\\n' '{\"terminalSequence\":\"\\u0007\"}'"
           }
         ]
       }

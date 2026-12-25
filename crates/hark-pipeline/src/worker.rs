@@ -6,7 +6,7 @@ use crate::events::{FailStage, PipelineEvent};
 use crate::input::WorkerInput;
 use crate::local::{LocalPlan, Source};
 use crate::state::{advance, Action, Event, PipelineState};
-use crate::stream::LiveTurn;
+use crate::stream::{BatchReason, LiveTurn};
 use hark_audio::ring::Consumer;
 use hark_audio::WindowParams;
 use hark_hotkey::PttEvent;
@@ -131,20 +131,19 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
     if let Some(plan) = worker.local.as_mut() {
         plan.start_preload(worker.control.clone());
     }
-    // Primary has no cloud STT adapter; keep its existing speech warm-up gate.
-    if let Some(url) = worker
-        .prewarm_url
-        .as_deref()
-        .filter(|_| worker.provider.is_some())
-    {
-        start_prewarm(&worker, url);
-    }
-    if let Some(url) = worker
-        .cleanup
-        .as_ref()
-        .and_then(|p| p.prewarm_url.as_deref())
-    {
-        start_prewarm(&worker, url);
+    // Primary has no cloud STT adapter. Even a separately configured
+    // cleanup endpoint should only be contacted when cleanup runs.
+    if worker.provider.is_some() {
+        if let Some(url) = worker.prewarm_url.as_deref() {
+            start_prewarm(&worker, url);
+        }
+        if let Some(url) = worker
+            .cleanup
+            .as_ref()
+            .and_then(|p| p.prewarm_url.as_deref())
+        {
+            start_prewarm(&worker, url);
+        }
     }
 
     let mut state = PipelineState::Idle;
@@ -161,7 +160,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
         }
         // While recording, wake regularly to push whatever the ring has
         // gained; otherwise block, so an idle Hark costs nothing.
-        let input = if matches!(state, PipelineState::Recording { .. }) && live.pump.is_some() {
+        let input = if matches!(state, PipelineState::Recording { .. }) && live.is_streaming() {
             match rx.recv_timeout(PUMP_INTERVAL) {
                 Ok(event) => event,
                 Err(RecvTimeoutError::Timeout) => {
@@ -504,8 +503,7 @@ fn dictate(
     if worker.control.is_cancelled() {
         return PipelineState::Idle;
     }
-    let streamed_attempt = live.attempted;
-    let streamed = live.pump.and_then(|p| {
+    let streamed = live.into_pump(up_abs).and_then(|p| {
         let (start_abs, end_abs) =
             hark_audio::window::window_bounds(down_abs, up_abs, worker.sample_rate, &worker.window);
         let window_len = end_abs.saturating_sub(start_abs);
@@ -517,11 +515,11 @@ fn dictate(
                     crate::stream::streamed_fraction(before_finish, window_len) * 100.0,
                     transcript.request_ms
                 );
-                Some(transcript)
+                Ok(transcript)
             }
             Err(e) => {
                 log::warn!("live stream failed at finalise: {e}");
-                None
+                Err(BatchReason::Failed)
             }
         }
     });
@@ -532,10 +530,8 @@ fn dictate(
 
     let encode_started = Instant::now();
     let wav = match (&streamed, &worker.provider) {
-        // The stream produced the transcript; nothing will read a WAV.
-        (Some(_), _) => Vec::new(),
-        (None, Some(_)) => hark_stt::wav::encode_wav_16k_mono(&clip.samples_16k),
-        (None, None) => Vec::new(),
+        (Err(_), Some(_)) => hark_stt::wav::encode_wav_16k_mono(&clip.samples_16k),
+        _ => Vec::new(),
     };
     log::debug!(
         "clip: {} samples at 16 kHz ({} bytes WAV, encoded in {} ms)",
@@ -544,40 +540,35 @@ fn dictate(
         encode_started.elapsed().as_millis()
     );
 
-    let delivered_by_stream = streamed.is_some();
+    let delivered_by_stream = streamed.is_ok();
     let (source, transcript) = match streamed {
-        Some(transcript) => (Source::Cloud, transcript),
-        None => {
-            // In this arm the stream produced nothing, so an attempted stream
-            // is a failed one, and it spent this dictation's first attempt:
-            // the replay is the one retry. Retrying the replay too made three
-            // attempts, and against a stranded Gemini turn that was 26 s with
-            // every keypress queued behind it.
-            let outcome = match transcribe_clip(
-                worker,
-                &clip.samples_16k,
-                &wav,
-                streamed_attempt,
-                !streamed_attempt,
-            ) {
-                Ok(o) => o,
-                Err(e) => {
-                    log::error!("transcription failed: {e}");
-                    fail(FailStage::Transcribe, e.to_string());
-                    // Keep the audio so the user can retry from History rather
-                    // than speak it all again. A retired pipeline has nobody
-                    // left to ask.
-                    if !worker.control.is_cancelled() {
-                        worker.held = Some(HeldClip {
-                            samples: clip.samples_16k,
-                            audio_ms,
-                            foreground_app: foreground.and_then(|rx| rx.try_recv().ok().flatten()),
-                        });
-                        let _ = events.send(PipelineEvent::ClipHeld { held: true });
+        Ok(transcript) => (Source::Cloud, transcript),
+        Err(reason) => {
+            // Expiration keeps the normal cloud-first order, but its replay
+            // still spends the only retry, just as a failed stream's does.
+            let live_failed = reason == BatchReason::Failed;
+            let may_retry = reason == BatchReason::NoStream;
+            let outcome =
+                match transcribe_clip(worker, &clip.samples_16k, &wav, live_failed, may_retry) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        log::error!("transcription failed: {e}");
+                        fail(FailStage::Transcribe, e.to_string());
+                        // Keep the audio so the user can retry from History rather
+                        // than speak it all again. A retired pipeline has nobody
+                        // left to ask.
+                        if !worker.control.is_cancelled() {
+                            worker.held = Some(HeldClip {
+                                samples: clip.samples_16k,
+                                audio_ms,
+                                foreground_app: foreground
+                                    .and_then(|rx| rx.try_recv().ok().flatten()),
+                            });
+                            let _ = events.send(PipelineEvent::ClipHeld { held: true });
+                        }
+                        return advance(state, Event::Aborted).0;
                     }
-                    return advance(state, Event::Aborted).0;
-                }
-            };
+                };
             (outcome.source, outcome.transcript)
         }
     };

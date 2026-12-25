@@ -138,22 +138,24 @@ pub(crate) fn send_paste() -> Result<(), String> {
     tapped.and(released)
 }
 
-/// Type `text` character by character.
-///
-/// Fails on the first character outside the US-ASCII table rather than
-/// dropping it: a transcript that silently loses its em dashes is a wrong
-/// transcript, and the caller can still fall back to a clipboard paste, which
-/// carries any character at all.
+/// Resolve every key before opening the device. An unsupported character late
+/// in the text must not leave a prefix in the focused app. The pipeline logs
+/// the error, so keep the offending character out of it too.
+fn typing_keys(text: &str) -> Result<Vec<(KeyCode, bool)>, String> {
+    text.chars()
+        .map(ascii_key)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            "The virtual keyboard supports only printable US-ASCII, tabs and newlines. \
+             Use clipboard injection for other characters."
+                .into()
+        })
+}
+
 pub(crate) fn type_text(text: &str) -> Result<(), String> {
+    let keys = typing_keys(text)?;
     let mut device = lock()?;
-    for ch in text.chars() {
-        let (code, shifted) = ascii_key(ch).ok_or_else(|| {
-            format!(
-                "cannot type {ch:?} through a virtual keyboard: uinput sends key positions, \
-                 and only the US-ASCII positions have a known mapping. Use the clipboard \
-                 injection strategy for text outside ASCII."
-            )
-        })?;
+    for (code, shifted) in keys {
         if shifted {
             edge(&mut device, KeyCode::KEY_LEFTSHIFT, 1)?;
         }
@@ -298,6 +300,23 @@ mod tests {
         for ch in ['—', '“', '”', '’', 'é', '€'] {
             assert!(ascii_key(ch).is_none(), "{ch:?} must not claim a mapping");
         }
+    }
+
+    #[test]
+    fn unsupported_text_has_no_partial_key_sequence() {
+        let error = typing_keys("Send it today — thanks").unwrap_err();
+        assert!(!error.contains('—'));
+        assert!(typing_keys("valid prefix\r").is_err());
+        assert_eq!(
+            typing_keys("A!\t\nz").unwrap(),
+            [
+                (KeyCode::KEY_A, true),
+                (KeyCode::KEY_1, true),
+                (KeyCode::KEY_TAB, false),
+                (KeyCode::KEY_ENTER, false),
+                (KeyCode::KEY_Z, false),
+            ]
+        );
     }
 
     #[test]

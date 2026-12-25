@@ -32,6 +32,22 @@ pub const STORAGE_LEGACY_KEYS_ENV: &str = "HARK_STORAGE_LEGACY_KEYS";
 /// OS keychain account holding Hark's 256-bit local storage encryption key.
 pub const STORAGE_KEY_ACCOUNT: &str = "storage-master-key";
 
+/// Windows account matching is case-insensitive. Keep this slot reserved
+/// on every platform so a settings file can safely move between systems.
+pub fn is_storage_account(account: &str) -> bool {
+    account.trim().eq_ignore_ascii_case(STORAGE_KEY_ACCOUNT)
+}
+
+fn check_provider_account(account: &str) -> Result<(), KeyError> {
+    if is_storage_account(account) {
+        return Err(KeyError::Backend {
+            account: STORAGE_KEY_ACCOUNT.into(),
+            detail: "this account is reserved for encrypted storage".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Keychain service name; the account is the provider label ("deepgram").
 const KEYRING_SERVICE: &str = "hark";
 
@@ -66,6 +82,11 @@ pub enum KeyStatus {
 /// whitespace-only keys are rejected before the backend is touched, so a
 /// stray paste can never blank out a working slot.
 pub fn store_key(account: &str, key: &str) -> Result<(), KeyError> {
+    check_provider_account(account)?;
+    store_secret(account, key)
+}
+
+fn store_secret(account: &str, key: &str) -> Result<(), KeyError> {
     let key = key.trim();
     if key.is_empty() {
         return Err(KeyError::EmptyKey {
@@ -82,6 +103,7 @@ pub fn store_key(account: &str, key: &str) -> Result<(), KeyError> {
 /// Remove the stored key for `account`. Deleting a key that is not there is
 /// success (the desired state holds), so the UI Remove button is idempotent.
 pub fn delete_key(account: &str) -> Result<(), KeyError> {
+    check_provider_account(account)?;
     let entry = open_entry(account)?;
     map_delete_outcome(entry.delete_credential(), account)
 }
@@ -89,6 +111,9 @@ pub fn delete_key(account: &str) -> Result<(), KeyError> {
 /// Whether a key is stored for `account`. The stored value is read and
 /// immediately dropped; it never crosses this function's boundary.
 pub fn key_status(account: &str) -> KeyStatus {
+    if let Err(e) = check_provider_account(account) {
+        return KeyStatus::Backend(e.to_string());
+    }
     match keyring::Entry::new(KEYRING_SERVICE, account) {
         Ok(entry) => status_from_read(entry.get_password().map(drop)),
         Err(e) => KeyStatus::Backend(e.to_string()),
@@ -142,6 +167,8 @@ pub enum CopyOutcome {
 /// For a config migration that moved a provider to a new account name. The
 /// caller decides when that happened; this only refuses to clobber.
 pub fn copy_key_if_empty(from: &str, to: &str) -> Result<CopyOutcome, KeyError> {
+    check_provider_account(from)?;
+    check_provider_account(to)?;
     copy_with(from, to, read_keyring, store_key)
 }
 
@@ -183,6 +210,7 @@ pub fn resolve_key(provider: &str) -> Result<String, KeyError> {
 /// keychain entry under `account`. The keychain is not touched at all when
 /// the env override is present.
 pub fn resolve_key_for(env_var: &str, account: &str) -> Result<String, KeyError> {
+    check_provider_account(account)?;
     let env = std::env::var(env_var).ok();
     pick(env, || read_keyring(account), env_var, account)
 }
@@ -197,8 +225,8 @@ fn pick(
 ) -> Result<String, KeyError> {
     // An empty env var is treated as unset: `HARK_STT_KEY= hark-cli` must not
     // silently authenticate with an empty key.
-    if let Some(key) = env.filter(|k| !k.trim().is_empty()) {
-        return Ok(key);
+    if let Some(key) = env.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+        return Ok(key.to_owned());
     }
     match stored() {
         Ok(Some(key)) => Ok(key),
@@ -239,7 +267,7 @@ pub fn resolve_or_create_storage_keys() -> Result<hark_crypto::StorageKeys, KeyE
     let primary = resolve_storage_master_with(
         env,
         || read_keyring(STORAGE_KEY_ACCOUNT),
-        |encoded| store_key(STORAGE_KEY_ACCOUNT, encoded),
+        |encoded| store_secret(STORAGE_KEY_ACCOUNT, encoded),
         hark_crypto::MasterKey::generate,
     )?;
     let legacy = parse_legacy_master_keys(legacy_env.as_deref())?;
@@ -308,6 +336,18 @@ mod tests {
     const SENTINEL: &str = "sk-SENTINEL-NEVER-IN-LOGS";
 
     #[test]
+    fn provider_accounts_cannot_select_the_storage_secret() {
+        for name in [
+            STORAGE_KEY_ACCOUNT,
+            " STORAGE-MASTER-KEY ",
+            "Storage-Master-Key",
+        ] {
+            assert!(check_provider_account(name).is_err());
+        }
+        assert!(check_provider_account("my-cleanup-provider").is_ok());
+    }
+
+    #[test]
     fn env_beats_keyring() {
         let got = pick(
             Some(SENTINEL.to_string()),
@@ -317,6 +357,20 @@ mod tests {
         )
         .expect("env key resolves");
         assert_eq!(got, SENTINEL);
+    }
+
+    #[test]
+    fn env_keys_ignore_surrounding_whitespace_without_reading_the_keychain() {
+        for role in [ENV_OVERRIDE, CLEANUP_ENV_OVERRIDE] {
+            let key = pick(
+                Some(format!(" \t{SENTINEL}\r\n")),
+                || panic!("unexpected keychain read"),
+                role,
+                "test",
+            )
+            .unwrap();
+            assert_eq!(key, SENTINEL);
+        }
     }
 
     #[test]

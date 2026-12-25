@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+pub(crate) const OPENAI_BASE_URL: &str = "https://api.openai.com/v1";
+pub(crate) const GEMINI_REST_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+
 /// Which provider preset the user picked. `OpenaiCompatible` is the escape
 /// hatch for any other endpoint speaking the multipart
 /// `/audio/transcriptions` contract; it requires an explicit `base_url`.
@@ -108,13 +111,11 @@ impl Provider {
         }
         match self.kind {
             ProviderKind::Deepgram => Some("https://api.deepgram.com".to_string()),
-            ProviderKind::Openai => Some("https://api.openai.com/v1".to_string()),
+            ProviderKind::Openai => Some(OPENAI_BASE_URL.to_string()),
             // The REST host, used by the batch/fused Gemini adapter. The Live
             // adapter talks to a fixed `wss://` host instead and ignores this;
             // the value is still resolved so every kind has a coherent config.
-            ProviderKind::Gemini => {
-                Some("https://generativelanguage.googleapis.com/v1beta".to_string())
-            }
+            ProviderKind::Gemini => Some(GEMINI_REST_BASE_URL.to_string()),
             ProviderKind::OpenaiCompatible => None,
         }
     }

@@ -342,7 +342,7 @@ fn gemini_warms_the_shared_base_only_for_http_cleanup() {
 }
 
 #[test]
-fn gemini_only_warms_the_separate_http_cleanup_base() {
+fn gemini_only_warms_the_separate_http_cleanup_base_in_cloud_mode() {
     let speech = MockServer::start(Reply::BodyAfter(Duration::ZERO));
     let cleanup = MockServer::start(Reply::BodyAfter(Duration::ZERO));
     let mut settings = loopback_settings(&speech, hark_config::ProviderKind::Gemini);
@@ -372,8 +372,12 @@ fn gemini_only_warms_the_separate_http_cleanup_base() {
     assert_eq!(plan.cleaner.label(), "gemini");
     run_without_dictation(worker);
     cleanup.assert_keyless_gets(1);
+    assert!(
+        primary.cleanup.is_some(),
+        "cleanup is still available on demand"
+    );
     run_without_dictation(primary);
-    cleanup.assert_keyless_gets(1);
+    cleanup.assert_keyless_gets(0);
     speech.assert_keyless_gets(0);
 }
 

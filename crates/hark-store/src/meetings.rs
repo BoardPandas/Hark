@@ -162,9 +162,27 @@ fn fts_query(query: &str) -> String {
         .join(" ")
 }
 
-/// Unicode word tokenizer mirroring FTS5's unicode61 word boundaries for
-/// encrypted meeting search (case-folded alphanumeric tokens).
+/// Fold Latin accents as the old unicode61 index did. Normalize before
+/// splitting so a combining mark in the middle of a word can't split it.
 fn search_tokens(text: &str) -> Vec<String> {
+    let folded: String;
+    let text = if text.is_ascii() {
+        text
+    } else {
+        let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+        let nfc = icu_normalizer::ComposingNormalizerBorrowed::new_nfc();
+        let mut latin = false;
+        let chars = nfd.normalize_iter(text.chars()).filter(|&c| {
+            if latin && ('\u{300}'..='\u{36f}').contains(&c) {
+                return false;
+            }
+            latin = c.is_ascii_alphabetic();
+            true
+        });
+        // Recompose other scripts, for example Cyrillic й and Japanese が.
+        folded = nfc.normalize_iter(chars).collect();
+        &folded
+    };
     text.split(|c: char| !c.is_alphanumeric())
         .filter(|tok| !tok.is_empty())
         .map(str::to_lowercase)

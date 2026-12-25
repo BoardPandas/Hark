@@ -83,7 +83,7 @@ impl Corrector {
         }
         let token_codes: Vec<matcher::Codes> = tokens
             .iter()
-            .map(|t| matcher::encode(&self.dm, &t.lower))
+            .map(|t| matcher::encode(&self.dm, t.stem()))
             .collect();
 
         // Matched windows become splices: (byte range, replacement). Tokens
@@ -145,20 +145,24 @@ impl Corrector {
                 if consumed[i..i + n].iter().any(|&c| c) {
                     continue;
                 }
-                if !matcher::window_matches(
+                let window = &tokens[i..i + n];
+                let Some(end) = matcher::matched_end(
                     entry,
-                    &tokens[i..i + n],
+                    window,
                     &token_codes[i..i + n],
                     matcher::JW_CONFIRM_THRESHOLD,
-                ) {
+                    true,
+                ) else {
                     continue;
-                }
+                };
                 // Never true for an alias, which only matches exactly.
-                if self.known.forbids(entry, &tokens[i..i + n]) {
+                if self.known.forbids(entry, window)
+                    || !entry.punctuation_matches(text, window, end)
+                {
                     continue;
                 }
                 consumed[i..i + n].fill(true);
-                let (start, end) = (tokens[i].start, tokens[i + n - 1].end);
+                let start = tokens[i].start;
                 let replacement =
                     reuse_edge_punctuation(&entry.canonical, &text[..start], &text[end..]);
                 // Already canonical: consume (so overlapping terms skip it)
@@ -358,6 +362,38 @@ mod tests {
     }
 
     #[test]
+    fn common_contractions_are_not_possessive_spellbook_terms() {
+        let c = corrector(&["IT", "HE", "SHE", "WHO", "LET"]);
+        let text = "it's working, he’s here, she's ready, who’s next? Let's go.";
+        assert_eq!(c.correct(text), (text.into(), 0));
+        assert_eq!(c.correct("it"), ("IT".into(), 1));
+    }
+
+    #[test]
+    fn correcting_a_word_or_phrase_leaves_the_original_possessive_in_place() {
+        let c = corrector(&["Vossburg", "Modero Cloud"]);
+        let expected = "Ask Vossburg's team, Vossburg’S lead and (Modero Cloud’s) owner.";
+        assert_eq!(
+            c.correct("Ask vosburg's team, vosburg’S lead and (madero clowd’s) owner."),
+            (expected.into(), 3)
+        );
+        assert_eq!(c.correct(expected), (expected.into(), 0));
+        assert_eq!(c.correct("vossburg’s"), ("Vossburg’s".into(), 1));
+    }
+
+    #[test]
+    fn possessives_are_not_discarded_inside_a_phrase_or_in_explicit_aliases() {
+        let c = with_aliases(&[
+            ("Vossburg Team", &[]),
+            ("Vossburg", &[]),
+            ("HQ", &["vosburg's office"]),
+        ]);
+        assert_eq!(c.correct("vosburg’s team"), ("Vossburg’s team".into(), 1));
+        assert_eq!(c.correct("vosburg's office"), ("HQ".into(), 1));
+        assert_eq!(c.correct("vosburg'll go"), ("vosburg'll go".into(), 0));
+    }
+
+    #[test]
     fn correcting_twice_changes_nothing_more() {
         // Cleanup runs the corrector a second time. "could" used to become
         // "cloud" on the first pass and "claude" on the second.
@@ -424,6 +460,33 @@ mod tests {
             assert_eq!(c.correct(&text), (text.clone(), 0));
             assert_eq!(c.correct(&c.correct(&text).0), (text, 0));
         }
+    }
+
+    #[test]
+    fn canonical_punctuation_distinguishes_terms_without_inventing_symbols() {
+        let c = corrector(&["C++", "C#", ".NET"]);
+        let text = "I like C# a lot. Use a net, C or C++.";
+        assert_eq!(c.correct(text), (text.into(), 0));
+        assert_eq!(
+            c.correct("Use (c#), c++ or .net."),
+            ("Use (C#), C++ or .NET.".into(), 3)
+        );
+        let c = corrector(&["C++ SDK", "C# SDK", ".NET Core", "Use .NET"]);
+        assert_eq!(
+            c.correct("c# sdk, c++ sdk, net core, use net or use .net"),
+            ("C# SDK, C++ SDK, net core, use net or Use .NET".into(), 3)
+        );
+    }
+
+    #[test]
+    fn dash_boundaries_allow_correction_but_paths_stay_intact() {
+        let c = corrector(&["Modero", "hark-stt"]);
+        assert_eq!(
+            c.correct("madero—then hark‑stt"),
+            ("Modero—then hark-stt".into(), 2)
+        );
+        let path = "Open madero/docs or madero.example.org";
+        assert_eq!(c.correct(path), (path.into(), 0));
     }
 
     #[test]

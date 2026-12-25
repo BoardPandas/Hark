@@ -8,6 +8,7 @@ description = "Hark local storage: SQLite dictation history + lifetime stats wit
 
 [dependencies]
 hark-crypto = { path = "../hark-crypto" }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # `bundled` compiles SQLite in (3.53.2 at 0.40.1): no system dependency on
 # either target OS, which matters for a self-contained desktop binary.
 rusqlite = { version = "0.44.0", features = ["bundled"] }

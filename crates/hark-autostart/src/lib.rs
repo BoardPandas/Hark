@@ -18,12 +18,9 @@
 //! process is spawned here.
 //!
 //! Linux: an XDG autostart entry, `$XDG_CONFIG_HOME/autostart/hark.desktop`
-//! (`~/.config/autostart` by default). Every mainstream desktop — GNOME, KDE,
-//! XFCE, Cinnamon, sway via its own config — reads that directory at session
-//! start, so one file covers them all without touching systemd user units or
-//! a desktop-specific API. [`reconcile`] writes it (self-healing a stale path
-//! after an upgrade) or deletes it, exactly as the Windows branch does with
-//! its registry value.
+//! (`~/.config/autostart` by default). [`reconcile`] updates or removes only
+//! Hark-managed entries. User-created files and the old, unscanned entry in
+//! the application config directory are left alone.
 //!
 //! macOS: the signed main app is registered with SMAppService. Approval revoked
 //! in System Settings stays revoked; reconciling never overrides that choice.
@@ -194,143 +191,8 @@ mod imp {
 }
 
 #[cfg(target_os = "linux")]
-mod imp {
-    use super::Error;
-    use std::path::{Path, PathBuf};
-
-    /// Basename of the autostart entry. The desktop-entry spec wants it to
-    /// match the application's desktop file id, which the packages install as
-    /// `hark.desktop`.
-    const ENTRY: &str = "hark.desktop";
-
-    fn entry_path() -> Result<PathBuf, Error> {
-        let dir = hark_config::default_config_dir().ok_or(Error::NoConfigDir)?;
-        Ok(dir.join("autostart").join(ENTRY))
-    }
-
-    fn current_exe() -> Result<PathBuf, Error> {
-        std::env::current_exe().map_err(Error::Exe)
-    }
-
-    pub(super) fn reconcile(enabled: bool) -> Result<(), Error> {
-        let path = entry_path()?;
-        if enabled {
-            let exe = current_exe()?;
-            write_entry(&path, &super::desktop_entry(&exe))
-        } else {
-            remove_entry(&path)
-        }
-    }
-
-    pub(super) fn is_enabled() -> Result<bool, Error> {
-        let path = entry_path()?;
-        let current = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(source) => return Err(Error::DesktopFile { path, source }),
-        };
-        // Compare the Exec line only. Desktops rewrite these files (GNOME
-        // appends X-GNOME-Autostart-enabled when you toggle an entry in
-        // Tweaks), so a whole-file comparison would report "disabled" for an
-        // entry that is working perfectly.
-        let expected = super::exec_line(&current_exe()?);
-        Ok(current.lines().any(|line| line.trim() == expected))
-    }
-
-    fn write_entry(path: &Path, contents: &str) -> Result<(), Error> {
-        let err = |source| Error::DesktopFile {
-            path: path.to_path_buf(),
-            source,
-        };
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(err)?;
-        }
-        std::fs::write(path, contents).map_err(err)
-    }
-
-    /// A missing file is success: the desired end state, "not in startup",
-    /// already holds.
-    fn remove_entry(path: &Path) -> Result<(), Error> {
-        match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(source) => Err(Error::DesktopFile {
-                path: path.to_path_buf(),
-                source,
-            }),
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn write_read_remove_round_trips_and_delete_is_idempotent() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            // The autostart directory does not exist on a fresh account.
-            let path = dir.path().join("autostart").join(ENTRY);
-
-            write_entry(&path, "hello").expect("write");
-            assert_eq!(std::fs::read_to_string(&path).expect("read"), "hello");
-
-            remove_entry(&path).expect("remove");
-            assert!(!path.exists());
-            remove_entry(&path).expect("a second remove is a no-op");
-        }
-
-        #[test]
-        fn the_entry_lands_under_the_xdg_autostart_directory() {
-            // Every desktop reads exactly this path; a typo here is an
-            // autostart toggle that writes a file nothing will ever look at.
-            let path = entry_path().expect("a config dir exists on this machine");
-            assert!(path.ends_with(Path::new("autostart").join(ENTRY)));
-        }
-    }
-}
-
-/// The desktop entry written for `exe`. Minimal on purpose: `Name` and `Exec`
-/// are all the spec requires beyond `Type`, and every extra key is one more
-/// thing that can disagree with the packaged `hark.desktop`.
-///
-/// `X-GNOME-Autostart-enabled` is included because GNOME writes it when a user
-/// toggles an entry and treats its absence as true; stating it makes an entry
-/// Hark just wrote unambiguous rather than depending on that default.
-#[cfg(target_os = "linux")]
-fn desktop_entry(exe: &std::path::Path) -> String {
-    format!(
-        "[Desktop Entry]\n\
-         Type=Application\n\
-         Name={RUN_VALUE_NAME}\n\
-         Comment=Push-to-talk voice dictation\n\
-         {}\n\
-         Icon=hark\n\
-         Terminal=false\n\
-         Categories=Utility;AudioVideo;\n\
-         X-GNOME-Autostart-enabled=true\n",
-        exec_line(exe)
-    )
-}
-
-/// The entry's `Exec=` line: the quoted exe path plus [`HIDDEN_FLAG`].
-///
-/// The desktop-entry spec gives `Exec` its own quoting rules, and they are not
-/// the shell's: a value may be double-quoted, and inside those quotes a
-/// literal `"`, `` ` ``, `$` or `\` must be prefixed with a backslash. A path
-/// containing any of them is unusual but entirely legal on Linux, and getting
-/// this wrong means an autostart entry that silently fails to launch.
-#[cfg(target_os = "linux")]
-fn exec_line(exe: &std::path::Path) -> String {
-    let escaped: String = exe
-        .to_string_lossy()
-        .chars()
-        .flat_map(|c| {
-            let escape = matches!(c, '"' | '`' | '$' | '\\');
-            escape.then_some('\\').into_iter().chain(std::iter::once(c))
-        })
-        .collect();
-    format!("Exec=\"{escaped}\" {HIDDEN_FLAG}")
-}
+#[path = "linux.rs"]
+mod imp;
 
 #[cfg(target_os = "macos")]
 #[path = "macos.rs"]
@@ -346,45 +208,6 @@ mod imp {
 
     pub(super) fn is_enabled() -> Result<bool, Error> {
         Ok(false)
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod linux_tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn the_exec_line_quotes_the_path_and_appends_the_hidden_flag() {
-        let line = exec_line(Path::new("/opt/Hark Beta/hark"));
-        // Quoted so a space in the install directory cannot split the command.
-        assert_eq!(line, "Exec=\"/opt/Hark Beta/hark\" --hidden");
-    }
-
-    #[test]
-    fn the_exec_line_escapes_what_the_desktop_spec_reserves() {
-        // Legal path characters that are special inside a quoted Exec value.
-        // Unescaped, the entry is malformed and the desktop drops it silently.
-        let line = exec_line(Path::new(r#"/home/u/$IT/a"b/`c`/d\e/hark"#));
-        assert!(line.contains(r"\$IT"), "$ must be escaped: {line}");
-        assert!(line.contains(r#"a\"b"#), "a quote must be escaped: {line}");
-        assert!(line.contains(r"\`c\`"), "backticks must be escaped: {line}");
-        assert!(
-            line.contains(r"d\\e"),
-            "a backslash must be escaped: {line}"
-        );
-    }
-
-    #[test]
-    fn the_entry_is_a_wellformed_desktop_file() {
-        let entry = desktop_entry(Path::new("/usr/bin/hark"));
-        // The three keys the spec actually requires. A file missing any of
-        // them is ignored by the session with no error anywhere.
-        assert!(entry.starts_with("[Desktop Entry]\n"));
-        assert!(entry.contains("\nType=Application\n"));
-        assert!(entry.contains(&format!("\nName={RUN_VALUE_NAME}\n")));
-        assert!(entry.contains("\nExec=\"/usr/bin/hark\" --hidden\n"));
-        assert!(entry.ends_with('\n'), "the file must end with a newline");
     }
 }
 

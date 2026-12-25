@@ -29,8 +29,8 @@ const PAUSE_AFTER: u32 = 3;
 const PAUSE: Duration = Duration::from_secs(120);
 /// Audio held for resending, in samples across both channels: 5 minutes.
 const HOLD_SAMPLES: usize = 5 * 60 * hark_meeting::SAMPLE_RATE as usize;
-const PAUSED_NOTICE: &str =
-    "Live transcript paused (slow connection). The full transcript is made after the call.";
+const PAUSED_NOTICE: &str = "A connection problem paused live transcription. \
+    Recording is unaffected, but the transcript may have gaps.";
 
 /// What transcribes the chunks.
 pub(super) enum Engine {
@@ -108,8 +108,8 @@ impl<T> Backoff<T> {
         self.paused_until.is_some_and(|until| now < until)
     }
 
-    /// Keep a chunk to send later; past the cap, the oldest go first (the
-    /// final pass still has them). Returns how many were dropped.
+    /// Keep a chunk to send later; past the cap, the oldest go first.
+    /// The recording is independent. Returns how many were dropped.
     fn hold(&mut self, item: T, samples: usize) -> usize {
         self.held.push_back((item, samples));
         self.held_samples += samples;
@@ -183,14 +183,14 @@ impl Transcriber {
             }
         }
         // One last try for what is held, unless the link is known to be
-        // down: the finisher is waiting on this thread, and the final pass
-        // transcribes the whole call anyway.
+        // down: the finisher is waiting on this thread. Without a successful
+        // final pass, any remaining chunks will be missing from the transcript.
         if !backoff.paused(Instant::now()) && !backoff.held.is_empty() {
             self.resend(&mut backoff);
         }
         if !backoff.held.is_empty() {
             log::info!(
-                "meeting {}: {} held live chunks left to the final pass",
+                "meeting {}: {} held chunks missing from the live transcript",
                 self.id,
                 backoff.held.len()
             );
@@ -303,11 +303,13 @@ impl Transcriber {
                 .engine()
                 .and_then(|e| e.transcribe(&chunk.samples))
                 .map(|t| t.text)
-                .map_err(|e| SttError::BadAudio(e.to_string())),
-            None => Err(SttError::BadAudio(
-                "the on-device model is not available".to_string(),
-            )),
+                .map_err(|e| e.to_string()),
+            None => Err("the on-device model is not available".to_string()),
         }
+        .map_err(|detail| SttError::Provider {
+            provider: "local".to_string(),
+            detail,
+        })
     }
 
     /// One transcribed line to the transcript and the UI. False when the UI
@@ -466,6 +468,84 @@ mod tests {
         }
         fn label(&self) -> &str {
             "failing"
+        }
+    }
+
+    fn transcriber(engine: Engine) -> (Transcriber, Receiver<MeetingEvent>) {
+        let (events, rx) = mpsc::channel();
+        let transcriber = Transcriber {
+            id: "test".into(),
+            engine,
+            local: None,
+            corrector: hark_spellbook::Corrector::new(&[]),
+            events,
+            transcript: Arc::new(Mutex::new(Transcript::new())),
+            failures: 0,
+            rescued: 0,
+            paused_notice: false,
+        };
+        (transcriber, rx)
+    }
+
+    fn job() -> LiveJob {
+        (
+            Channel::Me,
+            Chunk {
+                start: 0,
+                samples: vec![0.25; 1_600],
+            },
+        )
+    }
+
+    #[test]
+    fn a_pause_warns_about_gaps_even_if_the_meeting_stops_before_replay() {
+        let (live, events) = transcriber(Engine::Cloud(Box::new(Failing {
+            error: || SttError::Timeout {
+                provider: "cloud".into(),
+                configured_ms: 1,
+            },
+            calls: Default::default(),
+        })));
+        let (tx, rx) = mpsc::channel();
+        for _ in 0..PAUSE_AFTER {
+            tx.send(job()).unwrap();
+        }
+        drop(tx);
+        live.run(rx);
+        let notices: Vec<_> = events
+            .try_iter()
+            .filter_map(|event| match event {
+                MeetingEvent::Notice { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 2, "first failure and pause");
+        assert!(notices[1].contains("paused"));
+        assert!(notices[1].contains("gaps"));
+        assert!(!notices[1].contains("full transcript"));
+    }
+
+    #[test]
+    fn missing_local_plan_or_weights_reports_a_model_problem() {
+        let empty = tempfile::tempdir().unwrap();
+        let missing = crate::local::LocalPlan::new(
+            hark_config::LocalMode::Primary,
+            &hark_local_stt::PARAKEET_V3_INT8,
+            empty.path().into(),
+            1,
+        );
+        for plan in [None, Some(missing)] {
+            let (mut live, events) = transcriber(Engine::Local(Box::default()));
+            live.local = plan;
+            let job = job();
+            let error = live.transcribe(&job.1).unwrap_err();
+            assert!(matches!(&error, SttError::Provider { provider, .. } if provider == "local"));
+            live.failed(&mut Backoff::new(), false, job, &error);
+            let MeetingEvent::Notice { text, .. } = events.try_recv().unwrap() else {
+                panic!("expected a local transcription notice")
+            };
+            assert!(text.contains("model"));
+            assert!(!text.contains("bad audio"));
         }
     }
 

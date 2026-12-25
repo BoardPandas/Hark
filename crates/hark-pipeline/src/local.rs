@@ -169,6 +169,20 @@ impl LocalPlan {
             || self.engine.is_loading()
             || self.spec.status_in(&self.dir).is_ready()
     }
+
+    /// A preload counts as ready for routing. If a test unexpectedly uses
+    /// it, the worker reports LoadingLocalModel and finds no weights.
+    #[cfg(test)]
+    pub(crate) fn preloading_backup(dir: PathBuf) -> Self {
+        let mut plan = Self::new(
+            LocalMode::Fallback,
+            &hark_local_stt::PARAKEET_V3_INT8,
+            dir,
+            1,
+        );
+        plan.engine = Slot::Loading(mpsc::channel().1);
+        plan
+    }
 }
 
 /// Which engine produced a transcript. Drives the dictation record so history
@@ -217,9 +231,9 @@ pub(crate) trait Transcriber {
 ///   words than a diagnostic, and the record still says local produced them.
 /// - **Off** — cloud only, exactly as before this feature existed.
 ///
-/// `live_failed` means a live stream already spent this dictation's first
-/// attempt and produced nothing. In fallback mode local then goes *first* and
-/// the cloud replay becomes the rescue: a stalled Live turn means the provider
+/// `live_failed` signals a live error. Hitting the configured hold limit
+/// keeps the normal cloud-first order. On error, Backup goes *first* and the
+/// cloud replay becomes the rescue: a stalled Live turn means the provider
 /// is struggling right now, and in the same windows its batch endpoint took
 /// 4.5-7 s on top of the 3 s finalise already spent, so replaying made a
 /// rescued dictation take 8-11 s. A SMART refusal arrives here as a live

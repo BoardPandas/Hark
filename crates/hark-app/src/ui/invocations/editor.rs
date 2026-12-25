@@ -264,20 +264,8 @@ impl Draft {
             ui.label(theme::icon_text(theme::icons::X).weak());
             ui.label(RichText::new("Would not fire").weak());
         });
-        // The near-miss hint: close but rejected is the confusing case, and
-        // without a number the user has no idea whether to reword or retry.
-        if let Some((phrase, score)) = preview.closest(&self.probe) {
-            if score > 0.7 {
-                ui.label(
-                    RichText::new(format!(
-                        "Closest match \"{phrase}\" at {:.0}% \u{2014} not close enough to \
-                         act on.",
-                        score * 100.0
-                    ))
-                    .small()
-                    .weak(),
-                );
-            }
+        if let Some(hint) = miss_hint(preview, self.scope, &self.probe) {
+            ui.label(RichText::new(hint).small().weak());
         }
     }
 
@@ -302,6 +290,19 @@ impl Draft {
             self.index,
         )
     }
+}
+
+/// Called only after the real matcher declined the draft. An exact window
+/// (including an alternate) can then only have failed the scope check.
+fn miss_hint(preview: &Expander, scope: Scope, probe: &str) -> Option<String> {
+    let (phrase, score) = preview.closest(probe)?;
+    if scope == Scope::Utterance && score == 1.0 {
+        return Some(
+            "The phrase matches, but it must be the whole dictation. Try it without the extra words."
+                .to_string(),
+        );
+    }
+    (score > 0.7).then(|| format!("Closest match \"{phrase}\" at {:.0}%.", score * 100.0))
 }
 
 #[cfg(test)]
@@ -335,6 +336,24 @@ mod tests {
         assert_eq!(draft("access granted").problem(&[]), None);
         // Hyphens split, matching the expander's tokenizer.
         assert_eq!(draft("access-granted").problem(&[]), None);
+    }
+
+    #[test]
+    fn an_embedded_trigger_or_alternate_explains_the_scope_instead_of_reporting_a_near_miss() {
+        let preview = Expander::with_aliases(&[(
+            "access granted".into(),
+            vec!["a cess granted".into()],
+            " ".into(),
+            hark_spellbook::Scope::Utterance,
+        )]);
+        for probe in ["please access granted now", "a cess granted—thanks"] {
+            assert!(preview.expand(probe).fired.is_none());
+            let hint = miss_hint(&preview, Scope::Utterance, probe).unwrap();
+            assert!(hint.contains("whole dictation"));
+            assert!(!hint.contains('%'));
+        }
+        let hint = miss_hint(&preview, Scope::Utterance, "access grantor").unwrap();
+        assert!(hint.contains('%'));
     }
 
     #[test]

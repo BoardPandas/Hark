@@ -133,6 +133,9 @@ fn state_line(ui: &mut Ui, download: &ModelDownload, status: ModelStatus) {
     ui.add_space(4.0);
     match download.phase() {
         Phase::Downloading(progress) => {
+            if status.is_ready() {
+                ui.label("Verifying and repairing model files…");
+            }
             ui.add(
                 egui::ProgressBar::new(progress.fraction())
                     .show_percentage()
@@ -153,7 +156,11 @@ fn state_line(ui: &mut Ui, download: &ModelDownload, status: ModelStatus) {
             ui,
             theme::icons::WARNING,
             theme::warning(ui.visuals()),
-            "Download cancelled. Starting again resumes where it stopped.",
+            if status.is_ready() {
+                "Model check cancelled. Select Verify and repair to continue."
+            } else {
+                "Download cancelled. Starting again resumes where it stopped."
+            },
         ),
         Phase::Idle => match status {
             ModelStatus::Ready => line(
@@ -190,7 +197,7 @@ fn controls(ui: &mut Ui, draft: &mut Settings, download: &mut ModelDownload, sta
             }
         } else {
             let label = match status {
-                ModelStatus::Ready => "Re-download",
+                ModelStatus::Ready => "Verify and repair",
                 ModelStatus::Partial { .. } => "Resume download",
                 ModelStatus::NotDownloaded => "Download",
             };

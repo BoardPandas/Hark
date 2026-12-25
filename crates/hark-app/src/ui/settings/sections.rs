@@ -1,7 +1,7 @@
 //! Settings navigation and grouped surfaces. The draft belongs to SettingsPage,
 //! so moving between sections never discards a field or re-seeds its buffer.
 
-use super::{cleanup, form, hotkey, preferences, stt_card, updates, SettingsPage};
+use super::{cleanup, form, hotkey, keys, preferences, stt_card, updates, SettingsPage};
 use crate::meeting::MeetingController;
 use crate::storage::StorageHandle;
 use crate::{pipeline::PipelineController, theme, update::Updater};
@@ -133,14 +133,18 @@ impl SettingsPage {
                         }
                         Section::Dictation => self.dictation_section(ui, saved, pipeline),
                         Section::Audio => self.audio_section(ui, pipeline),
-                        Section::Meetings => self.meetings.show(
-                            ui,
-                            &mut self.draft,
-                            saved,
-                            &self.mic_devices,
-                            meetings,
-                            storage,
-                        ),
+                        Section::Meetings => {
+                            if let Some(change) = self.meetings.show(
+                                ui,
+                                &mut self.draft,
+                                saved,
+                                &self.mic_devices,
+                                meetings,
+                                storage,
+                            ) {
+                                self.key_changed(change, ui, saved, pipeline);
+                            }
+                        }
                         Section::Behavior => {
                             theme::card(ui, |ui| {
                                 preferences::behavior_section(ui, &mut self.draft)
@@ -164,11 +168,12 @@ impl SettingsPage {
     ) {
         self.speech_to_text_card(ui, saved, pipeline);
         ui.add_space(theme::SECTION_GAP);
-        let stt_key_changed = theme::card(ui, |ui| {
+        let key_change = theme::card(ui, |ui| {
             form::voice_section(ui, &mut self.draft, &mut self.voice_secret_clicks);
             ui.add_space(theme::GAP);
             cleanup::section(
                 ui,
+                saved,
                 &mut self.draft,
                 &mut self.bufs,
                 &mut self.cleanup_keys,
@@ -177,9 +182,8 @@ impl SettingsPage {
             )
         })
         .inner;
-        // Only possible in Primary, where cleanup shows the STT key (R14).
-        if stt_key_changed && self.draft.provider.kind == saved.provider.kind {
-            pipeline.start(saved, ui.ctx());
+        if let Some(change) = key_change {
+            self.key_changed(change, ui, saved, pipeline);
         }
         ui.add_space(theme::GAP);
         ui.label(
@@ -187,6 +191,28 @@ impl SettingsPage {
                 .small()
                 .weak(),
         );
+    }
+
+    /// All three editors can share an account. Refresh their cached status
+    /// and invalidate affected probes before restarting any saved consumer.
+    pub(super) fn key_changed(
+        &mut self,
+        change: keys::KeyChange,
+        ui: &Ui,
+        saved: &Settings,
+        pipeline: &mut PipelineController,
+    ) {
+        self.stt_keys.apply_change(&change);
+        if let Some(keys) = &mut self.cleanup_keys {
+            keys.apply_change(&change);
+        }
+        self.meetings.key_changed(&change);
+        let account = &change.account;
+        self.test.key_changed(account);
+        self.cleanup_test.key_changed(account);
+        if change.affects_pipeline(saved) {
+            pipeline.start(saved, ui.ctx());
+        }
     }
 
     pub(super) fn audio_section(&mut self, ui: &mut Ui, pipeline: &mut PipelineController) {

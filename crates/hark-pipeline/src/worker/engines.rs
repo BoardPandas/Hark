@@ -10,9 +10,9 @@ use hark_stt::{SttError, SttProvider, Transcript};
 use std::sync::mpsc::Sender;
 
 /// Transcribe one clip under the normal policy: cloud, then the on-device
-/// fallback when the mode allows it. `live_failed` means a live stream already
-/// spent this clip's first attempt; `may_retry` is whether the cloud request
-/// gets its single retry.
+/// fallback when the mode allows it. `live_failed` selects Backup first on
+/// a live error. A hold past the limit spends the same retry budget but
+/// keeps cloud first, so both `live_failed` and `may_retry` are false.
 pub(super) fn transcribe_clip(
     worker: &mut Worker,
     samples: &[f32],

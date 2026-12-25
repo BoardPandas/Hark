@@ -58,23 +58,25 @@ Sources: [shape.rs:19-45](../../crates/hark-pipeline/src/worker/shape.rs#L19-L45
 <!-- BEGIN:AUTOGEN hark_08b_invocations_matching -->
 ## Trigger Matching and Scope
 
-`Expander` and the Spellbook share a matcher. Equal spellings pass immediately. For a phonetic match, a trigger word must have at least four letters, contain only letters and yield a nonempty Double Metaphone code. The codes must intersect and the words must pass a Jaro-Winkler similarity check ([matcher.rs:171-211](../../crates/hark-spellbook/src/matcher.rs#L171-L211), [matcher.rs:227-237](../../crates/hark-spellbook/src/matcher.rs#L227-L237)).
+`Expander` and the Spellbook share a matcher. Equal spellings pass immediately. For a phonetic match, a trigger word must have at least four letters, contain only letters and yield a nonempty Double Metaphone code. The heard word must also contain only letters, share a code and pass the Jaro-Winkler similarity check ([matcher.rs:196-208](../../crates/hark-spellbook/src/matcher.rs#L196-L208), [matcher.rs:247-259](../../crates/hark-spellbook/src/matcher.rs#L247-L259)).
 
 | Consumer | Minimum similarity | Additional rule |
 |---|---|---|
 | Spellbook | 0.85 ([matcher.rs:15-21](../../crates/hark-spellbook/src/matcher.rs#L15-L21)) | Protects familiar words from phonetic rewrites ([known.rs:48-67](../../crates/hark-spellbook/src/known.rs#L48-L67)) |
 | Invocations | 0.90 ([expander.rs:17-26](../../crates/hark-spellbook/src/expander.rs#L17-L26)) | Allows ordinary words in triggers. An accidental match could insert a whole paragraph. |
 
-An alternate phrase matches **exactly** after tokenization and lowercasing. For example, “come in and” can trigger “commit and” without making other similar phrases match. The alternate inherits the original scope and expansion, and History names the primary trigger ([expander.rs:130-148](../../crates/hark-spellbook/src/expander.rs#L130-L148), [expander.rs:385-418](../../crates/hark-spellbook/src/expander.rs#L385-L418)).
+An alternate phrase matches **exactly** after tokenization and lowercasing. For example, “come in and” can trigger “commit and” without making other similar phrases match. The alternate inherits the original scope and expansion, and History names the primary trigger ([expander.rs:130-148](../../crates/hark-spellbook/src/expander.rs#L130-L148), [expander.rs:428-454](../../crates/hark-spellbook/src/expander.rs#L428-L454)).
 
 | Scope | When it fires | Result |
 |---|---|---|
-| `Utterance` (default) | The trigger covers every token | Immediately replaces the entire dictation, ignoring case and surrounding punctuation ([expander.rs:207-221](../../crates/hark-spellbook/src/expander.rs#L207-L221)) |
-| `Anywhere` | No whole-dictation rule fired and a token window matches | Splices each non-overlapping match into the original text, preserving surrounding punctuation ([expander.rs:223-270](../../crates/hark-spellbook/src/expander.rs#L223-L270)) |
+| `Utterance` (default) | The trigger covers every token | Immediately replaces the entire dictation, ignoring case and surrounding punctuation ([expander.rs:204-218](../../crates/hark-spellbook/src/expander.rs#L204-L218)) |
+| `Anywhere` | No whole-dictation rule fired and a token window matches | Splices each non-overlapping match into the original text, preserving surrounding punctuation ([expander.rs:220-268](../../crates/hark-spellbook/src/expander.rs#L220-L268)) |
+
+Dashes separate words even without spaces. With `access granted` as the trigger, `access granted—call me` has extra words, so a whole-dictation rule stays silent. An **Anywhere** rule inserts the expansion and keeps `—call me`. In `access granted/denied`, the slash stays inside the word and neither scope matches. An explicit alternate can still match a complete token such as `read/write` ([tokenize.rs:40-65](../../crates/hark-spellbook/src/tokenize.rs#L40-L65), [expander.rs:373-417](../../crates/hark-spellbook/src/expander.rs#L373-L417)).
 
 Within each scope, longer phrases have priority. At the same word count, exact alternates precede phonetic triggers. Remaining ties keep configuration order ([expander.rs:150-159](../../crates/hark-spellbook/src/expander.rs#L150-L159)).
 
-Sources: [expander.rs:17-40](../../crates/hark-spellbook/src/expander.rs#L17-L40), [expander.rs:130-270](../../crates/hark-spellbook/src/expander.rs#L130-L270), [matcher.rs:171-237](../../crates/hark-spellbook/src/matcher.rs#L171-L237), [known.rs:48-67](../../crates/hark-spellbook/src/known.rs#L48-L67)
+Sources: [expander.rs:17-40](../../crates/hark-spellbook/src/expander.rs#L17-L40), [expander.rs:130-270](../../crates/hark-spellbook/src/expander.rs#L130-L270), [matcher.rs:196-259](../../crates/hark-spellbook/src/matcher.rs#L196-L259), [tokenize.rs:40-65](../../crates/hark-spellbook/src/tokenize.rs#L40-L65), [expander.rs:373-454](../../crates/hark-spellbook/src/expander.rs#L373-L454), [known.rs:48-67](../../crates/hark-spellbook/src/known.rs#L48-L67)
 <!-- END:AUTOGEN hark_08b_invocations_matching -->
 
 ---
@@ -139,16 +141,16 @@ Sources: [invocations.rs:14-63](../../crates/hark-config/src/invocations.rs#L14-
 
 The list shows each trigger, scope and a single-line preview. The shared preview formatter flattens whitespace and truncates at a character boundary. A warning identifies a skipped rule or alternate, including a later duplicate ([mod.rs:113-183](../../crates/hark-app/src/ui/invocations/mod.rs#L113-L183), [format.rs:8-15](../../crates/hark-app/src/ui/format.rs#L8-L15), [mod.rs:267-323](../../crates/hark-app/src/ui/invocations/mod.rs#L267-L323)).
 
-1. Set **When I say** and any alternate phrases. The editor uses the matcher's word count and normalized phrase to catch collisions. “Access-granted” and “access granted!” are the same two-word trigger ([aliases.rs:79-160](../../crates/hark-app/src/ui/invocations/aliases.rs#L79-L160), [expander.rs:296-312](../../crates/hark-spellbook/src/expander.rs#L296-L312)).
+1. Set **When I say** and any alternate phrases. The editor uses the matcher's word count and normalized phrase to catch collisions. “Access-granted” and “access granted!” are the same two-word trigger ([aliases.rs:79-160](../../crates/hark-app/src/ui/invocations/aliases.rs#L79-L160), [expander.rs:293-309](../../crates/hark-spellbook/src/expander.rs#L293-L309)).
 2. Choose the scope under **Fire when** and enter the expansion in **Type this**. The six-row editor keeps line breaks ([editor.rs:179-225](../../crates/hark-app/src/ui/invocations/editor.rs#L179-L225)).
-3. Use **Try it** to test the draft. The editor caches an `Expander` until the trigger, alternates or scope change. A nonempty placeholder lets the preview test a phrase even before the expansion is written. A near-miss score above 70% is a hint only. It ignores scope and phonetic codes ([editor.rs:90-101](../../crates/hark-app/src/ui/invocations/editor.rs#L90-L101), [editor.rs:161-198](../../crates/hark-app/src/ui/invocations/editor.rs#L161-L198), [editor.rs:227-282](../../crates/hark-app/src/ui/invocations/editor.rs#L227-L282), [expander.rs:273-293](../../crates/hark-spellbook/src/expander.rs#L273-L293)).
+3. Use **Try it** to check the draft, even before entering the expansion. If a whole-dictation trigger or alternate matches exactly inside a longer sentence, Hark suggests removing the extra words. Other misses can show a **Closest match** score above 70%. That score ignores scope and phonetic codes and never decides whether the trigger fires ([editor.rs:227-269](../../crates/hark-app/src/ui/invocations/editor.rs#L227-L269), [editor.rs:295-306](../../crates/hark-app/src/ui/invocations/editor.rs#L295-L306), [expander.rs:270-290](../../crates/hark-spellbook/src/expander.rs#L270-L290)).
 4. Choose **Save invocation**. Saving requires valid phrases and a nonempty expansion. It includes a pending alternate and preserves the expansion exactly ([editor.rs:115-141](../../crates/hark-app/src/ui/invocations/editor.rs#L115-L141)).
 
 After a save or deletion, Hark attempts to write the settings, displays any error, restarts the pipeline and updates the Settings draft. Mirroring the edit prevents a later Settings save from restoring deleted triggers ([pages.rs:288-309](../../crates/hark-app/src/ui/pages.rs#L288-L309)).
 
 If the settings file failed to load or has since become invalid, saving first preserves the original bytes in a new backup. An unreadable file or failed backup prevents replacement ([load_save.rs:159-191](../../crates/hark-config/src/load_save.rs#L159-L191)).
 
-Sources: [mod.rs:113-223](../../crates/hark-app/src/ui/invocations/mod.rs#L113-L223), [format.rs:8-15](../../crates/hark-app/src/ui/format.rs#L8-L15), [editor.rs:90-282](../../crates/hark-app/src/ui/invocations/editor.rs#L90-L282), [aliases.rs:79-160](../../crates/hark-app/src/ui/invocations/aliases.rs#L79-L160), [expander.rs:273-312](../../crates/hark-spellbook/src/expander.rs#L273-L312), [pages.rs:288-309](../../crates/hark-app/src/ui/pages.rs#L288-L309)
+Sources: [mod.rs:113-223](../../crates/hark-app/src/ui/invocations/mod.rs#L113-L223), [format.rs:8-15](../../crates/hark-app/src/ui/format.rs#L8-L15), [editor.rs:90-306](../../crates/hark-app/src/ui/invocations/editor.rs#L90-L306), [aliases.rs:79-160](../../crates/hark-app/src/ui/invocations/aliases.rs#L79-L160), [expander.rs:270-309](../../crates/hark-spellbook/src/expander.rs#L270-L309), [pages.rs:288-309](../../crates/hark-app/src/ui/pages.rs#L288-L309)
 <!-- END:AUTOGEN hark_08b_invocations_ui -->
 
 ---
