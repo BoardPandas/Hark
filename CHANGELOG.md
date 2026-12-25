@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.47] - 2026-12-24
+
+### Changed
+
+- Updated contributor documentation for the workspace version and faster test builds.
+
 ## [0.74.46] - 2026-12-24
 
 **Known gap:** The updater's decision that an available release is newer still lacks a direct regression test.

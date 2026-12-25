@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Workspace build documentation (0.74.47, 2026-12-24)
+
+- Refreshed Overview and Getting Started against the manifests in `b74870f`. Documented the shared app version and which dependencies the test profile optimizes. The global baseline remains `784272c`.
+
 ## Test purge and CI (0.74.46, 2026-12-24)
 
 - Reviewed the test and CI changes against `277ecbc`. Removed 59 tests and trimmed or merged 44, and made the streaming drain tests independent of the timer driver.
