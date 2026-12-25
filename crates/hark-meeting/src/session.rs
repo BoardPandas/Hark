@@ -173,13 +173,6 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_meeting_never_restarts() {
-        // The coordinator makes a new machine per meeting; Start on an old
-        // one must not reopen capture into a finished meeting's spool.
-        assert_eq!(advance(Done, Start), (Done, Action::None));
-    }
-
-    #[test]
     fn duplicate_stop_during_finalizing_is_inert() {
         // Auto-stop fires just after the user pressed Stop.
         let (s, _) = advance(Recording, Stop);

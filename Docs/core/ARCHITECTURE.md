@@ -316,3 +316,11 @@ Drop marks the run cancelled before its bounded join. Injection admission and ca
 <!-- END:AUTOGEN hark_02_architecture_failure -->
 
 ---
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `worker_reopens_admission_after_a_gated_hold` ([hark-pipeline/src/worker/recovery_tests.rs](../../crates/hark-pipeline/src/worker/recovery_tests.rs)): a cancelled hold reopens the worker before the UI hears about it.
+- `retired_runs_cannot_begin_injection_or_another_cycle` ([hark-pipeline/src/lifecycle.rs](../../crates/hark-pipeline/src/lifecycle.rs)): a stopped pipeline never pastes late.
+- `a_worker_stuck_in_a_dictation_is_not_waited_on_past_the_grace` ([hark-pipeline/src/tests.rs](../../crates/hark-pipeline/src/tests.rs)): a stalled provider cannot hold Hark open on quit.

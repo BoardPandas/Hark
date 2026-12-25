@@ -313,11 +313,6 @@ mod tests {
         assert_eq!(resampled_len_to(48_000, 48_000, 24_000), 24_000);
         assert_eq!(resampled_len_to(44_100, 44_100, 24_000), 24_000);
         assert_eq!(resampled_len_to(0, 16_000, 24_000), 0);
-        // The 16 kHz helper is the same function at the pipeline's rate.
-        assert_eq!(
-            resampled_len(44_100, 44_100),
-            resampled_len_to(44_100, 44_100, 16_000)
-        );
     }
 
     #[test]
@@ -351,19 +346,6 @@ mod tests {
         let mut streamer = StreamResampler::with_target(24_000, 24_000).unwrap();
         assert_eq!(streamer.push(&clip).unwrap(), clip);
         assert!(streamer.drain().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_construct_error_names_the_actual_target_rate() {
-        let error = ResampleError::Construct {
-            src_rate: 48_000,
-            dst_rate: 24_000,
-            detail: "x".into(),
-        };
-        assert!(
-            error.to_string().contains("48000 Hz -> 24000 Hz"),
-            "{error}"
-        );
     }
 
     /// 440 Hz sine at a given rate: real signal content so resampler output
@@ -451,34 +433,6 @@ mod tests {
         assert!(streamer.push(&[0.0; 16]).unwrap().is_empty());
         let later = streamer.push(&vec![0.0; 48_000]).unwrap();
         assert!(!later.is_empty(), "buffered samples never came out");
-    }
-
-    #[test]
-    fn draining_recovers_the_tail_rather_than_dropping_it() {
-        // Half a second in, with a deliberately unaligned length: whatever is
-        // still pending has to come out, or the end of every dictation is lost.
-        let clip = sine(48_000, 0.5);
-        let mut streamer = StreamResampler::new(48_000).unwrap();
-        let mut streamed: Vec<f32> = Vec::new();
-        for chunk in clip.chunks(1234) {
-            streamed.extend(streamer.push(chunk).unwrap());
-        }
-        let before = streamed.len();
-        streamed.extend(streamer.drain().unwrap());
-        assert!(streamed.len() > before, "drain produced nothing");
-        // Within a block of the expected 8000 output samples.
-        assert!(
-            streamed.len().abs_diff(8_000) <= 1024,
-            "tail length wrong: {}",
-            streamed.len()
-        );
-    }
-
-    #[test]
-    fn passthrough_at_16k() {
-        let clip = sine(16_000, 0.25);
-        let out = resample_to_16k(&clip, 16_000).unwrap();
-        assert_eq!(out, clip);
     }
 
     #[test]

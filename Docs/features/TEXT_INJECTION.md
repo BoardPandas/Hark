@@ -166,3 +166,10 @@ Sources: [clipboard transaction and tests](../../crates/hark-inject/src/clipboar
 ## macOS permissions
 
 Before constructing the key-synthesis backend, Hark checks permission to post events. Missing Accessibility access produces a setup error instead of silently accepting text that cannot reach the target. macOS pastes with Command+V; its native hotkey listener ignores synthesized events. Grant access in Settings → General → Permissions, then retry ([keys](../../crates/hark-inject/src/keys.rs), [permission UI](../../crates/hark-app/src/macos.rs)).
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `unreadable_stash_falls_back_without_replacing_clipboard` ([hark-inject/src/clipboard.rs](../../crates/hark-inject/src/clipboard.rs)): a clipboard Hark cannot save is not overwritten.
+- `restore_failure_after_success_does_not_trigger_another_insertion` ([hark-inject/src/clipboard.rs](../../crates/hark-inject/src/clipboard.rs)): text is never pasted twice.

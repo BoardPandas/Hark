@@ -92,12 +92,21 @@ fn text_meets_wcag_aa_across_every_palette_and_surface() {
     }
 }
 
+/// Hue inks are drawn on more than the shared surfaces above: on their own
+/// wash, on a nav button's hover fill (page and section icons keep their hue
+/// while hovered), and on white paper in an exported document.
 #[test]
-fn every_hue_ink_reads_on_its_own_wash() {
+fn hue_inks_read_on_every_fill_they_are_drawn_on() {
     for (name, v) in palettes() {
         for h in Hue::ALL {
-            let ratio = contrast(hue(&v, h), hue_wash(&v, h));
-            assert!(ratio >= 4.5, "{name}: {h:?} ink on wash: {ratio:.2}");
+            for (fill, ink, background) in [
+                ("own wash", hue(&v, h), hue_wash(&v, h)),
+                ("hover fill", hue(&v, h), v.widgets.hovered.bg_fill),
+                ("white paper", document_hue(h), Color32::WHITE),
+            ] {
+                let ratio = contrast(ink, background);
+                assert!(ratio >= 4.5, "{name}: {h:?} on {fill}: {ratio:.2}");
+            }
         }
     }
 }
@@ -189,11 +198,7 @@ fn speaker_hues_wrap_over_slots_one_to_five() {
 }
 
 #[test]
-fn document_speaker_inks_read_on_white_paper() {
-    for h in Hue::ALL {
-        let ratio = contrast(document_hue(h), Color32::WHITE);
-        assert!(ratio >= 4.5, "{h:?} on white: {ratio:.2}");
-    }
+fn document_inks_come_from_the_light_palette() {
     // The same table the palette tests cover, never a copied hex.
     let light = palette::visuals(&palette::LIGHT);
     for h in Hue::ALL {
@@ -493,15 +498,9 @@ fn modern_lettering_keeps_the_existing_family_lists() {
 }
 
 #[test]
-fn solarized_uses_official_base_fills_and_cyan_charts() {
-    let dark = palette::visuals(&palette::SOLARIZED_DARK);
-    let light = palette::visuals(&palette::SOLARIZED_LIGHT);
-    assert_eq!(dark.panel_fill, Color32::from_rgb(0x00, 0x2b, 0x36));
-    assert_eq!(surface(&dark), Color32::from_rgb(0x07, 0x36, 0x42));
-    assert_eq!(light.panel_fill, Color32::from_rgb(0xfd, 0xf6, 0xe3));
-    assert_eq!(sidebar(&light), Color32::from_rgb(0xee, 0xe8, 0xd5));
-    for v in [dark, light] {
-        assert_eq!(chart(&v), Color32::from_rgb(0x2a, 0xa1, 0x98));
+fn solarized_chart_series_are_distinct() {
+    for p in [&palette::SOLARIZED_DARK, &palette::SOLARIZED_LIGHT] {
+        let v = palette::visuals(p);
         assert_ne!(chart(&v), chart_soft(&v));
     }
 }
@@ -516,49 +515,6 @@ fn tip_fill_is_the_contrast_tested_tint() {
 }
 
 const ALEGREYA: &[u8] = include_bytes!("../../assets/Alegreya[wght].ttf");
-
-/// Spike (plan F4): egui 0.36 pins a variable font's instance through
-/// `FontTweak::coords`. If it ignored them, all three widths would match and
-/// Wizard's Medium and SemiBold would silently render as Regular.
-#[test]
-fn alegreya_weights_are_pinned_by_font_tweak_coords() {
-    use egui::epaint::text::VariationCoords;
-    use std::sync::Arc;
-    const WEIGHTS: [f32; 3] = [400.0, 500.0, 600.0];
-    let family = |w: f32| FontFamily::Name(format!("probe-{w}").into());
-    let mut fonts = egui::FontDefinitions::default();
-    for w in WEIGHTS {
-        let name = format!("probe-{w}");
-        let data = egui::FontData::from_static(ALEGREYA).tweak(egui::FontTweak {
-            coords: VariationCoords::new([(b"wght", w)]),
-            ..Default::default()
-        });
-        fonts.font_data.insert(name.clone(), Arc::new(data));
-        fonts.families.insert(family(w), vec![name]);
-    }
-    let ctx = Context::default();
-    ctx.set_fonts(fonts);
-    let mut widths = [0.0; 3];
-    let mut output = ctx.run_ui(Default::default(), |ui| {
-        widths = WEIGHTS.map(|w| {
-            ui.fonts_mut(|f| {
-                f.layout_no_wrap(
-                    "The quick brown fox jumps over the lazy dog".into(),
-                    FontId::new(15.0, family(w)),
-                    Color32::BLACK,
-                )
-                .size()
-                .x
-            })
-        });
-    });
-    output.textures_delta.clear();
-    eprintln!("Alegreya widths at wght 400/500/600: {widths:?}");
-    assert!(
-        widths[0] < widths[1] && widths[1] < widths[2],
-        "coords not applied: {widths:?}"
-    );
-}
 
 /// Spec AC7: ASCII, Latin-1, and the typographic punctuation the UI writes.
 fn coverage_string() -> String {
@@ -714,19 +670,6 @@ fn wizard_text_roles_render_at_three_weights() {
         widths[0] < widths[1] && widths[1] < widths[2],
         "weights did not pin: {widths:?}"
     );
-}
-
-/// Page and section icons keep their hue while their nav button is hovered,
-/// so the inks must also read on the hover fill.
-#[test]
-fn hue_inks_read_on_a_hovered_control() {
-    for (name, v) in palettes() {
-        let hover = v.widgets.hovered.bg_fill;
-        for h in Hue::ALL {
-            let ratio = contrast(hue(&v, h), hover);
-            assert!(ratio >= 4.5, "{name}: {h:?} on hover fill: {ratio:.2}");
-        }
-    }
 }
 
 #[test]

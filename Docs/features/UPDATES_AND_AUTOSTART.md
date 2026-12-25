@@ -212,3 +212,10 @@ Sources: [lib.rs:1-204](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd7
 <!-- END:AUTOGEN hark_11_updates_autostart_autostart -->
 
 ---
+
+## Regression tests to keep
+
+These fail on mistakes that would otherwise be silent. No test covers the decision in `check` that a release is newer than the running version.
+
+- `installer_output_name_matches_the_asset_we_look_for` ([hark-update/src/lib.rs](../../crates/hark-update/src/lib.rs)): a renamed installer would stop updates without an error.
+- `a_different_publisher_is_refused_even_though_it_is_validly_signed` ([hark-update/src/verify.rs](../../crates/hark-update/src/verify.rs)): only our own signature is trusted.

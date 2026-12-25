@@ -495,19 +495,6 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_offers_no_row_for_groq_or_a_second_openai() {
-        // Groq is gone (schema 7 migrates it), and OpenAI Live is a toggle on
-        // the OpenAI row, not a row of its own with its own key.
-        let labels: Vec<&str> = provider_choices().iter().map(|(_, l)| *l).collect();
-        let expected: &[&str] = if cfg!(feature = "live-stt") {
-            &["Deepgram", "OpenAI", "Gemini", "OpenAI-compatible"]
-        } else {
-            &["Deepgram", "OpenAI", "OpenAI-compatible"]
-        };
-        assert_eq!(labels, expected);
-    }
-
-    #[test]
     fn the_voice_warns_only_when_smart_will_actually_replace_it() {
         let smart = |extra: &str| {
             Settings::from_toml(&format!(

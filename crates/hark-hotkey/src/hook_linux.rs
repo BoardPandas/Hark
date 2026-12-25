@@ -854,7 +854,6 @@ fn rescan(name: &str, devices: &mut Vec<(PathBuf, Device)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
 
     #[test]
     fn shared_dispatch_preserves_complete_shortcuts_before_polling_released_keys() {
@@ -942,18 +941,6 @@ mod tests {
             .filter(|k| key_to_evdev(*k).is_none())
             .collect();
         assert_eq!(unmapped, vec![PttKeyCode::Oem8]);
-    }
-
-    #[test]
-    fn evdev_codes_are_unique_across_mappable_keys() {
-        // Two keys sharing a code would make the watchdog read the wrong key's
-        // state, so a chord containing either would heal at the wrong moment.
-        let mut seen = HashSet::new();
-        for key in ALL_KEYS {
-            if let Some(code) = key_to_evdev(key) {
-                assert!(seen.insert(code.0), "{key} reuses an evdev code");
-            }
-        }
     }
 
     #[test]

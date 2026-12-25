@@ -69,9 +69,8 @@ mod tests {
 
     #[test]
     fn a_set_that_fits_is_one_page() {
-        assert_eq!(paginate(&[30.0, 30.0, 30.0], 100.0, 5.0), vec![0..3]);
         // Exactly full still fits: 30 + 5 + 30 + 5 + 30 = 100.
-        assert_eq!(paginate(&[30.0, 30.0, 30.0], 100.0, 5.0).len(), 1);
+        assert_eq!(paginate(&[30.0, 30.0, 30.0], 100.0, 5.0), vec![0..3]);
     }
 
     #[test]

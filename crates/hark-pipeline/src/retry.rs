@@ -54,46 +54,34 @@ mod tests {
     }
 
     #[test]
-    fn non_connect_http_does_not_retry() {
-        // Mid-body transport failures may have reached the provider already.
-        assert!(!should_retry(&SttError::Http {
-            provider: p(),
-            detail: "error sending request: broken pipe".to_string(),
-        }));
-    }
-
-    #[test]
-    fn auth_never_retries() {
-        assert!(!should_retry(&SttError::Auth {
-            provider: p(),
-            status: 401,
-            detail: String::new(),
-        }));
-    }
-
-    #[test]
-    fn rate_limited_never_retries() {
-        assert!(!should_retry(&SttError::RateLimited {
-            provider: p(),
-            retry_after_s: Some(2)
-        }));
-        assert!(!should_retry(&SttError::RateLimited {
-            provider: p(),
-            retry_after_s: None
-        }));
-    }
-
-    #[test]
-    fn bad_audio_never_retries() {
-        assert!(!should_retry(&SttError::BadAudio("truncated".to_string())));
-    }
-
-    #[test]
-    fn provider_error_never_retries() {
-        assert!(!should_retry(&SttError::Provider {
-            provider: p(),
-            detail: "HTTP 500: oops".to_string(),
-        }));
+    fn everything_else_never_retries() {
+        for err in [
+            // Mid-body transport failures may have reached the provider already.
+            SttError::Http {
+                provider: p(),
+                detail: "error sending request: broken pipe".to_string(),
+            },
+            SttError::Auth {
+                provider: p(),
+                status: 401,
+                detail: String::new(),
+            },
+            SttError::RateLimited {
+                provider: p(),
+                retry_after_s: Some(2),
+            },
+            SttError::RateLimited {
+                provider: p(),
+                retry_after_s: None,
+            },
+            SttError::BadAudio("truncated".to_string()),
+            SttError::Provider {
+                provider: p(),
+                detail: "HTTP 500: oops".to_string(),
+            },
+        ] {
+            assert!(!should_retry(&err), "{err:?}");
+        }
     }
 
     /// Contract test: pin the connect-class prefix against hark-stt's LIVE

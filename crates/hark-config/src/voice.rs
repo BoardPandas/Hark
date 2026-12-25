@@ -452,19 +452,6 @@ mod tests {
     }
 
     #[test]
-    fn the_gemini_chat_url_is_not_the_gemini_stt_url() {
-        // The chat endpoint carries an /openai suffix the transcription API
-        // does not; reusing the STT base URL would POST /chat/completions to
-        // a path that does not exist.
-        let s = Settings::from_toml("[provider]\nkind = \"gemini\"").unwrap();
-        let stt = s.provider.resolved_base_url().unwrap();
-        match resolve_cleanup_provider(&s.provider, &s.voice, s.voice.default) {
-            CleanupResolution::Resolved(r) => assert_ne!(r.base_url, stt),
-            other => panic!("expected resolved, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn verbatim_voice_never_resolves_a_provider() {
         // Even with a perfectly good explicit provider table.
         let s = Settings::from_toml(

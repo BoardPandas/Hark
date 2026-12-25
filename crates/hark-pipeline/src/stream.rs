@@ -414,30 +414,22 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_window_is_not_a_division_by_zero() {
-        assert_eq!(streamed_fraction(0, 0), 0.0);
-    }
-
-    #[test]
-    fn nothing_streamed_reads_as_zero() {
-        assert_eq!(streamed_fraction(0, 48_000), 0.0);
-    }
-
-    #[test]
-    fn a_fully_streamed_hold_reads_as_one() {
-        assert_eq!(streamed_fraction(48_000, 48_000), 1.0);
-    }
-
-    #[test]
-    fn overshoot_is_clamped_rather_than_reported_above_one() {
-        // The tail can push `sent` past the window the fraction is measured
-        // against; a 130% progress bar would be a bug report.
-        assert_eq!(streamed_fraction(60_000, 48_000), 1.0);
-    }
-
-    #[test]
-    fn a_partial_hold_reports_its_share() {
-        assert!((streamed_fraction(24_000, 48_000) - 0.5).abs() < f32::EPSILON);
+    fn the_streamed_fraction_is_a_share_from_zero_to_one() {
+        for (sent, window_len, expected) in [
+            (0, 0, 0.0), // an empty window is not a division by zero
+            (0, 48_000, 0.0),
+            (24_000, 48_000, 0.5),
+            (48_000, 48_000, 1.0),
+            // The tail can push `sent` past the window the fraction is
+            // measured against; a 130% progress bar would be a bug report.
+            (60_000, 48_000, 1.0),
+        ] {
+            assert_eq!(
+                streamed_fraction(sent, window_len),
+                expected,
+                "{sent} of {window_len}"
+            );
+        }
     }
 
     #[test]

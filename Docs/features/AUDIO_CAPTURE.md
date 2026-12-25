@@ -204,3 +204,11 @@ audible apps, leaving that audio without a cancellation reference.
 CGEventTap provides keyboard and modifier transitions on a dedicated run loop, including shortcut recording and meeting toggles. Physical-state reconciliation recovers missing releases and disabled taps; synthetic injection is filtered. Mac labels use Command and Option while stored Win/Alt key tokens remain portable. Caps Lock is a toggle notification rather than a reliable held key and is rejected, along with keys absent from the native map.
 
 Core Audio process taps capture meeting/system audio on macOS 14.2+. The native bridge imports the shared `hark_audio::loopback` handle, target and error types; the facade dispatches to the platform backend. Its `sample_rate()` carries the native stream rate into the meeting resampler; the shared 16 kHz processing, spooling and AEC paths remain unchanged. Real capture, device switching, silence alignment and permission denial require hardware smoke testing.
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `streaming_finalization_preserves_exact_lengths_and_ending_signal` ([hark-audio/src/resample.rs](../../crates/hark-audio/src/resample.rs)): the end of a dictation is not cut off.
+- `losing_the_device_is_capture_stopping` ([hark-audio/src/capture_win.rs](../../crates/hark-audio/src/capture_win.rs)): an unplugged microphone is reported, not a silent freeze.
+- `buffered_complete_dictation_survives_final_released_key_state` ([hark-hotkey/src/shortcuts.rs](../../crates/hark-hotkey/src/shortcuts.rs)): a quick press and release still counts on Linux.

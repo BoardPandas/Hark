@@ -104,6 +104,8 @@ Hark is a desktop app with no web infrastructure: no server, database service, a
 
 The workspace declares Rust 1.100 as its minimum supported toolchain. The floor tracks current stable, which CI and every packaging leg build on; it is no longer set by the bundled SQLite build ([Cargo.toml:28-32](../Cargo.toml#L28-L32)).
 
+The desktop binary takes its version from Cargo. Release checks require that version to match `package.json`, which also defines the Node-based repository checks. ([Cargo.toml:23-27](../Cargo.toml#L23-L27), [package.json:1-15](../package.json#L1-L15))
+
 Sources: [README: Tech stack](../README.md#tech-stack), [CLAUDE.md:9-22](../CLAUDE.md#L9-L22), [Cargo.toml:1-31](../Cargo.toml#L1-L31)
 <!-- END:AUTOGEN hark_01_overview_stack -->
 
@@ -202,6 +204,9 @@ Sources: [README: Architecture](../README.md#architecture), [CLAUDE.md:26-30](..
 
 Sources: navigation curated by doc-sync from [`Docs/_toc.yaml`](_toc.yaml)
 <!-- END:AUTOGEN hark_01_overview_navigate -->
+
+Before deleting a test, check the *Regression tests to keep* list on the page for
+its area. Those tests caught or came from real bugs ([Glossary](GLOSSARY.md#testing)).
 
 ---
 </content>

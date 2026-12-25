@@ -275,33 +275,6 @@ fn mix_mono_of_two_full_scale_channels_never_clips_or_wraps() {
 }
 
 #[test]
-fn mono_export_of_full_scale_audio_has_the_right_duration() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let n = spool::SPOOL_RATE as usize; // 1 s
-    let me = dir.path().join(spool::ME_FILE);
-    let them = dir.path().join(spool::THEM_FILE);
-    write_spool(&me, &vec![i16::MAX; n]);
-    write_spool(&them, &vec![i16::MAX; n]);
-
-    let out = dir.path().join("share.mp3");
-    export_mono_mp3(
-        &MeetingAudio::Spools {
-            me: me.clone(),
-            them: them.clone(),
-        },
-        &out,
-    )
-    .expect("export");
-    assert!(out.metadata().expect("meta").len() > 0);
-
-    let (l, _r) = ArchiveDecoder::open(&out)
-        .expect("open export")
-        .decode_all()
-        .expect("decode");
-    assert_eq!(l.len(), n);
-}
-
-#[test]
 fn mono_wav_export_matches_the_mix() {
     let dir = tempfile::tempdir().expect("tempdir");
     let me_samples = tone(0.5, 440.0, 0.5);

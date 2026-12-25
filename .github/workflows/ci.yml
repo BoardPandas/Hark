@@ -23,12 +23,18 @@ on:
 permissions:
   contents: read
 
+# Save build caches on main so PRs share them across branches. PR-specific
+# caches consumed several gigabytes each and displaced main's entries.
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 # Linux and Windows start on GitHub. The controller approves a backup
 # separately for each platform, run and retry after a hosting issue.
+#
+# Run the independent checks in parallel. The Windows wiring job used to
+# delay the Rust matrix and coverage by about a minute on each run.
 jobs:
   # Rule scoping and hook matchers fail SILENTLY when miswired: a rule with a
   # dead glob is indistinguishable from one that simply has not triggered. This
@@ -162,6 +168,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: audit
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
@@ -205,6 +212,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: deny
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Pinned, unlike cargo-audit: deny.toml's schema is cargo-deny's own and
       # has changed between releases, so an unrelated upstream release must not
@@ -231,7 +239,6 @@ jobs:
   # job's tests; it needs the same system libraries to build.
   coverage:
     name: coverage (llvm-cov)
-    needs: [wiring, fmt]
     runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -262,6 +269,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Same reset as the `rust` job. The build-script output to clean is in
       # cargo-llvm-cov's own target directory (target/llvm-cov-target), but the
@@ -325,7 +333,6 @@ jobs:
     name: clippy + tests (${{ matrix.os }})
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.2"
-    needs: [wiring, fmt]
     runs-on: >-
       ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
           && 'boardpandas-linux-backup' || matrix.runner ||
@@ -412,6 +419,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: rust-checks
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # rust-cache prunes the downloaded native libraries but keeps sherpa's
       # build-script output and empty lib directories. Reset both: cleaning

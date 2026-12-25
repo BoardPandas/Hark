@@ -158,7 +158,6 @@ pub fn find(id: &str) -> Result<&'static ModelSpec, LocalSttError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
     fn the_default_config_model_exists_in_the_catalog() {
@@ -207,9 +206,11 @@ mod tests {
         }
     }
 
+    /// Only the size matters, so set it instead of writing the bytes: the
+    /// real files are 670 MB, which took Windows CI up to 38 s to write.
     fn write(path: &Path, len: usize) {
-        let mut f = std::fs::File::create(path).unwrap();
-        f.write_all(&vec![0u8; len]).unwrap();
+        let f = std::fs::File::create(path).unwrap();
+        f.set_len(len as u64).unwrap();
     }
 
     #[test]

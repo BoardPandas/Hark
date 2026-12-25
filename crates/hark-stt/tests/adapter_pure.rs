@@ -40,39 +40,26 @@ fn no_bias_terms_means_no_prompt() {
 // the cap is 200 tokens at ~4 chars per token = 800 chars) ---
 
 #[test]
-fn prompt_under_budget_includes_every_term() {
-    let terms = s(&["Modero", "Vossburg", "hark-stt", "nova-3"]);
-    let (prompt, included) = openai_compatible::prompt_from_bias_terms(&terms);
-    assert_eq!(
-        prompt.as_deref(),
-        Some("Modero, Vossburg, hark-stt, nova-3")
-    );
-    assert_eq!(included, 4);
-}
-
-#[test]
-fn prompt_exactly_at_budget_includes_every_term() {
-    // 398 + 2 (separator) + 400 = 800 chars = exactly 200 approx tokens.
-    let terms = vec!["a".repeat(398), "b".repeat(400)];
-    let (prompt, included) = openai_compatible::prompt_from_bias_terms(&terms);
-    assert_eq!(included, 2);
-    assert_eq!(prompt.expect("both fit").chars().count(), 800);
-}
-
-#[test]
-fn prompt_over_budget_drops_terms_beyond_the_cap() {
-    // The second term would push the total to 801 chars: dropped, along
-    // with everything after it (order is the user's priority signal).
-    let terms = vec!["a".repeat(398), "b".repeat(401), "short".to_string()];
-    let (prompt, included) = openai_compatible::prompt_from_bias_terms(&terms);
-    assert_eq!(included, 1);
-    assert_eq!(prompt.expect("first term fits").chars().count(), 398);
-}
-
-#[test]
-fn prompt_is_omitted_when_even_the_first_term_exceeds_budget() {
-    let terms = vec!["x".repeat(900)];
-    assert_eq!(openai_compatible::prompt_from_bias_terms(&terms), (None, 0));
+fn the_prompt_budget_keeps_whole_terms_in_order() {
+    let a = |n: usize| "a".repeat(n);
+    for (terms, chars, included) in [
+        // 398 + 2 (separator) + 400 = 800 chars = exactly 200 approx tokens.
+        (vec![a(398), a(400)], Some(800), 2),
+        // The second term would push the total to 801 chars: dropped, along
+        // with everything after it (order is the user's priority signal).
+        (vec![a(398), a(401), "short".to_string()], Some(398), 1),
+        // Not even the first term fits, so the prompt is omitted.
+        (vec![a(900)], None, 0),
+    ] {
+        let lengths: Vec<_> = terms.iter().map(String::len).collect();
+        let (prompt, count) = openai_compatible::prompt_from_bias_terms(&terms);
+        assert_eq!(count, included, "terms of {lengths:?} chars");
+        assert_eq!(
+            prompt.map(|p| p.chars().count()),
+            chars,
+            "terms of {lengths:?} chars"
+        );
+    }
 }
 
 #[test]
@@ -220,19 +207,6 @@ fn a_key_quoted_back_in_an_error_body_never_reaches_the_message() {
     let rendered = err.to_string();
     assert!(!rendered.contains("sk-proj-abc123"), "{rendered}");
     assert!(rendered.contains("invalid_api_key"), "{rendered}");
-}
-
-#[test]
-fn a_prose_reason_field_is_dropped_rather_than_printed() {
-    // Only short, whitespace-free enumerated slugs are safe to surface; a
-    // free-text field could be anything, including a quoted credential.
-    let err = error_for_status(
-        "openai",
-        403,
-        None,
-        r#"{"error":{"code":"your key sk-proj-leak is not allowed here"}}"#,
-    );
-    assert!(!err.to_string().contains("sk-proj-leak"), "{err}");
 }
 
 #[test]

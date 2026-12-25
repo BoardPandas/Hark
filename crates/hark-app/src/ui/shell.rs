@@ -209,16 +209,17 @@ mod tests {
             .into_iter()
             .flat_map(|appearance| theme::Lettering::ALL.map(|lettering| (appearance, lettering)));
         for preference in pairs {
+            // One context per pair: loading the fonts is nearly all the cost.
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            theme::set_appearance(&ctx, preference.0);
+            theme::set_lettering(&ctx, preference.1);
             for (width, height) in [
                 (720.0, 480.0),
                 (760.0, 480.0),
                 (900.0, 480.0),
                 (960.0, 640.0),
             ] {
-                let ctx = egui::Context::default();
-                theme::apply(&ctx);
-                theme::set_appearance(&ctx, preference.0);
-                theme::set_lettering(&ctx, preference.1);
                 let mut page = pages::Page::Settings;
                 for frame in 0..3 {
                     let mut output = ctx.run_ui(

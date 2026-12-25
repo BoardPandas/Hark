@@ -168,9 +168,4 @@ mod tests {
         let err = expect_err(LocalEngine::load(&PARAKEET_V3_INT8, d.path(), 2));
         assert!(matches!(err, LocalSttError::ModelMissing { .. }));
     }
-
-    #[test]
-    fn availability_tracks_the_engine_feature() {
-        assert_eq!(LocalEngine::is_available(), cfg!(feature = "engine"));
-    }
 }

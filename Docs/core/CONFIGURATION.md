@@ -302,3 +302,10 @@ Sources: [lib.rs:243-324](../../crates/hark-config/src/lib.rs#L243-L324), [keych
 <!-- END:AUTOGEN hark_04_configuration_locations -->
 
 ---
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `a_v2_file_with_the_old_auto_stop_default_moves_to_the_new_one` ([hark-config/src/meeting.rs](../../crates/hark-config/src/meeting.rs)): an untouched old default migrates.
+- `a_chosen_auto_stop_survives_the_migration` ([hark-config/src/meeting.rs](../../crates/hark-config/src/meeting.rs)): a value the user chose does not.

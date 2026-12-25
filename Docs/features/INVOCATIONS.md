@@ -265,3 +265,10 @@ Detailed Insights retain invocation flags and counts independently of transcript
 The **List | Book** switch beside **New invocation** (saved in egui memory as `hark-invocations-view-v1`, List by default; see [Configuration](../core/CONFIGURATION.md)) shows the invocations as a book; see [Desktop UI](DESKTOP_UI.md#book-view) for page turning, layout and keyboard. Each entry opens with a drop cap in the page's Rose, then its scope as a chip, its alternates ("Also: …"), the expansion written out in full with its line breaks, the existing `skip_reason` warning (warning icon and text in the warning color, on its own line), and **Edit** and **Delete** ([book.rs](../../crates/hark-app/src/ui/invocations/book.rs)).
 
 Editing lays the book flat: **Edit**, or **New invocation**, opens the same `editor::Draft` across the whole spread inside the book frame, and the page-turn row stays in place but disabled until the draft closes. **New invocation** is disabled while a draft is open in the book, so a second click cannot throw away what is being written. The draft's Save, Cancel and Delete go through `apply_outcome`, the same function the list's full-page editor uses, so both views produce the same `entries`; afterwards the book opens on the saved entry, or where a deleted one was ([mod.rs `apply_outcome`](../../crates/hark-app/src/ui/invocations/mod.rs)). Saving stays explicit, never on lost focus, because each commit restarts the pipeline. Switching views keeps an open draft: the list shows it as its full-page editor.
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `a_fired_invocation_never_calls_the_cleaner` ([hark-pipeline/src/worker/tests.rs](../../crates/hark-pipeline/src/worker/tests.rs)): a fired invocation skips cleanup, so its text is pasted exactly as written.
+- `a_typographic_apostrophe_does_not_take_the_pipeline_down` ([hark-spellbook/src/lib.rs](../../crates/hark-spellbook/src/lib.rs)): triggers use the same matcher, which once crashed on a curly apostrophe.

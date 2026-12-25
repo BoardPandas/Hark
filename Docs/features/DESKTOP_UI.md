@@ -227,7 +227,7 @@ Spellbook and Invocations each have a **List | Book** switch, saved per page in 
 
 Pages draw only theme tokens, so the book works in every theme; it looks most like a book in Parchment with Wizard lettering. Each entry opens with a drop cap in the page's hue. Pagination uses each entry's painted height once it has been painted at that width, and lays the frame out again when an estimate was wrong, so an open editor never overflows its page unnoticed. See [Spellbook](SPELLBOOK.md#book-view) and [Invocations](INVOCATIONS.md#book-view) for what each page puts in it.
 
-Tests cover serialized appearance and lettering restoration, legacy and unknown preferences, every text role and hue ink at 4.5:1 on canvas, cards, sidebar and hero in every palette, the inks also on hover fills, ink on wash, OKLab distinctness of the six inks, focus rings, both letterings' font families and glyph coverage, pagination over 200 random sets, and the book's page keys. The tray and overlay keep fixed, readable dark-background colors because they sit over arbitrary desktop content. Actual native window composition, microphone capture, global shortcuts, and text insertion still require target-platform smoke tests.
+Tests cover serialized appearance and lettering restoration, legacy and unknown preferences, every text role and hue ink at 4.5:1 on canvas, cards, sidebar and hero in every palette, the inks also on hover fills, on their own wash and on white export paper, OKLab distinctness of the six inks, focus rings, both letterings' font families and glyph coverage, pagination over 200 random sets, and the book's page keys. The tray and overlay keep fixed, readable dark-background colors because they sit over arbitrary desktop content. Actual native window composition, microphone capture, global shortcuts, and text insertion still require target-platform smoke tests.
 
 Sources: [tokens](../../crates/hark-app/src/theme.rs), [palettes](../../crates/hark-app/src/theme/palette.rs), [hues](../../crates/hark-app/src/theme/hues.rs), [persistence](../../crates/hark-app/src/theme/appearance.rs), [lettering](../../crates/hark-app/src/theme/lettering.rs), [fonts](../../crates/hark-app/src/theme/fonts.rs), [fonts and licenses](../../crates/hark-app/assets/README.md), [theme tests](../../crates/hark-app/src/theme/tests.rs), [book](../../crates/hark-app/src/ui/book.rs).
 <!-- END:AUTOGEN hark_12_desktop_ui_theme -->
@@ -237,3 +237,10 @@ Sources: [tokens](../../crates/hark-app/src/theme.rs), [palettes](../../crates/h
 ## macOS integration
 
 Setup and Settings → General show current Microphone, Input Monitoring and Accessibility status, with explicit permission requests and links to System Settings. Retry dictation after granting access; macOS may require restarting Hark. Meeting settings explain separate system-audio permission and browser-title access. The native recording pill uses the visible frame of the screen under the pointer; the meeting prompt uses the primary screen. Both respect the Dock and menu bar, remain above ordinary windows, and can appear across Spaces. Exports use an asynchronous native save sheet, Word export, Finder reveal and the macOS share sheet ([bridge](../../crates/hark-app/src/macos.rs), [AppKit implementation](../../crates/hark-app/src/macos/native.m)).
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `all_visible_feedback_reclaims_topmost_without_raising_every_frame` ([hark-app/src/overlay/paint.rs](../../crates/hark-app/src/overlay/paint.rs)): the indicator stays above other windows.
+- `exactly_one_meeting_entry_is_clickable_and_none_when_unavailable` ([hark-app/src/tray/mod.rs](../../crates/hark-app/src/tray/mod.rs)): the tray Stop entry can no longer start a meeting.

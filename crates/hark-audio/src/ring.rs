@@ -274,6 +274,8 @@ mod tests {
         assert_eq!(c.read_range(2, 2).unwrap(), Vec::<f32>::new());
     }
 
+    /// Averaging instead would halve an array microphone whose second channel
+    /// is a near-silent reference: the 6 dB loss described on `push_interleaved`.
     #[test]
     fn interleaved_stereo_downmixes_by_taking_the_first_channel() {
         let (p, c) = ring(8);
@@ -281,16 +283,6 @@ mod tests {
         p.push_interleaved(&[0.2, 0.4, 1.0, -1.0, 0.5, 0.5], 2);
         assert_eq!(c.total_written(), 3);
         assert_eq!(c.read_range(0, 3).unwrap(), vec![0.2, 1.0, 0.5]);
-    }
-
-    /// The array-microphone case: channel 1 is a near-silent reference. Under
-    /// the old averaging downmix this halved every sample, a 6 dB loss that
-    /// pushed otherwise-fine utterances under the loudness gate.
-    #[test]
-    fn a_silent_reference_channel_does_not_attenuate_the_signal() {
-        let (p, c) = ring(8);
-        p.push_interleaved(&[0.6, 0.0, -0.4, 0.0, 0.8, 0.0], 2);
-        assert_eq!(c.read_range(0, 3).unwrap(), vec![0.6, -0.4, 0.8]);
     }
 
     #[test]

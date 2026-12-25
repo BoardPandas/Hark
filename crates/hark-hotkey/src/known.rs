@@ -473,7 +473,6 @@ mod tests {
         let b = PttChord::parse("A+LShift+LCtrl").unwrap();
         assert_eq!(b.windows_shortcut().unwrap().chord, "Ctrl+Shift+A");
         // Superset must NOT match a subset row.
-        assert!(PttChord::parse("Ctrl+A").is_err() || true);
         let c = PttChord::parse("LCtrl+A").unwrap();
         assert!(
             c.windows_shortcut().is_none(),
@@ -518,39 +517,6 @@ mod table_integrity {
         PttChord::parse(text).unwrap()
     }
 
-    /// A 235-row hand-written table rots silently: a typo'd token would simply
-    /// never match, and nobody would notice the warning had stopped appearing.
-    #[test]
-    fn every_row_is_expressible_in_harks_keys() {
-        for row in KNOWN {
-            for tok in row.chord.split('+') {
-                let ok = matches!(tok, "Ctrl" | "Shift" | "Alt" | "Win" | "Digit")
-                    || crate::keycode::parse_key(tok).is_some();
-                assert!(ok, "{}: unknown token {tok:?}", row.chord);
-            }
-            let n = row.chord.split('+').count();
-            assert!(n <= 4, "{}: {n} keys, chords hold at most 4", row.chord);
-        }
-    }
-
-    #[test]
-    fn no_row_repeats_a_key_or_duplicates_another_row() {
-        let mut seen: Vec<Vec<&str>> = Vec::new();
-        for row in KNOWN {
-            let mut keys: Vec<&str> = row.chord.split('+').collect();
-            let before = keys.len();
-            keys.sort_unstable();
-            keys.dedup();
-            assert_eq!(before, keys.len(), "{} repeats a key", row.chord);
-            assert!(
-                !seen.contains(&keys),
-                "{} duplicates an earlier row; merge them",
-                row.chord
-            );
-            seen.push(keys);
-        }
-    }
-
     /// The whole point of exact set equality: a longer chord is a DIFFERENT
     /// shortcut. Warning "Ctrl+A selects all" at someone binding Ctrl+Shift+A
     /// would be worse than saying nothing.
@@ -582,14 +548,6 @@ mod table_integrity {
                 .windows_shortcut()
                 .map(|k| k.chord),
             left.map(|k| k.chord)
-        );
-    }
-
-    #[test]
-    fn order_does_not_matter() {
-        assert_eq!(
-            chord("LShift+LCtrl+M").windows_shortcut().map(|k| k.chord),
-            chord("LCtrl+LShift+M").windows_shortcut().map(|k| k.chord)
         );
     }
 

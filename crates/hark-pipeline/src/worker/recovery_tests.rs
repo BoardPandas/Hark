@@ -332,6 +332,9 @@ fn retiring_during_cleanup_prevents_late_injection() {
     );
 }
 
+/// Good test: when this failed "at random" in CI it was right. The worker told
+/// the UI a hold was cancelled before it had reopened for the next one (fixed in
+/// 0.74.2). If it fails again, look for a race before calling it flaky.
 #[test]
 fn worker_reopens_admission_after_a_gated_hold() {
     let control = Arc::new(RunControl::default());

@@ -116,6 +116,15 @@ engines. The shipped engine runs only when the optional **Reduce speaker echo**
 setting is on, and it defaults off
 ([echo_cancellation](../crates/hark-config/src/meeting.rs#L127)).
 
+## Testing
+
+**Good test:** a test that caught a real mistake, or was written with a bug fix so
+the bug cannot come back. The pages for each area list theirs under *Regression
+tests to keep*. When one fails at random, look for a race before calling it flaky:
+`worker_reopens_admission_after_a_gated_hold`
+([recovery_tests.rs](../crates/hark-pipeline/src/worker/recovery_tests.rs)) looked
+flaky in CI and had found one.
+
 ## Mac native integration
 
 - **CGEventTap:** Quartz’s keyboard event stream, used by Hark for held shortcuts, shortcut recording and meeting toggles. It runs on a dedicated Core Foundation run loop.

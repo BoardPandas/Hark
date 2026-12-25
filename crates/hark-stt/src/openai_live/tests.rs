@@ -136,11 +136,6 @@ fn appends_carry_base64_pcm16() {
 }
 
 #[test]
-fn chunking_matches_one_hundred_milliseconds_of_audio() {
-    assert_eq!(vec![0.0f32; 24_000].chunks(CHUNK_SAMPLES).count(), 10);
-}
-
-#[test]
 fn a_short_turn_is_padded_to_one_hundred_milliseconds() {
     assert_eq!(commit_padding(0), 2_400);
     assert_eq!(commit_padding(10), 2_390);

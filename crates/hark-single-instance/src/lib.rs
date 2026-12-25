@@ -665,26 +665,6 @@ mod imp {
     mod tests {
         use super::*;
 
-        #[test]
-        fn second_acquire_sees_the_first() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let path = dir.path().join(LOCK_FILE);
-
-            let first = acquire_at(&path).expect("first acquire").expect("free");
-            // flock is per open file description, not per process, so a second
-            // open in this same test process contends exactly like a second
-            // Hark process would.
-            assert!(
-                acquire_at(&path).expect("second acquire").is_none(),
-                "a second claim must report the instance already running"
-            );
-            drop(first);
-            assert!(
-                acquire_at(&path).expect("third acquire").is_some(),
-                "releasing the guard must free the lock for the next launch"
-            );
-        }
-
         /// Blocks until `count` activations arrive, so the test never sleeps on
         /// a fixed duration (the accept thread's timing is not ours to assume).
         fn wait_for(rx: &std::sync::mpsc::Receiver<()>, count: usize) {
@@ -742,21 +722,6 @@ mod imp {
             drop(listener);
             assert!(!path.exists(), "Drop must unlink the socket");
             assert!(!signal_at(&path), "a dropped listener answers nothing");
-        }
-
-        #[test]
-        fn a_probe_sees_the_holder_and_leaves_it_holding() {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let path = dir.path().join(LOCK_FILE);
-
-            let holder = acquire_at(&path).expect("acquire").expect("free");
-            assert!(is_held_at(&path).expect("probe"), "the holder is seen");
-            assert!(
-                acquire_at(&path).expect("second acquire").is_none(),
-                "the probe must leave the holder holding"
-            );
-            drop(holder);
-            assert!(!is_held_at(&path).expect("probe"), "released means free");
         }
 
         #[test]

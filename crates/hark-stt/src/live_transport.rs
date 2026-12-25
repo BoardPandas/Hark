@@ -71,3 +71,24 @@ pub fn current_thread_runtime() -> std::io::Result<tokio::runtime::Runtime> {
         .enable_all()
         .build()
 }
+
+/// Keep the returned peer open so a read from the empty socket stays pending.
+/// A drain that arms a Tokio timer on this runtime will panic immediately.
+#[cfg(test)]
+pub fn idle_socket_without_timer() -> (tokio::runtime::Runtime, Socket, std::net::TcpStream) {
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .build()
+        .unwrap();
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (peer, _) = listener.accept().unwrap();
+    stream.set_nonblocking(true).unwrap();
+    let socket = runtime.block_on(async {
+        let stream = tokio::net::TcpStream::from_std(stream).unwrap();
+        WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(stream), Role::Client, None).await
+    });
+    (runtime, socket, peer)
+}

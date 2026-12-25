@@ -92,13 +92,14 @@ fn request_ms_is_the_wait_after_release_not_the_hold() {
         Message::Text(r#"{"serverContent":{"turnComplete":true}}"#.into()),
     ]);
     session.push(&vec![0.01; CHUNK_SAMPLES]).unwrap();
-    let hold = Duration::from_millis(600);
-    std::thread::sleep(hold);
+    std::thread::sleep(Duration::from_millis(100));
+    let released = Instant::now();
     let transcript = session.finish().unwrap();
+    let waited = released.elapsed().as_millis();
     assert_eq!(transcript.text, "Said.");
     assert!(
-        transcript.request_ms < hold.as_millis(),
-        "request_ms {} includes the hold",
+        transcript.request_ms <= waited,
+        "request_ms {} includes the hold; the wait was {waited}",
         transcript.request_ms
     );
     drop(session);
@@ -107,22 +108,8 @@ fn request_ms_is_the_wait_after_release_not_the_hold() {
 
 #[test]
 fn an_empty_drain_never_waits_on_a_timer() {
-    // `timeout(Duration::ZERO, ..)` parked until the next 1 ms timer tick
-    // on every empty drain, which Windows stretches to ~15.6 ms: these 100
-    // pushes drain twice each and took about 3 s. Without a timer they
-    // take milliseconds; the bound is loose so a loaded CI box cannot
-    // trip it.
-    let (mut session, peer) = streamed_session(Vec::new());
-    let chunk = vec![0.01; CHUNK_SAMPLES];
-    let started = Instant::now();
-    for _ in 0..100 {
-        session.push(&chunk).unwrap();
-    }
-    let elapsed = started.elapsed();
-    assert!(
-        elapsed < Duration::from_millis(500),
-        "100 pushes took {elapsed:?}"
-    );
-    drop(session);
-    peer.join().unwrap();
+    let (runtime, mut socket, _peer) = crate::live_transport::idle_socket_without_timer();
+    let mut segments = Vec::new();
+    assert!(!runtime.block_on(session::drain_into(&mut socket, &mut segments)));
+    assert!(segments.is_empty());
 }

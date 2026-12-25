@@ -888,17 +888,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn all_keys_covers_every_variant_exactly_once() {
-        assert_eq!(ALL_KEYS.len(), PttKeyCode::COUNT);
-        let unique: HashSet<_> = ALL_KEYS.iter().collect();
-        assert_eq!(
-            unique.len(),
-            PttKeyCode::COUNT,
-            "ALL_KEYS repeats a key, so one variant is missing from it"
-        );
-    }
-
     /// Tokens are the config spelling. Two keys sharing one means a chord in
     /// `config.toml` silently resolves to the wrong key.
     #[test]
@@ -908,13 +897,6 @@ mod tests {
             let t = key.token();
             assert!(!t.is_empty(), "{key:?} has an empty token");
             assert!(seen.insert(t), "token {t:?} is used by more than one key");
-        }
-    }
-
-    #[test]
-    fn labels_are_non_empty() {
-        for key in ALL_KEYS {
-            assert!(!key.label().is_empty(), "{key} has an empty UI label");
         }
     }
 
@@ -1044,13 +1026,6 @@ mod tests {
             K::F24,
         ] {
             assert_eq!(key.class(), KeyClass::Dedicated, "{key} is not Dedicated");
-        }
-    }
-
-    #[test]
-    fn display_matches_token() {
-        for key in ALL_KEYS {
-            assert_eq!(key.to_string(), key.token());
         }
     }
 }

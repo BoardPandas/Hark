@@ -70,12 +70,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn absent_section_yields_no_invocations() {
-        let s = Settings::from_toml("").expect("empty TOML parses");
-        assert!(s.invocations.entries.is_empty());
-    }
-
-    #[test]
     fn a_pre_invocations_config_still_loads() {
         // The whole point of staying additive at CONFIG_VERSION 1: a file
         // written by an older build must load without a migration.

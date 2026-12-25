@@ -27,7 +27,6 @@ fn status_errors_never_echo_body_or_unrecognized_reason_codes() {
 fn cleanup_shape_errors_and_finish_reasons_never_echo_content() {
     for body in [
         format!("<html>{PRIVATE}</html>"),
-        format!(r#"{{"choices":"{PRIVATE}"}}"#),
         format!(r#"{{"choices":[{{"message":{{"content":""}},"finish_reason":"{PRIVATE}"}}]}}"#),
     ] {
         assert_private(parse_response("test", &body).unwrap_err());

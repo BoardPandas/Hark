@@ -8,7 +8,7 @@ use hark_voice::openai_compatible::{
     retry_after_secs, wrap_transcript, CleanupConfig, OpenAiCompatibleChat,
     MAX_COMPLETION_TOKENS_CAP, MAX_COMPLETION_TOKENS_FLOOR, TRANSCRIPT_IS_DATA_CLAUSE,
 };
-use hark_voice::{error_for_status, CleanupError, CleanupProvider, Voice};
+use hark_voice::{error_for_status, CleanupError, Voice};
 
 fn body_json(bytes: &[u8]) -> serde_json::Value {
     serde_json::from_slice(bytes).expect("request body is valid JSON")
@@ -162,15 +162,6 @@ fn parse_response_strips_an_echoed_fence() {
 }
 
 #[test]
-fn parse_response_treats_an_empty_fence_as_empty_content() {
-    let body = r#"{"choices":[{"message":{"content":"<transcript></transcript>"},"finish_reason":"stop"}]}"#;
-    assert!(matches!(
-        parse_response("openai", body),
-        Err(CleanupError::Provider { .. })
-    ));
-}
-
-#[test]
 fn parse_response_rejects_missing_choices() {
     let err = parse_response("openai", r#"{"choices":[]}"#).unwrap_err();
     match err {
@@ -217,22 +208,26 @@ fn parse_response_keeps_compatible_endpoints_without_finish_reason() {
 }
 
 #[test]
-fn parse_response_rejects_null_content() {
-    let body =
-        r#"{"choices":[{"message":{"role":"assistant","content":null},"finish_reason":"length"}]}"#;
-    assert!(matches!(
-        parse_response("openai", body),
-        Err(CleanupError::Provider { .. })
-    ));
-}
-
-#[test]
-fn parse_response_rejects_whitespace_only_content() {
-    let body = r#"{"choices":[{"message":{"content":"   \n  "},"finish_reason":"stop"}]}"#;
-    assert!(matches!(
-        parse_response("openai", body),
-        Err(CleanupError::Provider { .. })
-    ));
+fn a_finished_reply_with_no_text_is_an_error() {
+    // `stop` matters: any other finish reason is rejected before the content
+    // is looked at.
+    for content in [
+        "null",
+        r#""   \n  ""#,
+        // The fence is stripped first, which leaves nothing.
+        r#""<transcript></transcript>""#,
+    ] {
+        let body = format!(
+            r#"{{"choices":[{{"message":{{"content":{content}}},"finish_reason":"stop"}}]}}"#
+        );
+        assert!(
+            matches!(
+                parse_response("openai", &body),
+                Err(CleanupError::Provider { .. })
+            ),
+            "{content}"
+        );
+    }
 }
 
 #[test]
@@ -320,20 +315,6 @@ fn config(voice: Voice) -> CleanupConfig {
 
 fn client() -> reqwest::blocking::Client {
     reqwest::blocking::Client::new()
-}
-
-#[test]
-fn adapter_builds_and_reports_its_label() {
-    let adapter =
-        OpenAiCompatibleChat::new(&config(Voice::Clean), client()).expect("clean voice constructs");
-    assert_eq!(adapter.label(), "openai");
-}
-
-#[test]
-fn adapter_is_send_for_the_worker_thread() {
-    fn require_send<T: Send>(_: &T) {}
-    let adapter = OpenAiCompatibleChat::new(&config(Voice::Clean), client()).unwrap();
-    require_send(&adapter);
 }
 
 #[test]

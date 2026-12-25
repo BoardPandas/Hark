@@ -1,5 +1,14 @@
 # Generation Metadata
 
+## Workspace build documentation (0.74.47, 2026-12-24)
+
+- Refreshed Overview and Getting Started against the manifests in `b74870f`. Documented the shared app version and which dependencies the test profile optimizes. The global baseline remains `784272c`.
+
+## Test purge and CI (0.74.46, 2026-12-24)
+
+- Reviewed the test and CI changes against `277ecbc`. Removed 59 tests and trimmed or merged 44, and made the streaming drain tests independent of the timer driver.
+- Updated Release and Packaging for parallel checks and cache writes on `main`. The feature pages flag regression tests to keep. The global baseline remains `784272c`.
+
 ## Settings microphone meter in the tray (0.74.42, 2026-12-24)
 
 - Reviewed the working tree over `b6216d7` for the Settings meter and root close-to-tray visibility. Mapped both source files to the Desktop UI Settings section and documented the 50 ms refresh, pause on hide, and resume behavior. The global baseline remains `784272c`.

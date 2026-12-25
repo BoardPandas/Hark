@@ -199,31 +199,28 @@ fn empty_cleaned_leaves_the_raw_transcript_injectable() {
 }
 
 #[test]
-fn empty_transcript_is_a_provider_error() {
-    let body = steps_envelope(&fused_json("   ", "something"));
-    match parse_response("gemini", &body, true) {
-        Err(SttError::Provider { detail, .. }) => assert!(detail.contains("empty transcript")),
-        other => panic!("expected Provider error, got {other:?}"),
-    }
-}
-
-#[test]
-fn prose_instead_of_json_is_a_provider_error() {
-    // A refusal or a safety block arrives as plain text where JSON was promised.
-    let body = steps_envelope("I'm sorry, I can't help with that.");
-    match parse_response("gemini", &body, true) {
-        Err(SttError::Provider { detail, .. }) => {
-            assert!(detail.contains("was not the {raw, cleaned} schema"))
+fn an_unusable_reply_is_a_provider_error() {
+    for (body, expected) in [
+        (
+            steps_envelope(&fused_json("   ", "something")),
+            "empty transcript",
+        ),
+        // A refusal or a safety block arrives as plain text where JSON was promised.
+        (
+            steps_envelope("I'm sorry, I can't help with that."),
+            "was not the {raw, cleaned} schema",
+        ),
+        (
+            "<html>502 Bad Gateway</html>".to_string(),
+            "unexpected response",
+        ),
+    ] {
+        match parse_response("gemini", &body, true) {
+            Err(SttError::Provider { detail, .. }) => {
+                assert!(detail.contains(expected), "{expected}: {detail}")
+            }
+            other => panic!("{expected}: expected Provider error, got {other:?}"),
         }
-        other => panic!("expected Provider error, got {other:?}"),
-    }
-}
-
-#[test]
-fn a_malformed_envelope_is_a_provider_error() {
-    match parse_response("gemini", "<html>502 Bad Gateway</html>", true) {
-        Err(SttError::Provider { detail, .. }) => assert!(detail.contains("unexpected response")),
-        other => panic!("expected Provider error, got {other:?}"),
     }
 }
 

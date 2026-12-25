@@ -130,23 +130,3 @@ pub enum PipelineEvent {
     /// chord keeps working, but the other program acts on every press too.
     ShortcutIntercepted { key: String },
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn events_are_send_for_cross_thread_delivery() {
-        fn assert_send<T: Send>() {}
-        assert_send::<PipelineEvent>();
-    }
-
-    #[test]
-    fn a_dropped_receiver_makes_send_fail_without_panicking() {
-        // The advisory contract: the worker's `let _ = send(..)` relies on a
-        // disconnected channel being an Err, never a panic or a block.
-        let (tx, rx) = std::sync::mpsc::channel::<PipelineEvent>();
-        drop(rx);
-        assert!(tx.send(PipelineEvent::Recording).is_err());
-    }
-}

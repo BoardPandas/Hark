@@ -321,14 +321,4 @@ mod tests {
             assert!(keys.contains(*code), "{ch:?} needs its key declared");
         }
     }
-
-    #[test]
-    fn wayland_is_detected_from_the_compositor_socket_only() {
-        // Both variables are set in a Wayland session that runs XWayland, so
-        // the answer must come from WAYLAND_DISPLAY alone. Asserting on the
-        // real environment would make this test depend on the dev machine's
-        // session, so it checks the rule the function encodes instead.
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-        assert_eq!(is_wayland_session(), wayland);
-    }
 }

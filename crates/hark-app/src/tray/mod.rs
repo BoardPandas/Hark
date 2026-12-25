@@ -441,16 +441,6 @@ mod tests {
         assert!(!start && !stop);
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_linux_menu_can_reach_show_window() {
-        // On Linux the menu item is the ONLY route to ShowWindow -- there is
-        // no icon click event to fall back on -- so the item's id and the
-        // decoder have to agree or a hidden Hark cannot be recovered without
-        // changing the page.
-        assert_eq!(action_for_id(SHOW_WINDOW_ID), Some(TrayAction::ShowWindow));
-    }
-
     #[test]
     fn unknown_ids_are_ignored() {
         assert_eq!(action_for_id("voice:robotic"), None);

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.47] - 2026-12-24
+
+### Changed
+
+- Updated contributor documentation for the workspace version and faster test builds.
+
+## [0.74.46] - 2026-12-24
+
+**Known gap:** The updater's decision that an available release is newer still lacks a direct regression test.
+
+### Changed
+
+- Removed 59 redundant or low-value tests and trimmed or merged 44. The suite runs faster by optimizing its audio dependencies, avoiding large writes in model fixtures, and reusing fonts in layout tests.
+- CI starts Rust builds and coverage alongside formatting and wiring. Pull requests restore shared build caches, and `main` saves them.
+- Feature documentation identifies regression tests that caught or reproduce real bugs.
+
+### Fixed
+
+- Live-drain regression tests detect timers without relying on wall-clock thresholds. Speaker-name tests use a longer deadline for responding fixtures.
+
 ## [0.74.45] - 2026-12-24
 
 ### Changed

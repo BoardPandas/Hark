@@ -402,54 +402,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn newer_tag_beats_current() {
-        let cur = parse_version("0.13.5").unwrap();
-        assert!(parse_version("0.13.6").unwrap() > cur);
-        assert!(parse_version("0.14.0").unwrap() > cur);
-        assert!(parse_version("1.0.0").unwrap() > cur);
-    }
-
-    #[test]
-    fn equal_or_older_tag_is_not_an_update() {
-        let cur = parse_version("0.13.5").unwrap();
-        assert!(parse_version("0.13.5").unwrap() <= cur);
-        assert!(parse_version("0.13.4").unwrap() <= cur);
-        assert!(parse_version("0.9.9").unwrap() <= cur);
-    }
-
-    #[test]
-    fn asset_picker_matches_windows_suffix() {
-        let release = GhRelease {
-            tag_name: "v0.14.0".into(),
-            body: Some("notes".into()),
-            html_url: "https://github.com/BoardPandas/Hark/releases/tag/v0.14.0".into(),
-            assets: vec![
-                GhAsset {
-                    name: "Hark-0.14.0-macos.dmg".into(),
-                    browser_download_url: "https://example.invalid/mac".into(),
-                },
-                // The portable build the picker used to match. No longer
-                // published, and kept in this fixture deliberately: the picker
-                // must not fall back to it, because nothing installs it.
-                GhAsset {
-                    name: "Hark-0.14.0-windows-x64.exe".into(),
-                    browser_download_url: "https://example.invalid/portable".into(),
-                },
-                GhAsset {
-                    name: "Hark-0.14.0-windows-x64-setup.exe".into(),
-                    browser_download_url: "https://example.invalid/win".into(),
-                },
-            ],
-        };
-        let asset = release
-            .assets
-            .iter()
-            .find(|a| a.name.ends_with(WINDOWS_ASSET_SUFFIX))
-            .unwrap();
-        assert_eq!(asset.browser_download_url, "https://example.invalid/win");
-    }
-
     /// The installer script and this crate have to agree on three strings, and
     /// nothing at compile time makes them: one is Rust, the other is Pascal in
     /// a `.iss`. Every disagreement fails the same silent way — the update

@@ -443,3 +443,11 @@ does not turn the remaining hardware uncertainty into a verified result.
 Mac capture uses Core Audio process taps on macOS 14.2 or newer. Detected meetings select the meeting app; manual recordings exclude Hark from the system mix. Detection reads actual microphone activity, with browser window-title evidence where available. Grant Microphone and system-audio access before recording; Screen Recording access allows browser window titles to be read. A browser running without microphone activity does not count as a call.
 
 The Share menu supports Markdown, plain text, Word, SRT/VTT, audio and excerpt exports on Mac. Save dialogs are native sheets on Hark’s window; the export worker waits while the main event loop continues. “Share with macOS” opens the system share sheet, and “Show audio in folder” selects the recording in Finder ([exports](../../crates/hark-app/src/ui/meetings/share.rs), [native dialogs](../../crates/hark-app/src/macos/native.m)).
+
+## Regression tests to keep
+
+Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
+
+- `a_manual_start_during_a_call_adopts_it_and_stops_after_hang_up` ([hark-meeting/src/detect/tests.rs](../../crates/hark-meeting/src/detect/tests.rs)): a meeting started by hand still ends with the call.
+- `a_call_on_the_console_default_is_captured_from_that_endpoint_too` ([hark-meeting/src/detect/tests.rs](../../crates/hark-meeting/src/detect/tests.rs)): the other side is recorded on whichever output the call uses.
+- `a_stalled_chunk_is_not_resent` ([hark-pipeline/src/meeting/live.rs](../../crates/hark-pipeline/src/meeting/live.rs)): one stalled request does not hold up the live transcript.

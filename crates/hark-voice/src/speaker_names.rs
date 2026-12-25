@@ -349,8 +349,17 @@ mod tests {
     }
 
     fn ask(answer: Option<(u16, String)>) -> Result<Vec<RawGuess>, SummaryError> {
+        // Only the silent server should ever reach its deadline; an answer
+        // gets long enough that a loaded machine cannot turn it into one.
+        let deadline_ms = if answer.is_some() { 10_000 } else { 500 };
         let base = serve(answer);
-        guess_within(&client(), &config(&base), &lines(), &["Speaker 2"], 500)
+        guess_within(
+            &client(),
+            &config(&base),
+            &lines(),
+            &["Speaker 2"],
+            deadline_ms,
+        )
     }
 
     fn chat(content: &str) -> String {

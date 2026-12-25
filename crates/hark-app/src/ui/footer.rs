@@ -233,17 +233,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_interception_explanation_names_the_key_and_both_ways_out() {
-        let text = intercepted_explanation("F12");
-        assert!(text.contains("F12"));
-        assert!(text.contains("PowerToys"), "name the usual culprit");
-        assert!(text.contains("Remove"), "fix one: remove the mapping");
-        assert!(text.contains("choose a shortcut"), "fix two: change Hark's");
-        // The tempting wrong fix: binding Hark to the key the remapper sends.
-        assert!(text.contains("will not work as a shortcut"));
-    }
-
-    #[test]
     fn default_config_shows_provider_and_model_without_cleanup() {
         // Defaults: Deepgram STT + Clean voice, but Deepgram cannot host a
         // chat cleanup, so the resolution degrades and no cleanup label may

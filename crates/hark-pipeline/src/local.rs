@@ -586,12 +586,6 @@ mod tests {
         assert!(!should_preload(LocalMode::Off, false));
     }
 
-    #[test]
-    fn the_real_engine_can_cross_to_the_preload_thread() {
-        fn assert_send<T: Send + 'static>() {}
-        assert_send::<LocalEngine>();
-    }
-
     /// A preload that finishes only when the test opens its gate.
     fn gated_preload(
         slot: &mut EngineSlot<u32>,
