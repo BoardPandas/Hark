@@ -9,6 +9,7 @@
 mod aliases;
 mod book;
 mod editor;
+mod skip;
 
 use crate::theme;
 use crate::ui::book::{Book, BookView};
@@ -118,6 +119,7 @@ impl InvocationsPage {
     fn list(&mut self, ui: &mut Ui, invocations: &mut Invocations) -> bool {
         let mut delete: Option<usize> = None;
         let mut edit: Option<usize> = None;
+        let reasons = skip::skip_reasons(&invocations.entries);
 
         egui::ScrollArea::vertical()
             .id_salt("invocations-list")
@@ -159,8 +161,8 @@ impl InvocationsPage {
                             // A hand-edited config can hold entries that
                             // will never arm. Say so on the row rather than
                             // letting the user wonder why nothing happens.
-                            if let Some(reason) = skip_reason(&invocations.entries, index) {
-                                reason_line(ui, theme::warning(ui.visuals()), &reason);
+                            if let Some(reason) = reasons[index] {
+                                reason_line(ui, theme::warning(ui.visuals()), reason);
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
@@ -264,118 +266,40 @@ fn reason_line(ui: &mut Ui, color: egui::Color32, reason: &str) {
     });
 }
 
-/// Why the entry at `index` cannot fully arm, or `None` when its primary
-/// trigger and every alternate are usable.
-///
-/// Mirrors `hark_spellbook::Expander::new`'s build-time gate, using the
-/// spellbook's own tokenizer so the two can never disagree about what
-/// counts as a word (hyphens split: "access-granted" is two words).
-fn skip_reason(entries: &[Invocation], index: usize) -> Option<String> {
-    let mut seen = Vec::new();
-    for (row_index, entry) in entries.iter().enumerate().take(index + 1) {
-        if hark_spellbook::phrase_word_count(&entry.phrase) < hark_spellbook::MIN_TRIGGER_WORDS {
-            if row_index == index {
-                return Some("Won't fire: a trigger needs at least two words.".to_string());
-            }
-            continue;
-        }
-        if entry.expansion.is_empty() {
-            if row_index == index {
-                return Some("Won't fire: this invocation has no text to type.".to_string());
-            }
-            continue;
-        }
-
-        let key = hark_spellbook::normalized_phrase(&entry.phrase);
-        if seen.contains(&key) {
-            if row_index == index {
-                return Some(
-                    "Won't fire: an earlier invocation already uses this trigger.".to_string(),
-                );
-            }
-            continue;
-        }
-        seen.push(key);
-
-        for alias in &entry.aliases {
-            if hark_spellbook::phrase_word_count(alias) < hark_spellbook::MIN_TRIGGER_WORDS {
-                if row_index == index {
-                    return Some(
-                        "An alternate won't fire: each one needs at least two words.".to_string(),
-                    );
-                }
-                continue;
-            }
-            let key = hark_spellbook::normalized_phrase(alias);
-            if seen.contains(&key) {
-                if row_index == index {
-                    return Some(
-                        "An alternate won't fire: an earlier trigger or alternate already uses it."
-                            .to_string(),
-                    );
-                }
-                continue;
-            }
-            seen.push(key);
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use hark_config::Scope;
 
-    fn entries(rows: &[(&str, &str)]) -> Vec<Invocation> {
-        rows.iter()
-            .map(|(phrase, expansion)| Invocation {
-                phrase: phrase.to_string(),
-                aliases: Vec::new(),
-                expansion: expansion.to_string(),
-                scope: Scope::Utterance,
-            })
-            .collect()
-    }
-
+    /// Both views work the warnings out once per frame: each phrase is
+    /// tokenized once, however many rows ask. Row-by-row asking was cubic.
     #[test]
-    fn skip_reason_names_each_way_an_entry_can_be_dead() {
-        let one_word = entries(&[("granted", "text")]);
-        assert!(skip_reason(&one_word, 0).unwrap().contains("two words"));
-
-        let empty = entries(&[("access granted", "")]);
-        assert!(skip_reason(&empty, 0).unwrap().contains("no text"));
-
-        // Hyphens split, so this clears the two-word gate like the expander.
-        let hyphen = entries(&[("access-granted", "text")]);
-        assert_eq!(skip_reason(&hyphen, 0), None);
-    }
-
-    #[test]
-    fn only_the_later_duplicate_is_flagged() {
-        // First wins in the expander, so the first row is the live one and
-        // must not be marked dead.
-        let rows = entries(&[("access granted", "first"), ("Access-Granted!", "second")]);
-        assert_eq!(skip_reason(&rows, 0), None);
-        assert!(skip_reason(&rows, 1).unwrap().contains("already uses"));
-    }
-
-    #[test]
-    fn an_earlier_alternate_shadows_a_later_primary_trigger() {
-        let mut rows = entries(&[("commit and", "first"), ("come in and", "second")]);
-        rows[0].aliases.push("come in and".to_string());
-
-        assert_eq!(skip_reason(&rows, 0), None);
-        assert!(skip_reason(&rows, 1).unwrap().contains("already uses"));
-    }
-
-    #[test]
-    fn a_bad_alternate_warns_without_calling_the_invocation_dead() {
-        let mut rows = entries(&[("commit and", "text")]);
-        rows[0].aliases.push("and".to_string());
-
-        let warning = skip_reason(&rows, 0).expect("the bad alternate is visible");
-        assert!(warning.contains("alternate"));
-        assert!(warning.contains("two words"));
+    fn a_frame_tokenizes_each_phrase_once_in_both_views() {
+        let mut invocations = Invocations {
+            entries: (0..40)
+                .map(|i| Invocation {
+                    phrase: format!("insert paragraph {i}"),
+                    aliases: vec![format!("in cert paragraph {i}")],
+                    expansion: "text".to_string(),
+                    scope: Scope::Utterance,
+                })
+                .collect(),
+        };
+        for view in ["list", "book"] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            ctx.data_mut(|d| d.insert_persisted(view_id(), view.to_owned()));
+            let mut page = InvocationsPage::new();
+            let mut passes = 0;
+            skip::tests::NORMALIZED.set(0);
+            for _ in 0..2 {
+                let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    passes += 1;
+                    page.show(ui, &mut invocations);
+                });
+                output.textures_delta.clear();
+            }
+            assert_eq!(skip::tests::NORMALIZED.get(), passes * 80, "{view}");
+        }
     }
 }

@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Invocations skip warnings per frame (0.74.65, 2026-12-25)
+
+- Reviewed over `38bae31`: `crates/hark-app/src/ui/invocations/mod.rs`, `crates/hark-app/src/ui/invocations/book.rs`, and `crates/hark-app/src/ui/invocations/skip.rs`.
+- Updated `features/INVOCATIONS.md`. The global baseline remains `784272c`.
+
 ## Audit remediation (0.74.64, 2026-12-25)
 
 - Reviewed the working tree over `c4bc5be` and updated 17 mapped pages. The global baseline remains `784272c`.
