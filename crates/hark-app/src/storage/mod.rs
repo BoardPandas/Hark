@@ -4,7 +4,8 @@
 //! DB writes happen strictly after injection by construction: the only source of
 //! `Record` commands is the pipeline's post-inject `Injected` event.
 //!
-//! The UI thread owns the reader `Store` (paged history queries, stats); all
+//! The UI thread owns the reader `Store` (paged history queries, stats), and
+//! searches run on their own thread and connection (`search.rs`); all
 //! mutations funnel through this thread so there is exactly one writer.
 //! Meeting writes (`meetings.rs`) run here too, including the audio storage
 //! cap, so database rows and meeting folders change on one thread.
@@ -12,6 +13,9 @@
 #[cfg(test)]
 pub(crate) mod insights_tests;
 pub mod meetings;
+pub mod search;
+#[cfg(test)]
+pub(crate) mod search_tests;
 
 use hark_config::Settings;
 use hark_pipeline::DictationRecord;
@@ -100,6 +104,7 @@ pub fn retention(settings: &Settings) -> Retention {
 pub struct StorageHandle {
     tx: Option<Sender<StorageCmd>>,
     reader: Store,
+    search: search::Search,
     audio_key: Option<hark_crypto::AudioKey>,
     generations: Arc<Generations>,
     worker: Option<JoinHandle<()>>,
@@ -142,6 +147,12 @@ impl StorageHandle {
         &self.reader
     }
 
+    /// The search thread: every query that has text to match goes here, never
+    /// to `reader`, because it decrypts the whole table.
+    pub fn search(&self) -> &search::Search {
+        &self.search
+    }
+
     /// The 256-bit key for meeting audio files on disk (`HARKENC1`).
     pub fn audio_key(&self) -> Option<&hark_crypto::AudioKey> {
         self.audio_key.as_ref()
@@ -174,10 +185,11 @@ impl Drop for StorageHandle {
     }
 }
 
-/// Open both encrypted connections (migrating any legacy plaintext DB and
-/// applying pending migrations) and start the worker. `ctx` is the sanctioned
-/// cross-thread wake-up: a repaint after each write refreshes the history panel
-/// while the app sits idle.
+/// Open the writer and reader connections (migrating any legacy plaintext DB
+/// and applying pending migrations) and start the storage and search threads.
+/// The search thread opens its own connection at the first search. `ctx` is the
+/// sanctioned cross-thread wake-up: a repaint after each write refreshes the
+/// history panel while the app sits idle.
 pub fn spawn(
     db_path: &Path,
     keys: &hark_crypto::StorageKeys,
@@ -185,20 +197,23 @@ pub fn spawn(
 ) -> Result<StorageHandle, StoreError> {
     // Meeting audio lives beside the database: <data_dir>/meetings/<id>/.
     let meetings_dir = db_path.with_file_name("meetings");
+    let (search_path, search_keys) = (db_path.to_path_buf(), keys.store().clone());
     Ok(start(
         Store::open_encrypted(db_path, keys.store())?,
         Store::open_encrypted(db_path, keys.store())?,
+        Box::new(move || Store::open_encrypted(&search_path, &search_keys)),
         Some(keys.audio().clone()),
         meetings_dir,
         ctx,
     ))
 }
 
-/// Start the worker over two open connections (the seam tests drive with
-/// in-memory stores).
+/// Start the threads over two open connections and a way to open the search
+/// thread's (the seam tests drive with in-memory stores).
 fn start(
     writer: Store,
     reader: Store,
+    open_search: search::Open,
     audio_key: Option<hark_crypto::AudioKey>,
     meetings_dir: PathBuf,
     ctx: egui::Context,
@@ -207,6 +222,7 @@ fn start(
     let generations = Arc::new(Generations::default());
     let worker_generations = Arc::clone(&generations);
     let (done_tx, worker_done) = mpsc::channel();
+    let search = search::Search::start(open_search, ctx.clone());
     let worker = std::thread::Builder::new()
         .name("hark-storage".to_string())
         .spawn(move || {
@@ -217,6 +233,7 @@ fn start(
     StorageHandle {
         tx: Some(tx),
         reader,
+        search,
         audio_key,
         generations,
         worker: Some(worker),
@@ -407,6 +424,7 @@ mod tests {
         start(
             Store::open_in_memory().expect("writer"),
             Store::open_in_memory().expect("reader"),
+            Box::new(Store::open_in_memory),
             None,
             no_meetings().to_path_buf(),
             egui::Context::default(),

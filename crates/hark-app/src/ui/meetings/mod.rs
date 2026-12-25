@@ -4,11 +4,14 @@
 //!
 //! Queries go through the UI's reader connection and are cached on the
 //! storage write generation, like History, so idle frames never touch the
-//! database. Every write goes to the storage worker.
+//! database. Searches run on the search thread instead (`live_search.rs`).
+//! Every write goes to the storage worker.
 
 mod assign;
 mod detail;
 mod notes;
+#[cfg(test)]
+mod search_tests;
 mod share;
 mod speakers;
 mod transcript;
@@ -16,6 +19,7 @@ mod transcript;
 use crate::meeting::{MeetingController, MeetingStatus};
 use crate::storage::StorageHandle;
 use crate::theme;
+use crate::ui::live_search::LiveSearch;
 use crate::ui::{format, widgets};
 use egui::{RichText, ScrollArea, TextEdit, Ui};
 use hark_config::{AutoDetect, Settings};
@@ -36,8 +40,12 @@ const ANNOUNCEMENT: &str = "I'm using Hark to transcribe this meeting.";
 pub struct MeetingsPage {
     search: String,
     list: Vec<MeetingSummary>,
-    /// (generation, search) the list reflects.
-    list_key: Option<(u64, String)>,
+    /// The search the list answers. While another one runs, the list stays as
+    /// it was.
+    list_query: String,
+    /// The write generation the list was last checked against.
+    list_generation: Option<u64>,
+    live: LiveSearch<String, Vec<MeetingSummary>>,
     fetch_error: Option<String>,
     selected: Option<String>,
     detail: detail::DetailView,
@@ -49,7 +57,9 @@ impl MeetingsPage {
         MeetingsPage {
             search: String::new(),
             list: Vec::new(),
-            list_key: None,
+            list_query: String::new(),
+            list_generation: None,
+            live: LiveSearch::new(),
             fetch_error: None,
             selected: None,
             detail: detail::DetailView::default(),
@@ -243,29 +253,93 @@ impl MeetingsPage {
     }
 
     fn refresh(&mut self, storage: &StorageHandle) {
-        let key = (storage.generation(), self.search.trim().to_string());
-        if self.list_key.as_ref() == Some(&key) {
+        let generation = storage.generation();
+        let query = self.search.trim().to_string();
+        if query.is_empty() {
+            // Read here and now: waiting for the search thread would show the
+            // last search's misses as "No meetings yet."
+            self.live.stop();
+            if self.list_generation == Some(generation) && self.list_query.is_empty() {
+                return;
+            }
+            match storage.reader().meetings(None) {
+                Ok(list) => {
+                    self.list = list;
+                    self.fetch_error = None;
+                }
+                Err(e) => {
+                    self.fetch_error = Some(format!("The local database returned an error: {e}"))
+                }
+            }
+            self.list_query = query;
+            self.list_generation = Some(generation);
             return;
         }
-        match storage.reader().meetings(Some(&key.1)) {
-            Ok(list) => {
-                self.list = list;
-                self.fetch_error = None;
+        let landed = self.live.poll(query.clone(), generation, |query| {
+            storage.search().meetings(query)
+        });
+        if let Some(landed) = landed {
+            match landed.result {
+                Ok(list) => {
+                    self.list = list;
+                    self.fetch_error = None;
+                }
+                Err(e) => self.fetch_error = Some(e),
             }
-            Err(e) => self.fetch_error = Some(format!("The local database returned an error: {e}")),
+            self.list_query = query;
+            self.list_generation = Some(landed.generation);
         }
-        self.list_key = Some(key);
+        // The search that includes the newest writes is still running, but a
+        // meeting deleted meanwhile must not stay clickable until it is done.
+        if self.list_generation != Some(generation) {
+            let reader = storage.reader();
+            let mut failed = None;
+            self.list.retain(|m| {
+                reader.meeting_exists(&m.id).unwrap_or_else(|e| {
+                    failed = Some(format!("The local database returned an error: {e}"));
+                    false
+                })
+            });
+            if failed.is_some() {
+                self.fetch_error = failed;
+            }
+            self.list_generation = Some(generation);
+        }
+    }
+
+    /// The list does not answer what is in the search box yet.
+    fn waiting(&self) -> bool {
+        self.list_query != self.search.trim()
     }
 
     fn list_view(&mut self, ui: &mut Ui, meetings: &MeetingController) {
-        ui.add(
-            TextEdit::singleline(&mut self.search)
-                .hint_text("Search meetings")
-                .desired_width(theme::TOOLBAR_SEARCH_WIDTH),
-        );
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                TextEdit::singleline(&mut self.search)
+                    .hint_text("Search meetings")
+                    .desired_width(theme::TOOLBAR_SEARCH_WIDTH),
+            );
+            if response.changed() {
+                // `refresh` already ran this frame.
+                ui.ctx().request_repaint();
+            }
+            if self.waiting() {
+                ui.label(RichText::new("Searching…").small().weak());
+            }
+        });
         ui.add_space(theme::GAP);
         if let Some(error) = &self.fetch_error {
             widgets::empty_state(ui, theme::icons::WARNING, "Meetings cannot be read.", error);
+            return;
+        }
+        if self.list.is_empty() && (self.waiting() || self.live.searching()) {
+            // Not "No matches." until a finished search says so.
+            widgets::empty_state(
+                ui,
+                theme::icons::MAGNIFYING_GLASS,
+                "Searching…",
+                "Search covers titles and what was said.",
+            );
             return;
         }
         if self.list.is_empty() {

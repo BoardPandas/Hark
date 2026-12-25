@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Off-UI-thread search (0.74.66, 2026-12-25)
+
+- Reviewed over `efde04f`: `crates/hark-store/src/{lib,meetings,search}.rs`, `crates/hark-store/tests/search.rs`, `crates/hark-app/src/storage/{mod,search,search_tests}.rs`, `crates/hark-app/src/ui/{mod,live_search}.rs`, `crates/hark-app/src/ui/history/{mod,search_tests}.rs`, and `crates/hark-app/src/ui/meetings/{mod,search_tests}.rs`.
+- Updated `core/ARCHITECTURE.md`, `core/DATA_STORAGE.md`, `features/DESKTOP_UI.md`, and `features/MEETINGS.md`. The global baseline remains `784272c`.
+
 ## Invocations skip warnings per frame (0.74.65, 2026-12-25)
 
 - Reviewed over `38bae31`: `crates/hark-app/src/ui/invocations/mod.rs`, `crates/hark-app/src/ui/invocations/book.rs`, and `crates/hark-app/src/ui/invocations/skip.rs`.
