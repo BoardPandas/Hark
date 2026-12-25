@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.51] - 2026-12-24
+
+### Changed
+
+- CI builds its tests without debug info, which makes them link faster and the caches smaller. Released builds never had it. The app is the same as 0.74.50.
+
 ## [0.74.50] - 2026-12-24
 
 ### Changed

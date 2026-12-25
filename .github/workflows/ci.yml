@@ -23,6 +23,16 @@ on:
 permissions:
   contents: read
 
+# No debug info in the test build. Nothing in CI attaches a debugger, and it is
+# most of what the dev profile writes, links and caches. A failed assertion
+# still prints its file and line (that is not debug info); only the frames of a
+# RUST_BACKTRACE lose theirs.
+#
+# KEEP IN STEP with release.yml: rust-cache hashes every CARGO_* variable into
+# its key, so the release check jobs restore this cache only if they set the same.
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
 # Save build caches on main so PRs share them across branches. PR-specific
 # caches consumed several gigabytes each and displaced main's entries.
 

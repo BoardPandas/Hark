@@ -95,8 +95,14 @@ permissions:
 # ci.yml's `rust` job sets this on every leg, so the check jobs carry it too
 # and see the same environment as the cache they restore. It is also the
 # deployment target the shipped macOS binary is built for. Inert elsewhere.
+#
+# CARGO_PROFILE_DEV_DEBUG is here for the same reason: rust-cache hashes it into
+# the key, so without it the check jobs would miss ci.yml's cache. It changes the
+# dev profile only. The shipped binaries are built with --release, which never
+# reads it.
 env:
   MACOSX_DEPLOYMENT_TARGET: "14.2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
