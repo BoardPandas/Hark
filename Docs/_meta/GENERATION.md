@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## No debug info in CI test builds (0.74.51, 2026-12-24)
+
+- Reviewed over `fa6b570`: `CARGO_PROFILE_DEV_DEBUG` in `ci.yml` and `release.yml`.
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Workspace test command (0.74.50, 2026-12-24)
 
 - Reviewed the working tree over `cd979e6`: the test gate in `AGENTS.md` and `.claude/rules/tests.md`, and the new "Build cost" section in `.claude/rules/rust.md`.
