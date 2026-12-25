@@ -45,6 +45,13 @@ concurrency:
 #
 # Run the independent checks in parallel. The Windows wiring job used to
 # delay the Rust matrix and coverage by about a minute on each run.
+#
+# FASTER MACHINES. The jobs that compile run on whatever runner label the
+# repository variables CI_WINDOWS_RUNNER and CI_LINUX_RUNNER name, and on GitHub's
+# standard machines when they are unset. Delete a variable to switch back; no
+# commit is needed. Pull requests from forks always use the standard machines.
+# .github/RELEASING.md lists the variables and what must exist before one is set:
+# a label no runner answers to leaves the job queued, not failed.
 jobs:
   # Rule scoping and hook matchers fail SILENTLY when miswired: a rule with a
   # dead glob is indistinguishable from one that simply has not triggered. This
@@ -295,7 +302,10 @@ jobs:
     name: coverage (llvm-cov)
     needs: changes
     if: needs.changes.outputs.rust != 'false'
-    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
+    runs-on: >-
+      ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' ||
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && vars.CI_LINUX_RUNNER || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -405,7 +415,9 @@ jobs:
           && 'boardpandas-linux-backup' || matrix.runner ||
           github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && matrix.windows_runner || matrix.os }}
+          && matrix.windows_runner ||
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && matrix.fast_runner || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -414,6 +426,9 @@ jobs:
         include:
           - os: windows-latest
             windows_runner: [self-hosted, Windows, X64, boardpandas-uther]
+            fast_runner: ${{ vars.CI_WINDOWS_RUNNER }}
+          - os: ubuntu-26.04
+            fast_runner: ${{ vars.CI_LINUX_RUNNER }}
           - os: macos-26
             runner: [self-hosted, macOS, ARM64, boardpandas-mac-mini]
     steps:
@@ -513,7 +528,9 @@ jobs:
     runs-on: >-
       ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || 'windows-latest' }}
+          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') ||
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && vars.CI_WINDOWS_RUNNER || 'windows-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

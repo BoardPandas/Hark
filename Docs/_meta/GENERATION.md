@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Optional faster build machines (0.74.58, 2026-12-24)
+
+- Reviewed over `eafed92`: the `runs-on` expressions in `ci.yml` and `release.yml`, the Ubuntu version check in `linux-build`, and `RELEASING.md`.
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## CI skips Rust jobs when no Rust changed (0.74.57, 2026-12-24)
 
 - Reviewed over `5234cf6`: the `changes` job in `ci.yml` and `scripts/ci-rust-changed.mjs`. `_toc.yaml` maps the script.
