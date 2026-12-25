@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Linux hotkey rescan tracking (0.74.63, 2026-12-25)
+
+- Reviewed over `e060ad5`: `crates/hark-hotkey/Cargo.toml`, `crates/hark-hotkey/CLAUDE.md`, `crates/hark-hotkey/src/evdev_nodes.rs`, `crates/hark-hotkey/src/evdev_nodes_tests.rs`, `crates/hark-hotkey/src/hook_linux.rs`, and `crates/hark-hotkey/src/lib.rs`.
+- Updated `features/AUDIO_CAPTURE.md`. The global baseline remains `784272c`.
+
 ## Startup plaintext scan indexes (0.74.62, 2026-12-25)
 
 - Reviewed over `06f61dd`: `crates/hark-store/Cargo.toml`, `crates/hark-store/src/crypto.rs`, and `crates/hark-store/tests/encryption.rs`.

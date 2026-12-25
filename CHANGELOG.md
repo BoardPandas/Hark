@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.63] - 2026-12-25
+
+### Fixed
+
+- Linux: push-to-talk no longer reacts late at random. Hark reopened every input device every two seconds, and a key pressed or released during that time was noticed only afterwards, which could cut off the start of a dictation or drop a short one. It now opens a device only when it is new or has changed.
+- Linux: a keyboard that is unplugged and plugged back in within two seconds works again. Hark could keep listening to the old connection.
+
 ## [0.74.62] - 2026-12-25
 
 ### Changed

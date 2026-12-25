@@ -99,6 +99,14 @@
 - **One thread owns every device.** `poll(2)` over all keyboard fds plus a
   shutdown self-pipe; the tracker, the watchdog and the hotplug rescan all run
   on it, so nothing locks the tracker and no edge is observed out of order.
+- **The rescan opens only new or changed nodes, and never during a hold.**
+  Closing an evdev node waits for a kernel RCU grace period on the thread that
+  reads the keys, so reopening every node each pass delivered presses and
+  releases late. `evdev_nodes.rs` compares inode, device number, mode and ctime
+  with the last listing instead; do not go back to `evdev::enumerate` here. A
+  node that will not open is retried with backoff and never given up on.
+- **`engaged` must clear when the watchdog heals a hold.** The rescan waits for
+  it, so a stale `true` would leave a replugged keyboard unread for good.
 - **Skip devices named `Hark*`.** There is no `LLKHF_INJECTED` here: our own
   uinput paste keyboard is indistinguishable from hardware once its events
   reach `/dev/input`, and reading it back re-triggers the chord forever.
@@ -122,8 +130,8 @@
 - **The permission failure is phrased as the fix.** `HotkeyError::Install`
   carries the `usermod -aG input` instruction, because it reaches the Settings
   window and the user is the only one who can act on it. `has_unreadable_nodes`
-  is what separates "no keyboard" from "no permission" — `evdev::enumerate`
-  silently drops nodes it cannot open, so the two look identical without it.
+  is what separates "no keyboard" from "no permission" — a node
+  that will not open is only queued for retry, so the two look identical without it.
 
 ## macOS (`hook_mac.rs`, CGEventTap)
 

@@ -29,17 +29,21 @@
 //!   inflate the recorder's edge counter into nonsense.
 //! - **Hotplug is real here.** A USB keyboard plugged in after launch is a new
 //!   `eventN` node that no open fd covers, so the loop rescans on a cadence
-//!   rather than trusting the set it opened at startup.
+//!   rather than trusting the set it opened at startup. The rescan lists the
+//!   directory and opens only new or changed nodes, never while a chord is
+//!   held: this thread also reads the keys, and closing an evdev node stalls
+//!   it (`evdev_nodes.rs`).
 
 use crate::capture::CaptureEvent;
 use crate::edges::{ChordTracker, PttChord, PttEvent};
+use crate::evdev_nodes::{self, Nodes};
 use crate::keycode::{PttKeyCode, ALL_KEYS};
 use crate::shortcuts::{ShortcutEvent, ShortcutTracker};
 use crate::{AliveGuard, CaptureTap, HotkeyError, ListenerHandle};
 use evdev::{Device, EventType, KeyCode};
 use std::io::{PipeReader, PipeWriter, Write};
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
@@ -52,9 +56,12 @@ use PttKeyCode as K;
 /// mid-hold) would otherwise wedge the tracker engaged forever.
 const WATCHDOG_MS: i32 = 250;
 
-/// Look for added or removed keyboards every two seconds. This also sets the
-/// idle poll timeout when no chord is held.
+/// How often the loop looks for keyboards that appeared or vanished. Also the
+/// poll timeout when no chord is held, so an idle Hark wakes every two seconds
+/// to list and `stat` the event nodes and nothing else.
 const RESCAN_MS: i32 = 2_000;
+
+const INPUT_DIR: &str = "/dev/input";
 
 /// Devices named with this prefix are ours (`hark-inject`'s uinput keyboard)
 /// and are never read: doing so would feed our own synthesized Ctrl+V straight
@@ -244,34 +251,27 @@ fn is_chord_capable(device: &Device) -> bool {
         .any(|code| keys.contains(code))
 }
 
-/// Open every readable keyboard, skipping our own virtual device.
-///
-/// `evdev::enumerate` silently drops nodes it cannot open, so "no devices" is
-/// indistinguishable here from "no permission" -- the caller separates the two
-/// by looking at whether `/dev/input` has any `event*` nodes at all.
-fn scan() -> Vec<(PathBuf, Device)> {
-    evdev::enumerate()
-        .filter(|(_, device)| {
-            !device
-                .name()
-                .is_some_and(|n| n.starts_with(OWN_DEVICE_PREFIX))
-        })
-        .filter(|(_, device)| is_chord_capable(device))
-        .filter_map(|(path, device)| {
-            // Blocking reads would park the loop in one device's fd and
-            // starve every other keyboard plus the watchdog.
-            match device.set_nonblocking(true) {
-                Ok(()) => Some((path, device)),
-                Err(e) => {
-                    log::warn!(
-                        "hark-hotkey: cannot set {} non-blocking: {e}",
-                        path.display()
-                    );
-                    None
-                }
-            }
-        })
-        .collect()
+/// Is this the virtual keyboard `hark-inject` pastes through?
+pub(crate) fn is_own_device(name: Option<&str>) -> bool {
+    name.is_some_and(|n| n.starts_with(OWN_DEVICE_PREFIX))
+}
+
+/// Open one event node if it is a keyboard we should read. `Ok(None)` means it
+/// opened and is not one: a mouse, or our own virtual device.
+fn open_keyboard(path: &Path) -> std::io::Result<Option<Device>> {
+    let device = Device::open(path)?;
+    if is_own_device(device.name()) || !is_chord_capable(&device) {
+        return Ok(None);
+    }
+    // Blocking reads would park the loop in one device's fd and starve every
+    // other keyboard plus the watchdog.
+    device.set_nonblocking(true).inspect_err(|e| {
+        log::warn!(
+            "hark-hotkey: cannot set {} non-blocking: {e}",
+            path.display()
+        );
+    })?;
+    Ok(Some(device))
 }
 
 /// Does `/dev/input` hold event nodes we were not allowed to open? That is the
@@ -436,7 +436,21 @@ pub(crate) fn spawn_capture(tx: Sender<CaptureEvent>) -> Result<ListenerHandle, 
 /// Open the devices, then read them until asked to stop. Runs as the entire
 /// body of the dedicated listener thread.
 fn spawn_loop(thread_name: &str, mode: Mode) -> Result<ListenerHandle, HotkeyError> {
-    let devices = scan();
+    let mut nodes = Nodes::default();
+    let mut devices = Vec::new();
+    // Nodes that will not open are kept for a retry rather than reported, so
+    // "no devices" is indistinguishable here from "no permission"; the check
+    // below separates the two.
+    match evdev_nodes::list(Path::new(INPUT_DIR)) {
+        Ok(listing) => {
+            nodes.update(listing, &mut devices, Instant::now(), open_keyboard);
+        }
+        Err(e) => {
+            return Err(HotkeyError::Install(format!(
+                "cannot list the keyboards under {INPUT_DIR}: {e}"
+            )))
+        }
+    }
     if devices.is_empty() {
         return Err(if has_unreadable_nodes() {
             permission_error()
@@ -461,7 +475,7 @@ fn spawn_loop(thread_name: &str, mode: Mode) -> Result<ListenerHandle, HotkeyErr
         .name(thread_name.to_string())
         .spawn(move || {
             let _alive = AliveGuard(thread_alive);
-            run(&name, mode, devices, read_fd, &thread_stopping);
+            run(&name, mode, nodes, devices, read_fd, &thread_stopping);
             log::info!("{name}: evdev listener stopped");
         })
         .map_err(|e| HotkeyError::Install(format!("cannot spawn listener thread: {e}")))?;
@@ -480,6 +494,7 @@ fn spawn_loop(thread_name: &str, mode: Mode) -> Result<ListenerHandle, HotkeyErr
 fn run(
     name: &str,
     mut mode: Mode,
+    mut nodes: Nodes,
     mut devices: Vec<(PathBuf, Device)>,
     read_fd: PipeReader,
     stopping: &AtomicBool,
@@ -521,6 +536,7 @@ fn run(
         }
 
         let mut disconnected = false;
+        let mut failed: Vec<PathBuf> = Vec::new();
         // Keep later transitions available while replaying the batch: a live
         // key-state query may already include their releases. Device borrows
         // also end before dispatch needs the kernel state of other members.
@@ -531,9 +547,10 @@ fn run(
             if slot.revents == 0 {
                 continue;
             }
-            // POLLERR/POLLHUP is an unplugged keyboard. Leave it for the
-            // rescan below to drop; reading it would only spin.
+            // POLLERR/POLLHUP is an unplugged keyboard. poll would report it
+            // again at once, so it leaves the set now, not at the next rescan.
             if slot.revents & libc::POLLIN == 0 {
+                failed.push(path.clone());
                 continue;
             }
             let events = match device.fetch_events() {
@@ -544,6 +561,7 @@ fn run(
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                 Err(e) => {
                     log::warn!("{name}: {} read failed ({e})", path.display());
+                    failed.push(path.clone());
                     continue;
                 }
             };
@@ -575,8 +593,16 @@ fn run(
             }
         }
 
-        if engaged && watchdog(&mut mode, &devices) {
-            engaged = false;
+        // Before the watchdog, so a chord held on a keyboard that just went
+        // away is judged without it.
+        for path in &failed {
+            log::info!("{name}: {} went away", path.display());
+            nodes.mark_failed(path, Instant::now());
+            devices.retain(|(known, _)| known != path);
+        }
+
+        if engaged && watchdog(&mut mode, &devices, &mut engaged, Instant::now()) {
+            disconnected = true;
         }
 
         if disconnected {
@@ -586,9 +612,12 @@ fn run(
             return;
         }
 
-        if last_scan.elapsed() >= Duration::from_millis(RESCAN_MS as u64) {
+        // Never during a hold: opening a newly plugged device can stall this
+        // thread, and the release edge is what ends the recording. The
+        // watchdog bounds how long a hold can defer it.
+        if !engaged && last_scan.elapsed() >= Duration::from_millis(RESCAN_MS as u64) {
             last_scan = Instant::now();
-            rescan(name, &mut devices);
+            rescan(name, &mut nodes, &mut devices);
         }
     }
 }
@@ -649,13 +678,20 @@ fn dispatch(
 
 /// One watchdog poll: if a chord the tracker believes is held is no longer
 /// physically down, its release never arrived -- emit it so the recording ends
-/// instead of running forever. Returns true when it healed one.
-fn watchdog(mode: &mut Mode, devices: &[(PathBuf, Device)]) -> bool {
+/// instead of running forever. Clears `engaged` once nothing is held, which is
+/// also what lets the rescan run again after an unplug mid-hold. Returns true
+/// when the receiving end has gone away.
+fn watchdog(
+    mode: &mut Mode,
+    devices: &[(PathBuf, Device)],
+    engaged: &mut bool,
+    now: Instant,
+) -> bool {
     match mode {
         Mode::Ptt { tracker, tx, .. } => {
-            let Some(event) =
-                tracker.resync_released(|key| physically_down(devices, key), Instant::now())
-            else {
+            let healed = tracker.resync_released(|key| physically_down(devices, key), now);
+            *engaged = tracker.is_engaged();
+            let Some(event) = healed else {
                 return false;
             };
             log::warn!("push-to-talk release never arrived; ending the recording");
@@ -664,8 +700,9 @@ fn watchdog(mode: &mut Mode, devices: &[(PathBuf, Device)]) -> bool {
         Mode::Shortcuts { tracker, tx, .. } => {
             // Heal both chords' releases, but only dictation needs the
             // outgoing edge; a meeting toggle is never invented from a poll.
-            let Some(event) = tracker.resync(|key| physically_down(devices, key), Instant::now())
-            else {
+            let healed = tracker.resync(|key| physically_down(devices, key), now);
+            *engaged = tracker.engaged();
+            let Some(event) = healed else {
                 return false;
             };
             log::warn!("push-to-talk release never arrived; ending the recording");
@@ -692,23 +729,24 @@ fn physically_down(devices: &[(PathBuf, Device)], key: PttKeyCode) -> bool {
 }
 
 /// Pick up keyboards plugged in since the last pass and drop the ones that
-/// vanished. Compares by device node path; a re-plugged keyboard usually gets
-/// a fresh `eventN`, so it arrives as an addition rather than a stale fd.
-fn rescan(name: &str, devices: &mut Vec<(PathBuf, Device)>) {
-    let found = scan();
-    if found.len() == devices.len()
-        && found
-            .iter()
-            .all(|(path, _)| devices.iter().any(|(known, _)| known == path))
-    {
-        return;
+/// vanished. Opens nothing when the directory is unchanged, and keyboards that
+/// stay attached keep their fd, so no buffered edge is lost to a rescan.
+fn rescan(name: &str, nodes: &mut Nodes, devices: &mut Vec<(PathBuf, Device)>) {
+    let listing = match evdev_nodes::list(Path::new(INPUT_DIR)) {
+        Ok(listing) => listing,
+        Err(e) => {
+            // Keep reading what is already open; the next pass tries again.
+            log::warn!("{name}: cannot list {INPUT_DIR} ({e})");
+            return;
+        }
+    };
+    let before = devices.len();
+    if nodes.update(listing, devices, Instant::now(), open_keyboard) {
+        log::info!(
+            "{name}: keyboard set changed ({before} -> {})",
+            devices.len()
+        );
     }
-    log::info!(
-        "{name}: keyboard set changed ({} -> {})",
-        devices.len(),
-        found.len()
-    );
-    *devices = found;
 }
 
 #[cfg(test)]
@@ -775,8 +813,54 @@ mod tests {
             ]
         );
         assert!(!engaged);
-        assert!(!watchdog(&mut mode, &[]));
+        assert!(!watchdog(&mut mode, &[], &mut engaged, Instant::now()));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn unplugging_the_keyboard_mid_hold_ends_the_hold_and_frees_the_rescan() {
+        // The rescan waits for `engaged` to clear. If healing left it set, the
+        // keyboard plugged back in would never be opened.
+        let chord = || PttChord::parse("LCtrl+LWin").unwrap();
+        let tap = || Arc::new(std::sync::OnceLock::new());
+        let (ptt_tx, ptt_rx) = mpsc::channel();
+        let (shared_tx, shared_rx) = mpsc::channel();
+        let ptt = Mode::Ptt {
+            tracker: ChordTracker::with_lock_suppression(chord(), false),
+            tx: ptt_tx,
+            tap: tap(),
+        };
+        let shared = Mode::Shortcuts {
+            tracker: Box::new(ShortcutTracker::new(chord(), false, None, None)),
+            tx: shared_tx,
+            tap: tap(),
+        };
+        for mut mode in [ptt, shared] {
+            let mut engaged = false;
+            // One batch, so the shared tracker sees Ctrl's later release and
+            // counts it as held now without a device to ask.
+            let edges = [(K::LCtrl, true), (K::LWin, true), (K::LCtrl, false)];
+            for index in 0..2 {
+                let (key, down) = edges[index];
+                dispatch(&mut mode, key, down, &mut engaged, &edges[index + 1..], &[]);
+            }
+            assert!(engaged);
+            // The device is gone, so no release arrives and no key reads down.
+            let later = Instant::now() + Duration::from_secs(2);
+            assert!(!watchdog(&mut mode, &[], &mut engaged, later));
+            assert!(!engaged);
+        }
+        assert_eq!(
+            ptt_rx.try_iter().collect::<Vec<_>>(),
+            [PttEvent::Down, PttEvent::UpMissed]
+        );
+        assert_eq!(
+            shared_rx.try_iter().collect::<Vec<_>>(),
+            [
+                ShortcutEvent::Dictation(PttEvent::Down),
+                ShortcutEvent::Dictation(PttEvent::UpMissed),
+            ]
+        );
     }
 
     #[test]
@@ -868,6 +952,8 @@ mod tests {
         // Keyboard". Reading it back would feed our own synthesized Ctrl+V
         // into the tracker, which on a Ctrl-containing chord is a dictation
         // loop that never stops.
-        assert!("Hark Virtual Keyboard".starts_with(OWN_DEVICE_PREFIX));
+        assert!(is_own_device(Some("Hark Virtual Keyboard")));
+        assert!(!is_own_device(Some("AT Translated Set 2 keyboard")));
+        assert!(!is_own_device(None));
     }
 }
