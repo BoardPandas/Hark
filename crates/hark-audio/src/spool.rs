@@ -10,7 +10,7 @@ use hark_crypto::stream::{
     is_encrypted_file, recover_encrypted_file, ChunkedDecryptReader, ChunkedEncryptWriter,
     StreamRecovery, SPOOL_CHUNK_SIZE,
 };
-use hark_crypto::AudioKey;
+use hark_crypto::{AudioKey, CryptoError};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +33,18 @@ const BYTES_PER_SAMPLE: u64 = 2;
 const MAX_SAMPLES: u64 = (u32::MAX as u64 - 36) / BYTES_PER_SAMPLE;
 /// Samples converted per write: 8 KiB of bytes on the stack.
 const WRITE_BATCH: usize = 4096;
+
+/// Keep OS error kinds intact across encrypted file operations. Callers must
+/// be able to distinguish a disk failure from an invalid recording.
+pub(crate) fn stream_error(error: CryptoError) -> io::Error {
+    match error {
+        CryptoError::Io(e) => e,
+        CryptoError::InvalidFormat(_) | CryptoError::Decrypt => {
+            io::Error::new(io::ErrorKind::InvalidData, error)
+        }
+        _ => io::Error::other(error),
+    }
+}
 
 /// The canonical 44-byte PCM header for `samples` of 16 kHz mono i16.
 fn header(samples: u64) -> [u8; HEADER_LEN as usize] {
@@ -106,7 +118,7 @@ impl SpoolWriter {
     /// plaintext audio on disk.
     pub fn create_encrypted(path: &Path, audio_key: &AudioKey) -> io::Result<Self> {
         let mut enc = ChunkedEncryptWriter::create(path, audio_key, SPOOL_CHUNK_SIZE, true)
-            .map_err(|e| io::Error::other(e.to_string()))?;
+            .map_err(stream_error)?;
         enc.write_all(&header(0))?;
         Ok(SpoolWriter {
             sink: Some(SpoolSink::Encrypted(enc)),
@@ -186,9 +198,7 @@ impl SpoolWriter {
                 patch_sizes(&mut file, self.samples)
             }
             SpoolSink::Encrypted(writer) => {
-                writer
-                    .finish()
-                    .map_err(|e| io::Error::other(e.to_string()))?;
+                writer.finish().map_err(stream_error)?;
                 Ok(())
             }
         }
@@ -253,7 +263,7 @@ pub(crate) fn open_encrypted(
     })?;
     ChunkedDecryptReader::open(path, key)
         .map(Some)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))
+        .map_err(stream_error)
 }
 
 /// Number of mono 16 kHz i16 samples in a spool file (encrypted `HARKENC1` or
@@ -284,8 +294,7 @@ pub fn recover_with_key(path: &Path, audio_key: Option<&AudioKey>) -> io::Result
                 "encrypted spool cannot be recovered without its storage key",
             )
         })?;
-        let outcome = recover_encrypted_file(path, key)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let outcome = recover_encrypted_file(path, key).map_err(stream_error)?;
         return Ok(match outcome {
             StreamRecovery::Intact { plaintext_len } => Recovery::Intact {
                 samples: plaintext_len.saturating_sub(HEADER_LEN) / BYTES_PER_SAMPLE,

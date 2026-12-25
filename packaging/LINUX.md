@@ -8,11 +8,14 @@ same step on every distribution.
 
 Download the package for your distribution from the
 [latest release](https://github.com/BoardPandas/Hark/releases/latest).
+In the download directory, run the matching command with `VERSION` replaced by
+the version in the filename.
 
 ```bash
-sudo apt install ./Hark-<version>-linux-x64.deb          # Debian, Ubuntu, Mint, Pop!_OS
-sudo dnf install ./Hark-<version>-linux-x64.rpm          # Fedora, RHEL, openSUSE
-sudo pacman -U Hark-<version>-linux-x64.pkg.tar.zst      # Arch, Manjaro, EndeavourOS, CachyOS
+sudo apt install ./Hark-VERSION-linux-x64.deb          # Debian, Ubuntu, Mint, Pop!_OS
+sudo dnf install ./Hark-VERSION-linux-x64.rpm          # Fedora, RHEL
+sudo zypper install ./Hark-VERSION-linux-x64.rpm       # openSUSE
+sudo pacman -U ./Hark-VERSION-linux-x64.pkg.tar.zst    # Arch, Manjaro, EndeavourOS, CachyOS
 ```
 
 A portable `.tar.gz` is also published for distributions none of those cover;
@@ -94,11 +97,16 @@ Then do the `input` group step above.
 
 ## Updating
 
-Your package manager handles it — `apt upgrade`, `dnf upgrade`, `pacman -Syu`.
-Hark tells you when a new version exists and links to the release, but it never
-replaces its own binary on Linux: that file belongs to the package manager, and
-overwriting it would fail the package's integrity checks and be reverted by the
-next upgrade.
+Hark links to the new release when an update is available. Installing a
+downloaded package adds no software repository, so routine system updates
+won't fetch newer Hark releases.
+
+1. Quit Hark and download the new package from the
+   [latest release](https://github.com/BoardPandas/Hark/releases/latest).
+2. Repeat the [install command](#install) for the new file. If you used the
+   [portable tarball](#portable-tarball), extract the new archive and repeat
+   the manual install commands instead.
+3. Reopen Hark. Existing `input` group membership still applies.
 
 ## Known platform differences
 

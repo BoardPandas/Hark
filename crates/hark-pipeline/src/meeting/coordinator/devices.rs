@@ -68,9 +68,8 @@ impl Coordinator {
     }
 
     /// A track went silent past its watchdog limit. Say so once per track,
-    /// naming the right device when the probe knows it. Them is only worth a
-    /// notice while the call app is playing something; otherwise the count
-    /// goes on and is checked again at the next limit.
+    /// naming the right device when the probe knows it. Only Windows has
+    /// render sessions to distinguish silence from absent playback.
     pub(super) fn silence(&mut self, channel: Channel) {
         let Some(active) = &self.active else {
             return;
@@ -93,11 +92,9 @@ impl Coordinator {
                     in_app.as_deref(),
                 ))
             }
-            Channel::Them => active
-                .app
-                .as_deref()
-                .and_then(playing_endpoint)
-                .map(|endpoint| them_silence_text(app_name.as_deref(), &endpoint)),
+            Channel::Them => playback_notice(app_name.as_deref(), cfg!(windows), || {
+                active.app.as_deref().and_then(playing_endpoint)
+            }),
         };
         let Some(text) = text else {
             log::info!("meeting {id}: {channel:?} silent, but no call app is playing; no notice");
@@ -174,10 +171,22 @@ pub(super) fn me_silence_text(
     }
 }
 
-fn them_silence_text(app_name: Option<&str>, endpoint: &str) -> String {
-    format!(
+pub(super) fn playback_notice(
+    app_name: Option<&str>,
+    has_render_sessions: bool,
+    playing: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    if !has_render_sessions {
+        return Some(
+            "Hark has captured no system audio for 2 minutes. If you can hear other people, \
+             check your call's audio output. They may be missing from these notes."
+                .into(),
+        );
+    }
+    let endpoint = playing()?;
+    Some(format!(
         "Hark has heard nothing from the call for 2 minutes, although {} is playing to \
          {endpoint}. Other people may be missing from these notes.",
         app_name.unwrap_or("the call app")
-    )
+    ))
 }

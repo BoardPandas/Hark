@@ -12,7 +12,9 @@ if [ "$1" = "configure" ]; then
     udevadm control --reload-rules >/dev/null 2>&1 || true
     udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || true
 
-    cat <<'NOTE'
+    # dpkg passes the previous configured version on upgrades.
+    if [ -z "${2:-}" ]; then
+        cat <<'NOTE'
 
 Hark needs permission to watch your keyboard for the push-to-talk chord and to
 paste through a virtual keyboard. Add yourself to the "input" group, then log
@@ -22,6 +24,7 @@ login):
     sudo usermod -aG input $USER
 
 NOTE
+    fi
 fi
 
 exit 0

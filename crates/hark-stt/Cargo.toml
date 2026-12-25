@@ -63,6 +63,7 @@ default = []
 live = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:rubato"]
 
 [dev-dependencies]
+hark-config = { path = "../hark-config" }
 hound = "3.5"
 # The live probe turns on the adapter's own diagnostics; without a logger
 # installed its log lines go nowhere and the probe proves less than it could.

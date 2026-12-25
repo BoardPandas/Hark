@@ -4,7 +4,9 @@
 //! so every non-Windows CI leg also tests the Windows format safety rules.
 
 #[cfg(windows)]
-use crate::clipboard::{BackendError, ClipboardAccess, SnapshotOutcome, MAX_SNAPSHOT_BYTES};
+use crate::clipboard::{
+    replace_contents, BackendError, ClipboardAccess, SnapshotOutcome, MAX_SNAPSHOT_BYTES,
+};
 
 /// Standard Win32 clipboard format IDs (kept as plain u32 constants so the
 /// pure format filter compiles and tests on every target).
@@ -47,6 +49,17 @@ fn is_non_hglobal_standard_format(fmt: u32) -> bool {
             | FMT_PRIVATEFIRST..=FMT_PRIVATELAST
             | FMT_GDIOBJFIRST..=FMT_GDIOBJLAST
     )
+}
+
+// A presence-only opt-out can have no readable HGLOBAL. Do not attempt to
+// reconstruct it or risk publishing its associated data without the marker.
+fn has_privacy_marker(raw: &[(u32, Option<String>)]) -> bool {
+    raw.iter().any(|(_, name)| {
+        name.as_deref().is_some_and(|name| {
+            name.eq_ignore_ascii_case("ExcludeClipboardContentFromMonitorProcessing")
+                || name.eq_ignore_ascii_case("Clipboard Viewer Ignore")
+        })
+    })
 }
 
 /// Registered formats that either hold live COM/OLE pointers (unsafe to dump
@@ -176,6 +189,32 @@ mod native {
             unsafe { OpenClipboard(None) }.map_err(|_| BackendError::Occupied)?;
             Ok(Self)
         }
+
+        fn open_and_clear() -> Result<Self, BackendError> {
+            let lock = Self::open()?;
+            unsafe { EmptyClipboard() }
+                .map_err(|e| BackendError::Other(format!("EmptyClipboard failed: {e}")))?;
+            Ok(lock)
+        }
+
+        // Both normal restoration and rollback start with an empty clipboard.
+        // Keep the original lock until all formats and policy flags are set.
+        fn restore(&self, snapshot: &WinSnapshot) -> Result<(), BackendError> {
+            let mut restored = 0usize;
+            for (fmt, bytes) in &snapshot.formats {
+                match write_format_bytes(self, *fmt, bytes) {
+                    Ok(()) => restored += 1,
+                    Err(e) => log::warn!("could not restore clipboard format {fmt}: {e}"),
+                }
+            }
+            if restored == 0 {
+                return Err(BackendError::Other(
+                    "none of the stashed clipboard formats could be restored".into(),
+                ));
+            }
+            exclude_restore_from_history(self);
+            Ok(())
+        }
     }
 
     impl Drop for ClipboardLock {
@@ -258,32 +297,49 @@ mod native {
         Some(slice.to_vec())
     }
 
+    struct PreparedFormat(HGLOBAL);
+
+    impl PreparedFormat {
+        fn new(bytes: &[u8]) -> Result<Self, BackendError> {
+            // SAFETY: GMEM_MOVEABLE is required for clipboard data. Keep
+            // ownership until SetClipboardData accepts the unlocked block.
+            let block = Self(
+                unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
+                    .map_err(|e| BackendError::Other(format!("GlobalAlloc failed: {e}")))?,
+            );
+            let ptr = unsafe { GlobalLock(block.0) };
+            if ptr.is_null() {
+                return Err(BackendError::Other("GlobalLock failed".into()));
+            }
+            unsafe {
+                copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+                let _ = GlobalUnlock(block.0);
+            }
+            Ok(block)
+        }
+
+        fn publish(self, _lock: &ClipboardLock, fmt: u32) -> Result<(), BackendError> {
+            // SAFETY: clipboard is open. On success Windows owns the block.
+            unsafe { SetClipboardData(fmt, Some(HANDLE(self.0 .0))) }
+                .map_err(|e| BackendError::Other(format!("SetClipboardData({fmt}) failed: {e}")))?;
+            std::mem::forget(self);
+            Ok(())
+        }
+    }
+
+    impl Drop for PreparedFormat {
+        fn drop(&mut self) {
+            // SAFETY: only an unpublished allocation reaches Drop.
+            let _ = unsafe { GlobalFree(Some(self.0)) };
+        }
+    }
+
     fn write_format_bytes(
-        _lock: &ClipboardLock,
+        lock: &ClipboardLock,
         fmt: u32,
         bytes: &[u8],
     ) -> Result<(), BackendError> {
-        // SAFETY: clipboard is open via `_lock`. GMEM_MOVEABLE is required by
-        // SetClipboardData; ownership transfers to the OS on success, and we
-        // free the allocation on any error before transfer.
-        let hglobal = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) }
-            .map_err(|e| BackendError::Other(format!("GlobalAlloc failed: {e}")))?;
-        let ptr = unsafe { GlobalLock(hglobal) };
-        if ptr.is_null() {
-            let _ = unsafe { GlobalFree(Some(hglobal)) };
-            return Err(BackendError::Other("GlobalLock failed".into()));
-        }
-        unsafe {
-            copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
-            let _ = GlobalUnlock(hglobal);
-        }
-        if let Err(e) = unsafe { SetClipboardData(fmt, Some(HANDLE(hglobal.0))) } {
-            let _ = unsafe { GlobalFree(Some(hglobal)) };
-            return Err(BackendError::Other(format!(
-                "SetClipboardData({fmt}) failed: {e}"
-            )));
-        }
-        Ok(())
+        PreparedFormat::new(bytes)?.publish(lock, fmt)
     }
 
     /// Tag a restored clipboard write so Windows places the user's previous
@@ -314,6 +370,9 @@ mod native {
             if raw.is_empty() {
                 return Ok(SnapshotOutcome::Empty);
             }
+            if has_privacy_marker(&raw) {
+                return Ok(SnapshotOutcome::Uncapturable);
+            }
 
             let planned = plan_win_snapshot(&raw);
             let mut remaining = MAX_SNAPSHOT_BYTES;
@@ -341,21 +400,26 @@ mod native {
             Ok(SnapshotOutcome::Saved(WinSnapshot { formats }))
         }
 
-        fn set_text(&mut self, text: &str) -> Result<Option<u32>, BackendError> {
-            let lock = ClipboardLock::open()?;
-            unsafe { EmptyClipboard() }
-                .map_err(|e| BackendError::Other(format!("EmptyClipboard failed: {e}")))?;
-
+        fn set_text(
+            &mut self,
+            text: &str,
+            saved: Option<&WinSnapshot>,
+        ) -> Result<Option<u32>, BackendError> {
             let utf16: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
             let bytes: Vec<u8> = utf16.iter().flat_map(|u| u.to_le_bytes()).collect();
+            let pending = PreparedFormat::new(&bytes)?;
             // Intentionally omit CanIncludeInClipboardHistory = 0 here so
             // dictated pastes remain available in Windows `Win+V` history.
-            write_format_bytes(&lock, FMT_UNICODETEXT, &bytes)?;
+            replace_contents(
+                saved,
+                ClipboardLock::open_and_clear,
+                |lock| pending.publish(lock, FMT_UNICODETEXT),
+                |lock, snapshot| lock.restore(snapshot),
+            )?;
 
             // Close the clipboard BEFORE reading GetClipboardSequenceNumber():
             // on Windows, CloseClipboard() itself commits the session and can
             // increment the sequence number after SetClipboardData().
-            drop(lock);
             let seq = unsafe { GetClipboardSequenceNumber() };
             Ok(Some(seq))
         }
@@ -394,31 +458,11 @@ mod native {
         }
 
         fn restore(&mut self, snapshot: &WinSnapshot) -> Result<(), BackendError> {
-            let lock = ClipboardLock::open()?;
-            unsafe { EmptyClipboard() }
-                .map_err(|e| BackendError::Other(format!("EmptyClipboard failed: {e}")))?;
-
-            let mut restored = 0usize;
-            for (fmt, bytes) in &snapshot.formats {
-                match write_format_bytes(&lock, *fmt, bytes) {
-                    Ok(()) => restored += 1,
-                    Err(e) => log::warn!("could not restore clipboard format {fmt}: {e}"),
-                }
-            }
-            if restored == 0 {
-                return Err(BackendError::Other(
-                    "none of the stashed clipboard formats could be restored".into(),
-                ));
-            }
-            exclude_restore_from_history(&lock);
-            Ok(())
+            ClipboardLock::open_and_clear()?.restore(snapshot)
         }
 
         fn clear(&mut self) -> Result<(), BackendError> {
-            let _lock = ClipboardLock::open()?;
-            unsafe { EmptyClipboard() }
-                .map_err(|e| BackendError::Other(format!("EmptyClipboard failed: {e}")))?;
-            Ok(())
+            ClipboardLock::open_and_clear().map(drop)
         }
     }
 }
@@ -436,6 +480,25 @@ mod tests {
 
     fn std_fmt(id: u32) -> (u32, Option<String>) {
         (id, None)
+    }
+
+    #[test]
+    fn privacy_opt_out_protects_the_entire_selection_even_with_readable_text() {
+        for marker in [
+            "ExcludeClipboardContentFromMonitorProcessing",
+            "Clipboard Viewer Ignore",
+            "CLIPBOARD VIEWER IGNORE",
+        ] {
+            assert!(has_privacy_marker(&[
+                std_fmt(FMT_UNICODETEXT),
+                reg(0xC000, marker)
+            ]));
+        }
+        assert!(!has_privacy_marker(&[
+            std_fmt(FMT_UNICODETEXT),
+            reg(0xC001, "CanIncludeInClipboardHistory"),
+            reg(0xC002, "CanUploadToCloudClipboard"),
+        ]));
     }
 
     #[test]

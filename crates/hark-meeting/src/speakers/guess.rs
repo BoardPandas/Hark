@@ -163,6 +163,28 @@ const STOPLIST: &[&str] = &[
     "oh",
     "hmm",
     "actually",
+    "anyway",
+    "anyways",
+    "basically",
+    "clearly",
+    "finally",
+    "first",
+    "firstly",
+    "fortunately",
+    "frankly",
+    "honestly",
+    "however",
+    "instead",
+    "lastly",
+    "literally",
+    "meanwhile",
+    "obviously",
+    "personally",
+    "really",
+    "second",
+    "secondly",
+    "seriously",
+    "unfortunately",
     "also",
     "now",
     "then",
@@ -278,9 +300,10 @@ fn clean_name(name: &str, your_name: &str) -> Option<String> {
         || name.chars().count() > NAME_MAX_CHARS
         || !ok_chars
         || !name.chars().any(char::is_alphabetic)
-        || words
-            .iter()
-            .any(|w| KEY_WORDS.contains(&w.trim_matches(['.', '\'', '-']).to_lowercase().as_str()))
+        || words.iter().any(|w| {
+            let lower = w.trim_matches(['.', '\'', '-']).to_lowercase();
+            lower.ends_with("'s") || KEY_WORDS.contains(&lower.as_str())
+        })
         || (!your_name.trim().is_empty() && name.to_lowercase() == your_name.trim().to_lowercase())
     {
         return None;
@@ -365,7 +388,7 @@ fn name_word(w: &Word) -> bool {
                 || (matches!(c, '\'' | '-') && rest.get(i + 1).is_some_and(|n| n.is_alphabetic()))
                 || (c.is_uppercase() && i > 0 && matches!(rest[i - 1], '\'' | '-'))
         });
-    shape && !STOPLIST.contains(&w.lower.as_str())
+    shape && !w.lower.ends_with("'s") && !STOPLIST.contains(&w.lower.as_str())
 }
 
 /// A one- or two-word name starting at `at`: the name, and the index just
@@ -390,9 +413,17 @@ fn ends_cleanly(ws: &[Word], next: usize) -> bool {
     next >= ws.len() || punct(&ws[next - 1].after) || FOLLOWS.contains(&ws[next].lower.as_str())
 }
 
-/// "my name is NAME" anywhere, or "this is / it's / I'm / I am NAME" within
-/// the first six words.
-fn introduces(ws: &[Word]) -> Option<String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cue {
+    Introduction,
+    Ambiguous,
+    Address,
+}
+
+/// "My name is NAME" anywhere, or a short introduction in the first six
+/// words. A bare "it's X" may identify a product, and "I'm X, ..." can
+/// describe the speaker. Without an introduction context these need support.
+fn introduces(ws: &[Word]) -> Option<(String, Cue)> {
     let lw = |i: usize| ws.get(i).map_or("", |w| w.lower.as_str());
     for i in 0..ws.len() {
         let at = match (lw(i), lw(i + 1), lw(i + 2)) {
@@ -401,7 +432,7 @@ fn introduces(ws: &[Word]) -> Option<String> {
             _ => continue,
         };
         if let Some((name, _)) = name_at(ws, at) {
-            return Some(name);
+            return Some((name, Cue::Introduction));
         }
     }
     for i in 0..ws.len().min(6) {
@@ -412,7 +443,19 @@ fn introduces(ws: &[Word]) -> Option<String> {
         };
         if let Some((name, next)) = name_at(ws, at) {
             if ends_cleanly(ws, next) {
-                return Some(name);
+                let greeting = matches!(lw(0), "hi" | "hello" | "hey" | "morning");
+                let followed =
+                    matches!(lw(next), "from" | "with" | "here" | "speaking" | "calling");
+                let standalone = (i == 0 || (i == 1 && lw(0) == "and"))
+                    && lw(i) != "it's"
+                    && next == ws.len()
+                    && !ws[next - 1].after.contains('?');
+                let cue = if greeting || followed || standalone {
+                    Cue::Introduction
+                } else {
+                    Cue::Ambiguous
+                };
+                return Some((name, cue));
             }
         }
     }
@@ -468,14 +511,17 @@ fn addresses(ws: &[Word]) -> Vec<(String, bool)> {
 struct Score {
     name: String,
     total: u32,
+    /// Repeating an ambiguous phrase cannot corroborate it.
+    counted_ambiguous: bool,
     /// Strongest single cue, and its line.
     best: (u32, usize),
 }
 
 /// The on-device rules. A key takes its best-scoring name when it scores at
-/// least 2 and at least twice the runner-up (a self-introduction scores 3, a
-/// direct address 1); a name won by more than one key goes to the highest
-/// score, and a tie names neither. Then [`validate`], like every engine.
+/// least 2 and at least twice the runner-up (a clear introduction scores 3,
+/// an ambiguous short form 1 at most once, each direct address 1). A name
+/// won by more than one key goes to the highest score, and a tie names
+/// neither. Then [`validate`], like every engine.
 pub fn guess_local(
     lines: &[NameLine],
     guessable: &[SpeakerKey],
@@ -483,13 +529,18 @@ pub fn guess_local(
 ) -> (Vec<Guess>, usize) {
     let mine = your_name.trim().to_lowercase();
     let mut scores: HashMap<SpeakerKey, Vec<Score>> = HashMap::new();
-    let mut credit = |key: SpeakerKey, name: String, points: u32, line: usize| {
+    let mut credit = |key: SpeakerKey, name: String, cue: Cue, line: usize| {
         if !guessable.contains(&key) || name.to_lowercase() == mine {
             return;
         }
         let list = scores.entry(key).or_default();
+        let points = if cue == Cue::Introduction { 3 } else { 1 };
         match list.iter_mut().find(|s| s.name.eq_ignore_ascii_case(&name)) {
             Some(s) => {
+                if cue == Cue::Ambiguous && s.counted_ambiguous {
+                    return;
+                }
+                s.counted_ambiguous |= cue == Cue::Ambiguous;
                 s.total += points;
                 if points > s.best.0 {
                     s.best = (points, line);
@@ -498,14 +549,15 @@ pub fn guess_local(
             None => list.push(Score {
                 name,
                 total: points,
+                counted_ambiguous: cue == Cue::Ambiguous,
                 best: (points, line),
             }),
         }
     };
     for (i, line) in lines.iter().enumerate() {
         let ws = words(line.text);
-        if let Some(name) = introduces(&ws) {
-            credit(line.key, name, 3, i);
+        if let Some((name, cue)) = introduces(&ws) {
+            credit(line.key, name, cue, i);
         }
         for (name, previous) in addresses(&ws) {
             let other = if previous {
@@ -514,7 +566,7 @@ pub fn guess_local(
                 lines[i + 1..].iter().find(|l| l.key != line.key)
             };
             if let Some(other) = other {
-                credit(other.key, name, 1, i);
+                credit(other.key, name, Cue::Address, i);
             }
         }
     }
@@ -603,6 +655,70 @@ mod tests {
             let want: Vec<_> = want.iter().map(|n| named(A, n, 0)).collect();
             assert_eq!(got, want, "{text:?}");
         }
+    }
+
+    #[test]
+    fn possessives_are_not_names_but_internal_apostrophes_are() {
+        for text in [
+            "I think this is Sam’s.",
+            "This is Sam's.",
+            "My name is Sam's.",
+        ] {
+            assert!(local(&[(A, text)], "").is_empty());
+        }
+        let ls = lines(&[(A, "That's Sam O’Neil’s.")]);
+        let (accepted, rejected) = validate(vec![candidate(A, "Sam O'Neil's", 0)], &ls, &[A], "");
+        assert!(accepted.is_empty());
+        assert_eq!(rejected, 1);
+        assert_eq!(
+            local(&[(A, "My name is O’Neil.")], ""),
+            [named(A, "O'Neil", 0)]
+        );
+    }
+
+    #[test]
+    fn ambiguous_short_forms_need_supporting_evidence() {
+        for text in [
+            "It's Salesforce.",
+            "I'm Canadian, so the taxes differ.",
+            "I think this is Sam.",
+        ] {
+            assert!(local(&[(A, text)], "").is_empty());
+            assert!(local(&[(A, text), (A, text)], "").is_empty());
+        }
+        assert_eq!(
+            local(&[(A, "It's Dana."), (B, "Thanks, Dana.")], ""),
+            [named(A, "Dana", 0)]
+        );
+        assert_eq!(local(&[(A, "Hi, it's Dana.")], ""), [named(A, "Dana", 0)]);
+        assert_eq!(local(&[(A, "And I'm Lee.")], ""), [named(A, "Lee", 0)]);
+    }
+
+    #[test]
+    fn repeated_discourse_markers_do_not_name_whoever_answers() {
+        for word in [
+            "Honestly",
+            "Frankly",
+            "Basically",
+            "Anyway",
+            "Personally",
+            "Obviously",
+        ] {
+            let first = format!("{word}, can we move on?");
+            let second = format!("{word}, that's fine.");
+            assert!(local(
+                &[(ME, &first), (A, "Yes."), (ME, &second), (A, "Okay.")],
+                ""
+            )
+            .is_empty());
+        }
+        let addr = [
+            (ME, "Kelly, any news?"),
+            (A, "Yes."),
+            (ME, "Kelly, go on."),
+            (A, "Okay."),
+        ];
+        assert_eq!(local(&addr, ""), [named(A, "Kelly", 0)]);
     }
 
     #[test]

@@ -17,6 +17,12 @@ pub(super) struct SpeakersCard {
 }
 
 impl SpeakersCard {
+    pub(super) fn has_unsaved_edits(&self, roster: &Roster) -> bool {
+        self.renaming
+            .as_ref()
+            .is_some_and(|(key, name)| roster.label(*key) != *name)
+    }
+
     pub fn reset(&mut self) {
         self.renaming = None;
     }
@@ -141,6 +147,19 @@ mod tests {
             source,
             evidence_ms: Some(724_000),
         }
+    }
+
+    #[test]
+    fn only_an_edited_speaker_name_blocks_restart() {
+        let roster = Roster::new([(1, Some(1), None)], [("them:1", "Sam")]);
+        let mut card = SpeakersCard {
+            renaming: Some((SpeakerKey::Diarized(1), "Sam".into())),
+        };
+        assert!(!card.has_unsaved_edits(&roster));
+        card.renaming.as_mut().unwrap().1.clear();
+        assert!(card.has_unsaved_edits(&roster));
+        card.reset();
+        assert!(!card.has_unsaved_edits(&roster));
     }
 
     #[test]

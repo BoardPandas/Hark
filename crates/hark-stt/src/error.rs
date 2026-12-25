@@ -25,7 +25,7 @@ pub enum SttError {
 
     /// 429 from the provider. `retry_after_s` comes from the Retry-After
     /// header when present.
-    #[error("rate limited by {provider} (retry-after: {retry_after_s:?} s)")]
+    #[error("rate limited by {provider}{}", retry_hint(*.retry_after_s))]
     RateLimited {
         provider: String,
         retry_after_s: Option<u64>,
@@ -61,13 +61,20 @@ pub enum SttError {
 /// The tail of an auth error message: the provider's own reason code when it
 /// gave one, and the key hint only for a 401, where it is the likely cause.
 fn detail_suffix(status: &u16, detail: &str) -> String {
-    if !detail.is_empty() {
-        return format!(": {detail}");
+    match (*status, detail) {
+        (401, "") => ": check your API key".to_string(),
+        (401, reason) => format!(": check your API key ({reason})"),
+        (_, "") => String::new(),
+        (_, reason) => format!(": {reason}"),
     }
-    if *status == 401 {
-        return ": check your API key".to_string();
+}
+
+fn retry_hint(seconds: Option<u64>) -> String {
+    match seconds {
+        Some(1) => ". Try again in 1 second".into(),
+        Some(n) => format!(". Try again in {n} seconds"),
+        None => String::new(),
     }
-    String::new()
 }
 
 /// The provider's own machine-readable reason for a 401/403, and nothing else.
@@ -83,7 +90,7 @@ fn auth_reason(body: &str) -> String {
         return String::new();
     };
     let err = v.get("error").unwrap_or(&v);
-    for field in ["code", "type"] {
+    for field in ["code", "type", "status"] {
         if let Some(slug) = err.get(field).and_then(|s| s.as_str()) {
             let slug = slug.trim();
             if matches!(
@@ -106,6 +113,33 @@ fn auth_reason(body: &str) -> String {
         }
     }
     String::new()
+}
+
+/// Once the provider has answered, an incomplete error body must never
+/// reclassify its refusal as a network fault and trigger another upload.
+/// Only authentication diagnostics need the body, and only as a hint.
+pub(crate) fn checked_response(
+    provider: &str,
+    response: reqwest::blocking::Response,
+) -> Result<reqwest::blocking::Response, SttError> {
+    use std::io::Read;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    let retry_after_s = crate::openai_compatible::retry_after_secs(response.headers());
+    let mut body = String::new();
+    if matches!(status.as_u16(), 401 | 403)
+        && response.take(64 * 1024).read_to_string(&mut body).is_err()
+    {
+        body.clear();
+    }
+    Err(error_for_status(
+        provider,
+        status.as_u16(),
+        retry_after_s,
+        &body,
+    ))
 }
 
 /// Serde's Display can quote an invalid string value. Only its structural

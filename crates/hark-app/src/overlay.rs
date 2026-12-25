@@ -44,15 +44,15 @@
 //!
 //! Placement is platform-split on purpose. egui only ever exposes a monitor
 //! *size*, never its origin or its own DPI, which is not enough to position a
-//! window on a multi-monitor desktop; on Windows we therefore ask Win32 for the
-//! real work area and move the window ourselves (`place`). Getting this
+//! window on a multi-monitor desktop. X11 uses winit's monitor bounds, and
+//! Windows asks Win32 for the real work area (`place`). Getting this
 //! wrong does not look like a bug — the pill is created and painted as usual,
 //! just at coordinates no monitor covers.
 //!
 //! Hark injects into the focused app. Request a nonactivating window and
-//! disable the pill for this session if a Wayland compositor focuses it.
+//! disable the pill for this session if it gets keyboard focus on Linux.
 //!
-//! Only native Wayland sets `with_mouse_passthrough`. On Windows winit
+//! Only Linux sets `with_mouse_passthrough`. On Windows winit
 //! implements passthrough by adding `WS_EX_LAYERED` to the window, and a
 //! layered window is composited by DWM from a redirection bitmap that our
 //! hardware surface never fills with per-pixel alpha — so the transparent area
@@ -105,6 +105,22 @@ pub fn viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("hark_recording_overlay")
 }
 
+/// X11 positions the pill on the root window's monitor. Pass physical
+/// desktop bounds to the child, which may still be using a different scale.
+pub fn root_monitor(frame: &eframe::Frame) -> Option<egui::Rect> {
+    if cfg!(any(windows, target_os = "macos")) {
+        return None;
+    }
+    let monitor = frame.winit_window()?.current_monitor()?;
+    let origin = monitor.position();
+    let extent = monitor.size();
+    Some(egui::Rect::from_min_size(
+        egui::pos2(origin.x as f32, origin.y as f32),
+        egui::vec2(extent.width as f32, extent.height as f32),
+    ))
+    .filter(|rect| rect.width() > 1.0 && rect.height() > 1.0)
+}
+
 /// Called on every parent pass while the pipeline is live. Skipping registration
 /// retires the deferred viewport at the end of the parent pass.
 ///
@@ -112,14 +128,13 @@ pub fn viewport_id() -> egui::ViewportId {
 /// reveal the pill and to take it off screen without waiting for a parent pass
 /// (see the module docs).
 ///
-/// `monitor` is the logical size when known. Windows reads the monitor's
-/// actual work area instead.
+/// `monitor` is the X11 desktop rectangle in pixels when known.
 pub fn register(
     ctx: &egui::Context,
     meter: Arc<LevelMeter>,
     recording: Arc<AtomicBool>,
     feedback: Arc<Feedback>,
-    monitor: Option<egui::Vec2>,
+    monitor: Option<egui::Rect>,
 ) {
     let id = viewport_id();
     #[cfg(target_os = "linux")]
@@ -168,16 +183,18 @@ pub fn register(
         // Never take focus: injection targets the previously focused app.
         .with_active(false);
 
-    // Windows places the pill itself, from the real work area of the monitor
-    // the user is on (`place`); a creation-time guess would only put it
-    // somewhere wrong until the first paint moves it.
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(target_os = "linux")]
+    let builder = builder.with_mouse_passthrough(true);
+    // X11 ignores with_active(false). Bypass window-manager activation at
+    // map time. The hidden child places itself before its first reveal,
+    // once its actual pixels-per-point is known.
+    #[cfg(target_os = "linux")]
     let builder = if wayland {
-        builder.with_mouse_passthrough(true)
-    } else if let Some(monitor) = monitor {
-        builder.with_position(bottom_centre(monitor))
+        builder
     } else {
         builder
+            .with_window_type(egui::X11WindowType::Notification)
+            .with_override_redirect(true)
     };
 
     ctx.show_viewport_deferred(id, builder, move |ui, _class| {
@@ -185,14 +202,13 @@ pub fn register(
     });
 }
 
-/// Bottom-centre of a monitor of this logical size, in logical points.
-///
-/// A size alone assumes the monitor starts at (0, 0).
+/// Clamp offsets within the monitor before adding its (possibly negative)
+/// virtual desktop origin.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn bottom_centre(monitor: egui::Vec2) -> egui::Pos2 {
-    let x = (monitor.x - WINDOW.x) / 2.0;
-    let y = monitor.y - WINDOW.y - monitor.y * BOTTOM_MARGIN_FRAC;
-    egui::pos2(x.max(0.0), y.max(0.0))
+fn bottom_centre(monitor: egui::Rect) -> egui::Pos2 {
+    let x = (monitor.width() - WINDOW.x) / 2.0;
+    let y = monitor.height() - WINDOW.y - monitor.height() * BOTTOM_MARGIN_FRAC;
+    monitor.min + egui::vec2(x.max(0.0), y.max(0.0))
 }
 
 /// Place the pill for the dictation that is starting.
@@ -204,11 +220,11 @@ fn bottom_centre(monitor: egui::Vec2) -> egui::Pos2 {
 /// every frame of a hold and a redundant move is a window-manager round trip
 /// per frame.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn place(ctx: &egui::Context, monitor: Option<egui::Vec2>) {
+fn place(ctx: &egui::Context, monitor: Option<egui::Rect>) {
     let Some(monitor) = monitor else {
         return;
     };
-    let target = bottom_centre(monitor);
+    let target = bottom_centre(monitor / ctx.pixels_per_point());
     let placed = ctx
         .input(|i| i.viewport().outer_rect)
         .is_some_and(|r| (r.min.x - target.x).abs() <= 2.0 && (r.min.y - target.y).abs() <= 2.0);
@@ -236,7 +252,7 @@ fn place(ctx: &egui::Context, monitor: Option<egui::Vec2>) {
 /// `pixels_per_point` round-trips to the exact physical pixel no matter which
 /// monitor the window currently sits on.
 #[cfg(windows)]
-fn place(ctx: &egui::Context, _monitor: Option<egui::Vec2>) {
+fn place(ctx: &egui::Context, _monitor: Option<egui::Rect>) {
     let Some(target) = work_area_position(ctx.zoom_factor()) else {
         // No usable monitor geometry: leave the window where the OS put it.
         // Visible in the wrong place beats moved to a computed nowhere.
@@ -454,6 +470,6 @@ pub(crate) fn strip_frame_styles(hwnd: windows::Win32::Foundation::HWND) -> bool
 }
 
 #[cfg(target_os = "macos")]
-fn place(_ctx: &egui::Context, _monitor: Option<egui::Vec2>) {
+fn place(_ctx: &egui::Context, _monitor: Option<egui::Rect>) {
     crate::macos::place_overlay(TITLE, false);
 }

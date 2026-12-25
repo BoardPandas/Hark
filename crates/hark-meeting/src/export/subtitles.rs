@@ -31,8 +31,8 @@ fn subtitles(meeting: &ExportMeeting, vtt: bool) -> String {
             "{index}\n{} --> {}\n{}: {}\n\n",
             timestamp(line.at_ms, vtt),
             timestamp(end, vtt),
-            cue_text(&line.speaker),
-            cue_text(&line.text),
+            cue_text(&line.speaker, vtt),
+            cue_text(&line.text, vtt),
         ));
     }
     output
@@ -49,13 +49,14 @@ fn timestamp(ms: u64, vtt: bool) -> String {
     )
 }
 
-fn cue_text(text: &str) -> String {
-    text.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+fn cue_text(text: &str, vtt: bool) -> String {
+    let mut text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Plain SubRip readers show "&amp;" literally. Both formats still
+    // need protection against formatting tags and injected cue arrows.
+    if vtt {
+        text = text.replace('&', "&amp;");
+    }
+    text.replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Select lines intersecting `[start_ms, end_ms)`, clip their timestamps and
@@ -129,6 +130,17 @@ mod tests {
         assert_eq!(to_srt(&meeting()), "1\n00:00:00,000 --> 00:00:01,100\nMe: First\n\n2\n00:00:01,001 --> 00:00:04,000\nDana: Second\n\n");
         assert_eq!(to_vtt(&meeting()), "WEBVTT\n\n1\n00:00:00.000 --> 00:00:01.100\nMe: First\n\n2\n00:00:01.001 --> 00:00:04.000\nDana: Second\n\n");
         assert_eq!(timestamp(360_001_002, false), "100:00:01,002");
+    }
+
+    #[test]
+    fn subrip_keeps_literal_ampersands_while_webvtt_escapes_them() {
+        let mut m = meeting();
+        m.lines[0].speaker = "R&D".into();
+        m.lines[0].text = "Q&A at 3\n\n<b>now</b> --> end".into();
+        let srt = to_srt(&m);
+        assert!(srt.contains("R&D: Q&A at 3 &lt;b&gt;now&lt;/b&gt; --&gt; end\n\n"));
+        assert_eq!(srt.matches(" --> ").count(), 2);
+        assert!(to_vtt(&m).contains("R&amp;D: Q&amp;A at 3 &lt;b&gt;now&lt;/b&gt; --&gt; end\n\n"));
     }
 
     #[test]

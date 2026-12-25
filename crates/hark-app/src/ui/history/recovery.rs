@@ -20,8 +20,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// The last dictation that did not arrive. Text content, so no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Undelivered {
-    /// Transcribed, not pasted. Holds the final text for Copy.
+    /// Transcribed, but the attempted paste failed.
     Text(String),
+    /// A retry succeeded. No paste was attempted because focus has moved.
+    Recovered(String),
     /// The pipeline is holding the audio. `retrying` while a retry runs.
     Audio { retrying: bool },
 }
@@ -58,8 +60,11 @@ impl Recovery {
     pub fn observe(&self, event: &PipelineEvent) {
         let mut state = self.lock();
         match event {
-            PipelineEvent::NotPasted { record, .. } | PipelineEvent::Recovered(record) => {
+            PipelineEvent::NotPasted { record, .. } => {
                 state.slot = Some(Undelivered::Text(record.final_text.clone()));
+            }
+            PipelineEvent::Recovered(record) => {
+                state.slot = Some(Undelivered::Recovered(record.final_text.clone()));
             }
             PipelineEvent::ClipHeld { held: true } => {
                 state.slot = Some(Undelivered::Audio { retrying: false });
@@ -77,6 +82,10 @@ impl Recovery {
 
     pub fn snapshot(&self) -> Option<Undelivered> {
         self.lock().slot.clone()
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.lock().slot.is_some()
     }
 
     /// The user pressed Try again. Ignored unless there is an idle clip.
@@ -98,7 +107,7 @@ impl Recovery {
                 state.slot = None;
                 state.request = Some(Request::Dismiss);
             }
-            Some(Undelivered::Text(_)) => state.slot = None,
+            Some(Undelivered::Text(_) | Undelivered::Recovered(_)) => state.slot = None,
         }
     }
 
@@ -139,27 +148,29 @@ pub fn show(ui: &mut Ui) {
     let Some(slot) = recovery.snapshot() else {
         return;
     };
-    let (message, detail) = match &slot {
-        Undelivered::Text(text) => (
-            "Your last dictation could not be pasted.",
-            Some(crate::ui::format::preview(text, super::row::PREVIEW_CHARS)),
-        ),
-        Undelivered::Audio { retrying: false } => {
-            ("Your last dictation could not be transcribed.", None)
-        }
-        Undelivered::Audio { retrying: true } => ("Transcribing your last dictation again…", None),
+    let message = match &slot {
+        Undelivered::Text(_) => "Your last dictation could not be pasted.",
+        Undelivered::Recovered(_) => "Your dictation is ready to copy.",
+        Undelivered::Audio { retrying: false } => "Your last dictation could not be transcribed.",
+        Undelivered::Audio { retrying: true } => "Transcribing your last dictation again…",
     };
     theme::card(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(theme::icon_text(theme::icons::WARNING).color(theme::warning(ui.visuals())));
+            let icon = if matches!(slot, Undelivered::Recovered(_)) {
+                theme::icon_text(theme::icons::CHECK).color(theme::success(ui.visuals()))
+            } else {
+                theme::icon_text(theme::icons::WARNING).color(theme::warning(ui.visuals()))
+            };
+            ui.label(icon);
             ui.label(RichText::new(message).strong());
         });
-        if let Some(detail) = detail {
+        if let Undelivered::Text(text) | Undelivered::Recovered(text) = &slot {
+            let detail = crate::ui::format::preview(text, super::row::PREVIEW_CHARS);
             ui.label(RichText::new(detail).small().weak());
         }
         ui.add_space(theme::GAP);
         ui.horizontal(|ui| match &slot {
-            Undelivered::Text(text) => {
+            Undelivered::Text(text) | Undelivered::Recovered(text) => {
                 if ui
                     .add(theme::primary_button(ui.visuals(), "Copy text"))
                     .clicked()
@@ -265,11 +276,31 @@ mod tests {
 
     #[test]
     fn a_successful_retry_turns_the_audio_slot_into_text() {
-        let recovery = Recovery::default();
+        let recovery = Arc::new(Recovery::default());
         recovery.observe(&PipelineEvent::ClipHeld { held: true });
         recovery.retry();
+        assert_eq!(recovery.take_request(), Some(Request::Retry));
         recovery.observe(&PipelineEvent::Recovered(record("recovered words")));
-        assert!(is_text(&recovery, "recovered words"));
+        recovery.observe(&PipelineEvent::ClipHeld { held: false });
+        assert!(
+            matches!(recovery.snapshot(), Some(Undelivered::Recovered(t)) if t == "recovered words")
+        );
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        register(&ctx, &recovery);
+        let output = ctx.run_ui(Default::default(), show);
+        let contains = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().contains(text)))
+        };
+        assert!(contains("ready to copy") && contains("Copy text") && contains("recovered words"));
+        assert!(!contains("could not be pasted"));
+        output.drop_without_applying_deltas();
+        recovery.dismiss();
+        assert!(recovery.snapshot().is_none());
+        assert_eq!(recovery.take_request(), None);
     }
 
     #[test]

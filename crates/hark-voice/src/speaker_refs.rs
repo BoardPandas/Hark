@@ -28,6 +28,12 @@ pub enum SpeakerRefs {
 /// Shown for a token whose key the meeting no longer has.
 pub const UNKNOWN_SPEAKER: &str = "Unknown speaker";
 
+/// A baked action field carried into token notes is literal all the way to
+/// its end. `!` cannot occur in a speaker key, and `tokenize` strips unknown
+/// braces, so the provider cannot produce this prefix. Like speaker tokens
+/// it is ignored by `match_words` on the next rewrite.
+pub(crate) const FROZEN_PREFIX: &str = "{{!frozen}}";
+
 /// Longest braced text treated as a speaker label.
 const LABEL_MAX_CHARS: usize = 80;
 
@@ -111,6 +117,14 @@ pub(crate) fn render_text(text: &str, names: &[(String, String, String)], tokens
 /// phrases only, case-sensitively: "Speaker 1" never matches inside
 /// "Speaker 12".
 fn spans(text: &str, names: &[(String, String, String)], tokens: bool) -> Vec<Span> {
+    if tokens {
+        if let Some(literal) = text.strip_prefix(FROZEN_PREFIX) {
+            return vec![Span {
+                text: literal.to_string(),
+                speaker: None,
+            }];
+        }
+    }
     let mut defaults: Vec<(usize, &str)> = names
         .iter()
         .enumerate()

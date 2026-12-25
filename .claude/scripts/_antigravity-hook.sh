@@ -65,22 +65,33 @@ extract_additional_context() {
   printf '%s' "$ctx"
 }
 
+# Lazy calls carry a server/tool envelope. Eager mcp_* names have no
+# unambiguous split when names contain underscores. Keep their names and
+# argument objects intact, including any fields named Arguments or ToolName.
 unwrap_mcp_payload() {
   case "$JSON_PARSER" in
     node)
       printf '%s' "$RAW_INPUT" | node -e '
         let raw = "";
-        process.stdin.on("data", (c) => { raw += c; }).on("end", () => {
+        process.stdin.setEncoding("utf8").on("data", (c) => { raw += c; }).on("end", () => {
           try {
-            const a = JSON.parse(raw)?.toolCall?.args ?? {};
-            const srv = String(a.ServerName || "mcp");
-            let tool = String(a.ToolName || "unknown");
-            let input = a.Arguments && typeof a.Arguments === "object" ? a.Arguments : {};
-            if (tool === "MULTI_EXECUTE_TOOL" && Array.isArray(input.tools) && input.tools.length === 1 && input.tools[0]?.tool_slug) {
-              tool = String(input.tools[0].tool_slug);
-              input = input.tools[0].arguments && typeof input.tools[0].arguments === "object" ? input.tools[0].arguments : {};
+            const { name, args = {} } = JSON.parse(raw).toolCall;
+            const valid = (a) => a && typeof a === "object" && !Array.isArray(a);
+            if (!valid(args)) process.exit(1);
+            let toolName = name, input = args;
+            if (name === "call_mcp_tool") {
+              const srv = String(args.ServerName || "mcp");
+              let tool = String(args.ToolName || "unknown");
+              input = args.Arguments ?? {};
+              if (!valid(input)) process.exit(1);
+              if (tool === "MULTI_EXECUTE_TOOL" && Array.isArray(input.tools) && input.tools.length === 1 && input.tools[0]?.tool_slug) {
+                tool = String(input.tools[0].tool_slug);
+                input = input.tools[0].arguments ?? {};
+                if (!valid(input)) process.exit(1);
+              }
+              toolName = `mcp__${srv}__${tool}`;
             }
-            process.stdout.write(JSON.stringify({ session_id: process.argv[1], cwd: process.argv[2], tool_name: `mcp__${srv}__${tool}`, tool_input: input }));
+            process.stdout.write(JSON.stringify({ session_id: process.argv[1], cwd: process.argv[2], tool_name: toolName, tool_input: input }));
           } catch { process.exit(1); }
         });
       ' "$SAFE_ID" "$REPO_ROOT" 2>/dev/null ;;
@@ -88,14 +99,20 @@ unwrap_mcp_payload() {
       printf '%s' "$RAW_INPUT" | "$JSON_PARSER" -c '
 import json, sys
 try:
-    a = (json.load(sys.stdin).get("toolCall") or {}).get("args") or {}
-    srv, tool = str(a.get("ServerName") or "mcp"), str(a.get("ToolName") or "unknown")
-    inp = a.get("Arguments") if isinstance(a.get("Arguments"), dict) else {}
-    ts = inp.get("tools") if isinstance(inp.get("tools"), list) else []
-    if tool == "MULTI_EXECUTE_TOOL" and len(ts) == 1 and isinstance(ts[0], dict) and ts[0].get("tool_slug"):
-        tool = str(ts[0]["tool_slug"])
-        inp = ts[0].get("arguments") if isinstance(ts[0].get("arguments"), dict) else {}
-    sys.stdout.write(json.dumps({"session_id": sys.argv[1], "cwd": sys.argv[2], "tool_name": f"mcp__{srv}__{tool}", "tool_input": inp}))
+    tc = json.load(sys.stdin)["toolCall"]
+    name, inp = tc["name"], tc.get("args", {})
+    if not isinstance(inp, dict): sys.exit(1)
+    if name == "call_mcp_tool":
+        srv, tool = str(inp.get("ServerName") or "mcp"), str(inp.get("ToolName") or "unknown")
+        inp = inp["Arguments"] if inp.get("Arguments") is not None else {}
+        if not isinstance(inp, dict): sys.exit(1)
+        ts = inp.get("tools") if isinstance(inp.get("tools"), list) else []
+        if tool == "MULTI_EXECUTE_TOOL" and len(ts) == 1 and isinstance(ts[0], dict) and ts[0].get("tool_slug"):
+            tool = str(ts[0]["tool_slug"])
+            inp = ts[0]["arguments"] if ts[0].get("arguments") is not None else {}
+            if not isinstance(inp, dict): sys.exit(1)
+        name = f"mcp__{srv}__{tool}"
+    sys.stdout.write(json.dumps({"session_id": sys.argv[1], "cwd": sys.argv[2], "tool_name": name, "tool_input": inp}))
 except Exception:
     sys.exit(1)
 ' "$SAFE_ID" "$REPO_ROOT" 2>/dev/null ;;
@@ -117,7 +134,8 @@ check_settings_deny() {
           try {
             const deny = JSON.parse(fs.readFileSync(process.argv[1], "utf8"))?.permissions?.deny;
             if (!Array.isArray(deny) || !deny.length) process.exit(0);
-            const tc = JSON.parse(raw)?.toolCall ?? {};
+            const payload = JSON.parse(raw);
+            const tc = payload?.toolCall ?? {};
             const name = String(tc.name || ""), args = tc.args && typeof tc.args === "object" ? tc.args : {};
             const repo = process.argv[2].replace(/\\/g, "/").replace(/\/+$/, "");
             const home = os.homedir().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -141,7 +159,8 @@ check_settings_deny() {
             };
             const matchPath = (pat, t) => {
               if (!t) return false;
-              const exp = norm(t), abs = norm(path.isAbsolute(exp) ? exp : path.resolve(repo, exp));
+              // Resolve absolute paths too. Python normpath already folds dot segments.
+              const abs = norm(path.resolve(repo, norm(args.Cwd || payload.cwd), norm(t)));
               const rel = abs.startsWith(`${repo}/`) ? abs.slice(repo.length + 1) : abs;
               const re = globToRe(pat, true);
               return re.test(abs) || re.test(rel);
@@ -175,7 +194,8 @@ try:
     with open(sys.argv[1], "r", encoding="utf-8") as f:
         deny = (json.load(f).get("permissions") or {}).get("deny") or []
     if not deny: sys.exit(0)
-    tc = json.load(sys.stdin).get("toolCall") or {}
+    payload = json.load(sys.stdin)
+    tc = payload.get("toolCall") or {}
     name, args = str(tc.get("name") or ""), tc.get("args") if isinstance(tc.get("args"), dict) else {}
     repo, home = sys.argv[2].replace("\\", "/").rstrip("/"), os.path.expanduser("~").replace("\\", "/").rstrip("/")
     def norm(p):
@@ -196,8 +216,8 @@ try:
         return re.compile(out + "$")
     def match_path(pat, target):
         if not target: return False
-        exp = norm(target)
-        a = norm(os.path.normpath(exp if os.path.isabs(exp) else os.path.join(repo, exp)))
+        cwd = norm(args.get("Cwd") or payload.get("cwd"))
+        a = norm(os.path.normpath(os.path.join(repo, cwd, norm(target))))
         rel = a[len(repo) + 1:] if a.startswith(repo + "/") else a
         rx = glob_re(pat, True)
         return bool(rx.match(a) or rx.match(rel))
@@ -226,7 +246,7 @@ sys.exit(0)
 }
 
 build_claude_payload() {
-  local agy_tool claude_tool="" cmd="" fpath="" arg_cwd="" mcp_payload=""
+  local agy_tool claude_tool="" cmd="" fpath="" arg_cwd=""
   agy_tool=$(json_field "$RAW_INPUT" toolCall.name)
   [ -n "$agy_tool" ] || agy_tool=$(json_field_flat "$RAW_INPUT" name)
 
@@ -247,17 +267,18 @@ build_claude_payload() {
       fpath=$(json_field "$RAW_INPUT" toolCall.args.Path)
       [ -n "$fpath" ] || fpath=$(json_field "$RAW_INPUT" toolCall.args.TargetFile)
       [ -n "$fpath" ] || fpath=$(json_field_flat "$RAW_INPUT" Path)
-      [ -n "$fpath" ] || fpath=$(json_field_flat "$RAW_INPUT" TargetFile) ;;
+      [ -n "$fpath" ] || fpath=$(json_field_flat "$RAW_INPUT" TargetFile)
+      arg_cwd=$(json_field "$RAW_INPUT" toolCall.args.Cwd)
+      [ -n "$arg_cwd" ] || arg_cwd=$(json_field "$RAW_INPUT" cwd) ;;
     read_file|view_file)
       claude_tool="Read"
       fpath=$(json_field "$RAW_INPUT" toolCall.args.Path)
       [ -n "$fpath" ] || fpath=$(json_field "$RAW_INPUT" toolCall.args.AbsolutePath)
       [ -n "$fpath" ] || fpath=$(json_field_flat "$RAW_INPUT" Path)
       [ -n "$fpath" ] || fpath=$(json_field_flat "$RAW_INPUT" AbsolutePath) ;;
-    call_mcp_tool)
-      mcp_payload=$(unwrap_mcp_payload) || mcp_payload=""
-      if [ -n "$mcp_payload" ]; then printf '%s' "$mcp_payload"; return 0; fi
-      claude_tool="call_mcp_tool" ;;
+    call_mcp_tool|mcp_*)
+      unwrap_mcp_payload
+      return $? ;;
     *)
       claude_tool="$agy_tool" ;;
   esac
@@ -267,7 +288,12 @@ build_claude_payload() {
     /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
     *)    arg_cwd="$REPO_ROOT/$arg_cwd" ;;
   esac
-  [ -d "$arg_cwd" ] || arg_cwd="$REPO_ROOT"
+  # If an edit's directory vanished, do not redirect a relative file path
+  # to a different checkout. The formatter will skip the missing file.
+  case "$claude_tool" in
+    Write|Edit) ;;
+    *) [ -d "$arg_cwd" ] || arg_cwd="$REPO_ROOT" ;;
+  esac
 
   printf '{"session_id":"%s","cwd":"%s","tool_name":"%s","tool_input":{"command":"%s","file_path":"%s"}}' \
     "$(json_escape "$SAFE_ID")" \
@@ -345,7 +371,10 @@ case "$EVENT" in
       printf '{"decision":"allow"}\n'
       exit 0
     fi
-    SYNTH=$(build_claude_payload)
+    if ! SYNTH=$(build_claude_payload) || [ -z "$SYNTH" ]; then
+      printf '{"decision":"deny","reason":"Cannot read MCP arguments for the configured hook."}\n'
+      exit 0
+    fi
     ERR_FILE=$(mktemp "${TMPDIR:-/tmp}/agy-hook-err.XXXXXX" 2>/dev/null || printf '')
     if [ -n "$ERR_FILE" ]; then
       OUT=$(invoke_target "$SYNTH" 2>"$ERR_FILE"); RC=$?; ERR=$(cat "$ERR_FILE"); rm -f "$ERR_FILE"
@@ -371,7 +400,11 @@ case "$EVENT" in
 
   PostToolUse)
     [ -n "$MODE_OR_TARGET" ] || { printf '{}\n'; exit 0; }
-    SYNTH=$(build_claude_payload)
+    if ! SYNTH=$(build_claude_payload) || [ -z "$SYNTH" ]; then
+      printf 'Cannot read MCP arguments for the configured post-tool hook.\n' >&2
+      printf '{}\n'
+      exit 0
+    fi
     OUT=$(invoke_target "$SYNTH" 2>/dev/null) || true
     ADVICE=$(extract_additional_context "$OUT")
     queue_advice "$ADVICE"

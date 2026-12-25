@@ -18,7 +18,10 @@ use thiserror::Error;
 /// Maximum total bytes captured per clipboard snapshot (64 MiB). Large enough
 /// for high-DPI screenshots and rich documents while capping memory against
 /// gigantic delayed-render payloads.
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 pub(crate) const MAX_SNAPSHOT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Clipboard-path failures, pre-classified so the caller's fallback decision
@@ -115,8 +118,13 @@ pub(crate) trait ClipboardAccess {
     fn snapshot(&mut self) -> Result<SnapshotOutcome<Self::Snapshot>, BackendError>;
     /// Place dictated plain text on the clipboard (keeping OS history active
     /// when applicable). Returns an optional OS sequence/change token observed
-    /// immediately after the write.
-    fn set_text(&mut self, text: &str) -> Result<Option<Self::Token>, BackendError>;
+    /// immediately after the write. Backends that clear before writing must
+    /// roll back a failed replacement while they still own the clipboard.
+    fn set_text(
+        &mut self,
+        text: &str,
+        saved: Option<&Self::Snapshot>,
+    ) -> Result<Option<Self::Token>, BackendError>;
     /// Read plain text back for post-write verification.
     fn get_text(&mut self) -> Result<String, BackendError>;
     /// Current OS clipboard sequence/change token, used to detect concurrent
@@ -147,9 +155,25 @@ fn read_text(
     }
 }
 
-enum Stashed<S> {
-    Empty,
-    Saved(S),
+/// Hold the Windows lock or macOS change count from the clear through the
+/// write and any rollback. A failed open/clear never authorizes a restore.
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) fn replace_contents<S, Guard>(
+    saved: Option<&S>,
+    clear: impl FnOnce() -> Result<Guard, BackendError>,
+    write: impl FnOnce(&Guard) -> Result<(), BackendError>,
+    rollback: impl FnOnce(Guard, &S) -> Result<(), BackendError>,
+) -> Result<(), BackendError> {
+    let guard = clear()?;
+    if let Err(error) = write(&guard) {
+        if let Some(snapshot) = saved {
+            if let Err(e) = rollback(guard, snapshot) {
+                log::warn!("could not roll back failed clipboard replacement: {e}");
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 /// Installed only after replacement succeeds. Drop also covers verification,
@@ -157,7 +181,7 @@ enum Stashed<S> {
 /// or turns an already-completed paste into another typing attempt.
 struct ClipboardRestore<'a, C: ClipboardAccess> {
     clipboard: &'a mut C,
-    stashed: Stashed<C::Snapshot>,
+    stashed: Option<C::Snapshot>,
     expected_token: Option<C::Token>,
     written_text: &'a str,
     retries: u32,
@@ -182,8 +206,8 @@ impl<C: ClipboardAccess> Drop for ClipboardRestore<'_, C> {
             return;
         }
         let restore = with_retries(self.retries, || match &self.stashed {
-            Stashed::Empty => self.clipboard.clear(),
-            Stashed::Saved(snapshot) => self.clipboard.restore(snapshot),
+            None => self.clipboard.clear(),
+            Some(snapshot) => self.clipboard.restore(snapshot),
         });
         if let Err((e, attempts)) = restore {
             log::warn!("could not restore clipboard after {attempts} attempt(s): {e}");
@@ -229,13 +253,15 @@ fn paste_with<C: ClipboardAccess>(
     let stashed = match with_retries(settings.clipboard_retries, || clipboard.snapshot())
         .map_err(clipboard_error)?
     {
-        SnapshotOutcome::Empty => Stashed::Empty,
-        SnapshotOutcome::Saved(snapshot) => Stashed::Saved(snapshot),
+        SnapshotOutcome::Empty => None,
+        SnapshotOutcome::Saved(snapshot) => Some(snapshot),
         SnapshotOutcome::Uncapturable => return Err(ClipboardError::Uncapturable),
     };
 
-    let expected_token = with_retries(settings.clipboard_retries, || clipboard.set_text(text))
-        .map_err(clipboard_error)?;
+    let expected_token = with_retries(settings.clipboard_retries, || {
+        clipboard.set_text(text, stashed.as_ref())
+    })
+    .map_err(clipboard_error)?;
     let restore = ClipboardRestore {
         clipboard,
         stashed,
@@ -286,6 +312,7 @@ mod tests {
         snapshot_errors: VecDeque<BackendError>,
         read_overrides: VecDeque<Result<String, BackendError>>,
         restore_errors: VecDeque<BackendError>,
+        fail_after_clear: bool,
         snapshot_calls: usize,
         read_calls: usize,
         writes: Vec<String>,
@@ -303,6 +330,7 @@ mod tests {
                 snapshot_errors: VecDeque::new(),
                 read_overrides: VecDeque::new(),
                 restore_errors: VecDeque::new(),
+                fail_after_clear: false,
                 snapshot_calls: 0,
                 read_calls: 0,
                 writes: Vec::new(),
@@ -332,7 +360,22 @@ mod tests {
             }
         }
 
-        fn set_text(&mut self, text: &str) -> Result<Option<u32>, BackendError> {
+        fn set_text(
+            &mut self,
+            text: &str,
+            saved: Option<&FakeState>,
+        ) -> Result<Option<u32>, BackendError> {
+            if self.fail_after_clear {
+                replace_contents(
+                    saved,
+                    || {
+                        self.state = FakeState::Empty;
+                        Ok(&mut *self)
+                    },
+                    |_| Err(BackendError::Other("write failed".into())),
+                    |clipboard, snapshot| clipboard.restore(snapshot),
+                )?;
+            }
             self.writes.push(text.to_string());
             self.state = FakeState::Text(text.to_string());
             self.seq += 1;
@@ -379,6 +422,62 @@ mod tests {
             clipboard_retries: retries,
             ..InjectSettings::default()
         }
+    }
+
+    #[test]
+    fn failed_replacement_after_clear_rolls_back_before_typing() {
+        for original in [
+            FakeState::Empty,
+            FakeState::Binary {
+                label: "PNG".into(),
+                bytes: vec![1, 2, 3],
+            },
+        ] {
+            let mut clipboard = FakeClipboard::with_state(original.clone());
+            clipboard.fail_after_clear = true;
+            let error = paste_with(
+                &mut clipboard,
+                "dictation",
+                &transaction_settings(2),
+                || panic!("failed replacement must never paste"),
+                |_| {},
+            )
+            .unwrap_err();
+            assert_eq!(error, ClipboardError::Backend("write failed".into()));
+            assert!(error.should_fallback_to_typing());
+            assert_eq!(clipboard.state, original);
+            assert_eq!(
+                clipboard.restores,
+                usize::from(original != FakeState::Empty)
+            );
+            assert_eq!(clipboard.read_calls, 0);
+        }
+    }
+
+    #[test]
+    fn replacement_distinguishes_failed_open_from_failed_write_and_rollback() {
+        let open = replace_contents(
+            Some(&()),
+            || Err::<(), _>(BackendError::Occupied),
+            |_| panic!("no write without a lock"),
+            |_, _| panic!("no rollback without mutation"),
+        );
+        assert_eq!(open, Err(BackendError::Occupied));
+
+        let failure = BackendError::Other("write failed".into());
+        let rollback = Cell::new(false);
+        let result = replace_contents(
+            Some(&()),
+            || Ok(42),
+            |_| Err(failure.clone()),
+            |guard, _| {
+                assert_eq!(guard, 42);
+                rollback.set(true);
+                Err(BackendError::Other("restore failed".into()))
+            },
+        );
+        assert_eq!(result, Err(failure));
+        assert!(rollback.get());
     }
 
     #[test]

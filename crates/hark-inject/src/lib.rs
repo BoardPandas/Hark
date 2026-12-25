@@ -21,6 +21,8 @@ mod uinput_linux;
 
 pub use clipboard::ClipboardError;
 #[cfg(target_os = "linux")]
+pub use clipboard_arboard::release_x11_clipboard;
+#[cfg(target_os = "linux")]
 pub use uinput_linux::VIRTUAL_KEYBOARD_NAME;
 
 use thiserror::Error;

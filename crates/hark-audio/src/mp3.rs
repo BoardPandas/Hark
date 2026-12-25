@@ -386,9 +386,7 @@ pub fn migrate_meeting_dir(dir: &Path, audio_key: &AudioKey) -> Result<usize, En
     }
     let mut migrated = 0;
     for (path, chunk_size) in legacy {
-        if encrypt_file_in_place(&path, audio_key, chunk_size)
-            .map_err(|e| EncodeError::Verify(e.to_string()))?
-        {
+        if encrypt_file_in_place(&path, audio_key, chunk_size).map_err(spool::stream_error)? {
             migrated += 1;
         }
     }
@@ -583,13 +581,9 @@ fn encode_stereo_archive(
 
     if let Some(key) = audio_key {
         let mut writer = ChunkedEncryptWriter::create(tmp, key, ARCHIVE_CHUNK_SIZE, false)
-            .map_err(|e| EncodeError::Verify(e.to_string()))?;
-        writer
-            .write_plaintext(&buf)
-            .map_err(|e| EncodeError::Verify(e.to_string()))?;
-        writer
-            .finish()
-            .map_err(|e| EncodeError::Verify(e.to_string()))?;
+            .map_err(spool::stream_error)?;
+        writer.write_plaintext(&buf).map_err(spool::stream_error)?;
+        writer.finish().map_err(spool::stream_error)?;
     } else {
         let mut file = File::create(tmp)?;
         file.write_all(&buf)?;

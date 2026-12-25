@@ -95,6 +95,56 @@ impl PttChord {
         self.keys.len() == 2 && self.has_paste_modifier() && self.keys.contains(&PttKeyCode::V)
     }
 
+    /// An automatic assignment must not let the physical V type a letter
+    /// or paste the clipboard before Hark sends the last transcript.
+    pub fn automatic_paste_last(&self) -> Option<Self> {
+        let paste = self.with_key(PttKeyCode::V)?;
+        (paste.paste_last_rejection().is_none() && !paste.paste_last_passes_input())
+            .then_some(paste)
+    }
+
+    /// Explicit assignments remain available with an advisory in Settings.
+    pub fn paste_last_passes_input(&self) -> bool {
+        !cfg!(windows) && self.unmasked_v(cfg!(target_os = "macos"))
+    }
+
+    fn unmasked_v(&self, mac: bool) -> bool {
+        use PttKeyCode::*;
+        if !self.keys.contains(&V) {
+            return false;
+        }
+        // Extra letters, locks and F-keys do not qualify V in an editor.
+        // Shift still types (or pastes), and Option/AltGr can produce text.
+        // Keep the shipped Control + Command / Ctrl + Super combinations.
+        let ctrl = self.keys.iter().any(|k| matches!(k, LCtrl | RCtrl));
+        if mac {
+            !ctrl
+        } else {
+            let super_key = self.keys.iter().any(|k| matches!(k, LWin | RWin));
+            !super_key && (ctrl || !self.keys.contains(&LAlt))
+        }
+    }
+
+    pub(crate) fn platform_rejection(&self) -> Option<Rejected> {
+        #[cfg(target_os = "macos")]
+        {
+            self.mac_rejection()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn mac_rejection(&self) -> Option<Rejected> {
+        self.keys
+            .iter()
+            .copied()
+            .find(|key| crate::mac_keycode::to_code(*key).is_none())
+            .map(Rejected::UnsupportedOnMac)
+    }
+
     fn has_paste_modifier(&self) -> bool {
         self.keys.iter().any(|k| {
             if cfg!(target_os = "macos") {
@@ -114,9 +164,12 @@ impl PttChord {
     ///   Bare `Ctrl+V` / `Command+V` is still refused so system paste stays
     ///   intact.
     /// - A dedicated key (F-key or lock key) combined with a letter (such as
-    ///   `F13+V` derived from an `F13` push-to-talk chord) is allowed because
-    ///   nobody holds F13 while writing prose.
+    ///   `F13+V`) may be set explicitly. See [`Self::automatic_paste_last`]
+    ///   for the stricter rules applied to defaults.
     pub fn paste_last_rejection(&self) -> Option<Rejected> {
+        if let Some(reason) = self.platform_rejection() {
+            return Some(reason);
+        }
         if let [only] = self.keys[..] {
             if only.is_modifier() {
                 return Some(Rejected::LoneModifier(only));
@@ -150,6 +203,9 @@ impl PttChord {
     /// Shift+Enter is a soft line break in every chat box. A chord qualified
     /// only by Shift fires while the user is simply writing.
     pub fn rejection(&self) -> Option<Rejected> {
+        if let Some(reason) = self.platform_rejection() {
+            return Some(reason);
+        }
         if let [only] = self.keys[..] {
             if only.is_modifier() {
                 return Some(Rejected::LoneModifier(only));
@@ -309,9 +365,55 @@ mod tests {
             );
         }
         // Keys nothing competes for are bindable alone.
-        for text in ["F13", "CapsLock", "NumLock", "ScrollLock"] {
+        for text in ["F13", "NumLock"] {
             assert_eq!(chord(text).rejection(), None, "{text} should be allowed");
         }
+        for text in ["CapsLock", "ScrollLock"] {
+            let chord = chord(text);
+            let expected =
+                cfg!(target_os = "macos").then(|| Rejected::UnsupportedOnMac(chord.keys()[0]));
+            assert_eq!(chord.rejection(), expected);
+            assert_eq!(chord.paste_last_rejection(), expected);
+        }
+    }
+
+    #[test]
+    fn mac_settings_use_the_hooks_quartz_mapping_even_inside_a_chord() {
+        for key in crate::ALL_KEYS {
+            let chord = PttChord::from_keys(vec![PttKeyCode::LCtrl, key]);
+            let expected = crate::mac_keycode::to_code(key)
+                .is_none()
+                .then_some(Rejected::UnsupportedOnMac(key));
+            assert_eq!(chord.mac_rejection(), expected);
+        }
+        let msg = chord("LCtrl+CapsLock").mac_rejection().unwrap().message();
+        assert!(msg.contains("Caps Lock") && msg.contains("cannot") && msg.contains("macOS"));
+    }
+
+    #[test]
+    fn automatic_v_accounts_for_the_focused_editors_modifiers() {
+        for mac in [true, false] {
+            for raw in ["F13+V", "LShift+F12+V", "RAlt+V"] {
+                assert!(chord(raw).unmasked_v(mac), "{raw}");
+            }
+            assert!(!chord("LCtrl+LWin+V").unmasked_v(mac));
+            assert!(!chord("F13").unmasked_v(mac));
+        }
+        for raw in ["LCtrl+F12+V", "RCtrl+LShift+V", "RCtrl+LCtrl+V"] {
+            assert!(chord(raw).unmasked_v(false), "{raw}");
+        }
+        for raw in ["LWin+F12+V", "RWin+LShift+V", "LOption+F13+V"] {
+            assert!(chord(raw).unmasked_v(true), "{raw}");
+        }
+        assert_eq!(
+            chord("F13").automatic_paste_last(),
+            cfg!(windows).then(|| chord("F13+V"))
+        );
+        assert_eq!(
+            chord("LCtrl+LWin").automatic_paste_last(),
+            Some(chord("LCtrl+LWin+V"))
+        );
+        assert_eq!(chord("LCtrl+LWin+V").automatic_paste_last(), None);
     }
 
     /// Push-to-talk on Hark's own paste chord would fight the paste.

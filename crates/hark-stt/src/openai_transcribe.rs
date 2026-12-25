@@ -16,9 +16,9 @@
 //! multipart breaks the error taxonomy (LL-G Rust HIGH,
 //! `reqwest-multipart-masks-connect-timeout-errors`).
 
-use crate::error::{error_for_status, error_for_transport, SttError};
+use crate::error::{checked_response, error_for_transport, SttError};
 use crate::openai_compatible::{
-    build_multipart_body, multipart_boundary, parse_response, retry_after_secs, transcriptions_url,
+    build_multipart_body, multipart_boundary, parse_response, transcriptions_url,
 };
 use crate::{request_total_ms, ProviderConfig, SttProvider, Transcript};
 use reqwest::blocking::Client;
@@ -108,21 +108,11 @@ impl SttProvider for OpenAiTranscribe {
             .send()
             .map_err(|e| error_for_transport(&self.label, total_ms, &e))?;
 
-        let status = response.status();
-        let retry_after_s = retry_after_secs(response.headers());
-        let text = response
+        let text = checked_response(&self.label, response)?
             .text()
             .map_err(|e| error_for_transport(&self.label, total_ms, &e))?;
         let request_ms = started.elapsed().as_millis();
 
-        if !status.is_success() {
-            return Err(error_for_status(
-                &self.label,
-                status.as_u16(),
-                retry_after_s,
-                &text,
-            ));
-        }
         // gpt-transcribe returns the same `{"text": ...}` envelope as the
         // Whisper-family endpoint, so the response parser is shared.
         Ok(Transcript {

@@ -22,14 +22,15 @@ The following files were used as evidence for this page:
 <!-- BEGIN:AUTOGEN hark_03_getting_started_prerequisites -->
 ## Prerequisites
 
-Hark is a native Rust desktop app. Cloud transcription is BYOK by default; the optional on-device Parakeet model can be downloaded after install and used without a provider key for dictation and live meeting chunks. Both are chosen in Settings → Dictation → Speech to text, which suggests on-device when no cloud key is stored ([README: On-device transcription](../README.md#on-device-transcription)). Meetings is available on Windows and has separate Deepgram final-pass and LLM notes settings; local Primary alone does not disable those provider requests ([README: Privacy](../README.md#privacy)).
+For dictation, choose a cloud provider and enter your key under **Settings → Dictation → Speech to text**, or download Parakeet and select **Primary**. Primary also handles live meeting transcription locally. To keep meeting content on-device, choose **Keep the Me / Them transcript only** and turn off **Write notes and guess speaker names after the call** in **Settings → Meetings**. A manual re-run still uploads audio to Deepgram ([README.md:219-229](../README.md#L219-L229), [meetings.rs:114-122](../crates/hark-app/src/ui/settings/meetings.rs#L114-L122), [meetings.rs:256-270](../crates/hark-app/src/ui/settings/meetings.rs#L256-L270), [detail.rs:417-433](../crates/hark-app/src/ui/meetings/detail.rs#L417-L433)).
+
+Building from source requires the tools below.
 
 | Requirement | Details |
 |---|---|
 | Rust toolchain | Stable Rust via [rustup](https://rustup.rs), providing `cargo`, `rustfmt`, and `clippy` ([README: Prerequisites](../README.md#prerequisites)) |
 | Minimum Rust version | The workspace requires Rust `1.100` or newer. Use the current stable toolchain to match CI ([Cargo.toml:23-31](../Cargo.toml#L23-L31)). |
-| STT access | A key for Deepgram, OpenAI, Gemini, or another compatible endpoint; not required for live STT when local Primary is selected ([README: Prerequisites](../README.md#prerequisites)) |
-| Platform build tools | Xcode command-line tools on macOS; MSVC on Windows; ALSA, GTK, AppIndicator, X11/XKB, PipeWire, and build packages listed in the README on Linux; `libxdo`/`xdotool` is no longer needed ([README: Prerequisites](../README.md#prerequisites)) |
+| Platform build tools | Use Xcode command-line tools on macOS or MSVC on Windows. Linux needs ALSA, GTK, AppIndicator, X11/XKB and PipeWire headers even if you never record a meeting. Install the PipeWire modules for tests without a desktop audio session ([Linux package lists](../README.md#L84-L97)). |
 
 The default Cargo dev and test profiles optimize selected audio dependencies (`aec3`, `rubato`, `rustfft`, Symphonia, and LAME). A clean build spends more time compiling those dependencies, and later test runs reuse the compiled libraries. Hark's own crates retain the default debuggable build. ([Cargo.toml:36-46](../Cargo.toml#L36-L46))
 
@@ -45,13 +46,30 @@ The simplest way to run Hark on Windows is the signed setup executable published
 
 - Download `Hark-<version>-windows-x64-setup.exe` from the [Releases page](https://github.com/BoardPandas/Hark/releases/latest) and run it ([README: Install (Windows)](../README.md#install-windows)).
 - The installer runs per-user with no admin prompt, and installs to `%LOCALAPPDATA%\Programs\Hark` ([README: Install (Windows)](../README.md#install-windows)).
-- It adds a Start Menu shortcut, and by default Hark starts hidden in the system tray at Windows sign-in; this is controlled by **Settings → General → "Launch Hark at startup"** ([README.md](../README.md#install-windows)).
+- Setup adds a Start Menu shortcut. Fresh installs start hidden at sign-in by default. **Settings → General → Launch Hark at startup** survives upgrades. If you reinstall with saved settings, open Hark once to apply them ([README.md:103-110](../README.md#L103-L110), [hark.iss:98-108](../installer/hark.iss#L98-L108), [hark.iss:139-150](../installer/hark.iss#L139-L150)).
 - The installer is the **only** Windows download. A portable `Hark-<version>-windows-x64.exe` used to be attached to each release and no longer is: it produced an install Windows had no record of — no entry in Add or remove programs, no upgrade path — and it was also the file the in-app updater installed over itself ([README: Install (Windows)](../README.md#install-windows)).
 - To remove Hark, use **Add or remove programs**; settings and history in `%APPDATA%\hark` are left in place ([README: Install (Windows)](../README.md#install-windows)).
 
-After installation, open **Meetings** to start manually or accept a detected-call prompt. On Windows, macOS and Linux, Settings → Meetings → **Start / stop shortcut** optionally binds a chord such as `LCtrl+F11`; leave it blank to keep using the buttons. The shortcut has the same recording scope as manual Start and works independently of dictation credentials ([meeting shortcut](features/MEETINGS.md#start--stop-shortcut)). The default **Ask me** setting offers to record; **Start taking notes on its own** starts detected calls without another prompt. Manual Start records your mic and all playback except Hark, so check the [recording scope and privacy settings](../README.md#meetings) before starting. The default audio cap keeps completed recordings under 5 GiB while preserving their transcripts and notes. Open a completed meeting with retained audio and choose **Re-run final pass** to request another Deepgram transcription (about $0.52 per meeting hour, or $0.67 if the Spellbook has any terms). Confirmation explains the upload and charges; a successful save replaces the transcript and resets speaker names while preserving notes ([saved-meeting reruns](features/MEETINGS.md#re-run-a-saved-meeting)).
+## Install or upgrade on Linux
 
-For automatic post-call refinement, Settings > Meetings also offers **Use Gemini after the call**. Add your Gemini key and choose its independent model; remote speaker numbers restart per five-minute window. This does not change the explicit Deepgram saved-recording re-run action ([Gemini processing and deletion](features/MEETINGS.md#gemini-files-final-pass)).
+Download the new package from [Releases](https://github.com/BoardPandas/Hark/releases/latest) for each upgrade. The download adds no package repository. In the download directory, replace `VERSION` with the version in the filename and run the command for your distribution ([LINUX.md:7-27](../packaging/LINUX.md#L7-L27), [upgrade steps](../packaging/LINUX.md#L98-L109)).
+
+```bash
+sudo apt install ./Hark-VERSION-linux-x64.deb          # Debian, Ubuntu, Mint, Pop!_OS
+sudo dnf install ./Hark-VERSION-linux-x64.rpm          # Fedora, RHEL
+sudo zypper install ./Hark-VERSION-linux-x64.rpm       # openSUSE
+sudo pacman -U ./Hark-VERSION-linux-x64.pkg.tar.zst    # Arch, Manjaro, EndeavourOS
+```
+
+On first install, run `sudo usermod -aG input $USER` to grant input-device access for shortcuts and pasting. Log out and back in, then check that `id -nG` lists `input` ([LINUX.md:29-53](../packaging/LINUX.md#L29-L53)).
+
+## Set up Meetings
+
+On Windows, macOS 14.2+ and Linux, start a meeting manually, accept a detected-call prompt or configure **Settings → Meetings → Start / stop shortcut**. Check **Other people's audio** before recording. Manual starts and unresolved apps can capture unrelated playback. On Windows either setting can capture the entire output device. Linux can fall back to the default output when the app has no playback stream at startup ([meetings.rs:74-105](../crates/hark-app/src/ui/settings/meetings.rs#L74-L105), [meetings.rs:180-202](../crates/hark-app/src/ui/settings/meetings.rs#L180-L202)).
+
+The default **Ask me** setting offers to record. **Start taking notes on its own** starts detected calls automatically. The default audio limit is 5 GiB. Protected recordings can temporarily push usage above it. With retained audio, **Re-run final pass** requests another Deepgram transcription after confirmation. After saving the new transcript, Hark can guess speakers again and refresh notes if enabled ([meeting defaults](../crates/hark-config/src/meeting.rs#L125-L138), [retention](core/DATA_STORAGE.md#retention-and-pruning), [rerun.rs:60-114](../crates/hark-pipeline/src/meeting/rerun.rs#L60-L114)).
+
+For automatic post-call refinement, Settings > Meetings also offers **Use Gemini after the call**. Add your Gemini key and choose its model. Remote speaker numbers restart every five minutes. If Gemini skips a window with a live or saved line on that channel, Hark keeps the previous transcript. The manual re-run still uses Deepgram ([Gemini processing and deletion](features/MEETINGS.md#gemini-files-final-pass), [saved line checks](../crates/hark-app/src/storage/meetings.rs#L308-L348)).
 
 For speaker playback, optionally enable **Reduce speaker echo** in Settings →
 Meetings and save before starting the next meeting. It defaults off and filters
@@ -62,7 +80,7 @@ captured playback reference; actual speakerphone quality remains unverified
 
 The meeting detail view's **Share** menu can save Markdown/text, SRT/VTT subtitles, a Word document, or audio. **Save an excerpt with audio** lets you choose transcript lines or a time range and writes audio plus matching text; **Share with Windows** opens the native chooser for meeting text ([sharing details](features/MEETINGS.md#sharing-and-export)).
 
-Sources: [README: Install (Windows)](../README.md#install-windows), [README: Meetings privacy](../README.md#meetings)
+Sources: [Windows and Linux installation](../README.md#L101-L157), [Linux updates](../packaging/LINUX.md#L98-L109), [meeting controls](../crates/hark-app/src/ui/settings/meetings.rs#L180-L202)
 <!-- END:AUTOGEN hark_03_getting_started_install -->
 
 ---
@@ -122,10 +140,10 @@ Each `kind` carries its own default endpoint and model, and `openai-compatible` 
 
 Gemini and OpenAI with **Live transcribe** enabled stream audio while you hold the shortcut. If the stream fails or the hold exceeds the configured limit, Hark can [replay a finished clip](../crates/hark-pipeline/src/stream.rs) on release. For long holds only the most recent configured window is replayed. See [Transcription](features/TRANSCRIPTION.md#openai-live-transcribe) for provider details. On a quiet microphone, batch transcription may work better because it normalizes the whole clip before sending it.
 
-Groq is no longer a provider. A config saved by an older Hark with `kind = "groq"` loads as `openai-compatible` pointed at Groq's URL and model, and its key is copied into the `openai-compatible` keychain slot if that slot is empty ([Configuration: Groq Retirement](core/CONFIGURATION.md#groq-retirement-schema-7)).
+Older Groq configurations load as `openai-compatible` with Groq's URL and model. Hark copies the old key only into an empty destination and skips a destination marked as explicitly cleared ([keychain/lib.rs:196-209](../crates/hark-keychain/src/lib.rs#L196-L209), [keychain/lib.rs:225-242](../crates/hark-keychain/src/lib.rs#L225-L242)).
 
 Sources: [config/default-config.toml:9-22](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/config/default-config.toml#L9-L22), [config/default-config.toml:23-52](../config/default-config.toml#L23-L52)
-After setup, Home shows your real shortcut and recent dictations. Pressing your push-to-talk shortcut plus **V** (`LCtrl+LWin+V` by default, editable or clearable in Settings → Audio & shortcut) re-pastes the last dictation without overwriting your clipboard. Use the top appearance picker for System, Light, Dark, Solarized Light, Solarized Dark, or Parchment; the choice applies immediately. Open Insights for 7/30/90-day local usage views. App-name tracking and word/phrase analysis are separate opt-ins under Settings → Privacy and take effect after Save. Disabling history capture does not disable numeric Insights; use Reset stats to remove numeric details and lifetime totals ([UI guide](features/DESKTOP_UI.md), [settings](core/CONFIGURATION.md)).
+After setup, Home shows your real shortcut and recent dictations. To insert the last dictation again, release all keys of the paste-last shortcut while Hark is idle. Hark adds **V** to the push-to-talk chord automatically when that combination is safe and available. You can edit or clear the shortcut in Settings ([hotkey.rs:26-34](../crates/hark-config/src/hotkey.rs#L26-L34), [chord.rs:98-109](../crates/hark-hotkey/src/edges/chord.rs#L98-L109), [input.rs:49-79](../crates/hark-pipeline/src/input.rs#L49-L79)). Use the top appearance picker for System, Light, Dark, Solarized Light, Solarized Dark, or Parchment; the choice applies immediately. Open Insights for 7/30/90-day local usage views. App-name tracking and word/phrase analysis are separate opt-ins under Settings → Privacy and take effect after Save. Disabling history capture does not disable numeric Insights; use Reset stats to remove numeric details and lifetime totals ([UI guide](features/DESKTOP_UI.md), [settings](core/CONFIGURATION.md)).
 <!-- END:AUTOGEN hark_03_getting_started_firstrun -->
 
 ---
@@ -137,8 +155,8 @@ Local development uses the same rustup toolchain called out in Prerequisites: `c
 
 - Build and run day-to-day with `cargo build` / `cargo run`, the same commands used for a from-source install ([README.md:87-88](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L87-L88)).
 - Debug builds carry line tables for Hark's own crates and no debug info for dependencies, so backtraces keep file and line numbers while the build directory stays small. To step through code in a debugger, build once with `CARGO_PROFILE_DEV_DEBUG=full cargo build` ([Cargo.toml:33-52](../Cargo.toml#L33-L52)).
-- This machine is intentionally coding-only: build, test, lint, and typecheck here, then validate the actually-running app, mic permissions, the push-to-talk hotkey, text injection, and notarization/signing, on real macOS and Windows hardware ([README.md:94](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L94)).
-- A change is done when `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, the tests and `npm run check:claude` all pass ([CLAUDE.md:54](../CLAUDE.md#L54), [CLAUDE.md:88-94](../CLAUDE.md#L88-L94)).
+- Validate microphone permissions, shortcuts, injection and distribution on the corresponding Windows, macOS or Linux system ([README.md:172](../README.md#L172)).
+- Run `npm test` for the repository scripts and installer tests. Run `npm run check:claude` and `npm run check:docs` alongside the [Rust checks](../AGENTS.md#verification) before submitting a change ([package.json:6-14](../package.json#L6-L14)).
 - Coding-agent tooling is indexed in two files: `instructions.md` for skill triggers and `AGENT-REGISTRY.md` for the subagents ([CLAUDE.md:154](../CLAUDE.md#L154)); `CLAUDE.md` says when delegating to one is worth it ([CLAUDE.md:69](../CLAUDE.md#L69)).
 
 Sources: [CLAUDE.md:54](../CLAUDE.md#L54), [CLAUDE.md:69](../CLAUDE.md#L69), [CLAUDE.md:88-94](../CLAUDE.md#L88-L94), [CLAUDE.md:154](../CLAUDE.md#L154), [README.md:61](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L61), [README.md:87-88](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L87-L88), [README.md:94](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L94)
@@ -155,7 +173,7 @@ Sources: [CLAUDE.md:54](../CLAUDE.md#L54), [CLAUDE.md:69](../CLAUDE.md#L69), [CL
 | [Architecture](core/ARCHITECTURE.md) | The main-thread/worker-thread process model and the release-to-inject pipeline |
 | [Transcription (STT Providers)](features/TRANSCRIPTION.md) | Batch and live provider traits, Deepgram, OpenAI-compatible, gpt-transcribe, and Gemini Live |
 | [On-Device STT](features/ON_DEVICE_STT.md) | Optional Parakeet model, downloads, and local-primary/cloud-backup modes |
-| [Meetings](features/MEETINGS.md) | Recording a call in any app with no bot, on Windows for now: capture, live transcript, notes, storage, and sharing. By default Hark asks when a call starts and stops the notes 15 s after it ends |
+| [Meetings](features/MEETINGS.md) | Recording on Windows, macOS 14.2+ and Linux, live transcripts, notes, audio retention and sharing ([README.md:13](../README.md#L13)) |
 <!-- END:AUTOGEN hark_03_getting_started_next -->
 
 ---

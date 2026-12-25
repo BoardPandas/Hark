@@ -74,12 +74,19 @@ fn appearance_section(ui: &mut Ui) {
     );
 }
 
+// egui clamps on first paint and again when Tab leaves the edit field.
+// Keep valid TOML overrides in range even during keyboard navigation.
+pub(super) fn count_editor(value: &mut u32, min: u32, max: u32) -> DragValue<'_> {
+    let upper = max.max(*value);
+    DragValue::new(value).range(min..=upper)
+}
+
 pub fn behavior_section(ui: &mut Ui, draft: &mut Settings) {
     ui.vertical(|ui| {
         subhead(ui, "Behavior");
         ui.horizontal(|ui| {
             ui.label("Skip cleanup below");
-            ui.add(DragValue::new(&mut draft.voice.skip_below_words).range(0..=50));
+            ui.add(count_editor(&mut draft.voice.skip_below_words, 0, 50));
             ui.label("words");
         });
         ui.label(
@@ -89,16 +96,23 @@ pub fn behavior_section(ui: &mut Ui, draft: &mut Settings) {
         );
 
         ui.add_space(4.0);
-        // The range starts at 1.0, so fully disabling the guard stays a
-        // config-file edit (`max_expansion_ratio = 0`); the slider cannot
-        // reach a value config validation would reject.
         ui.horizontal(|ui| {
+            let ratio = &mut draft.voice.max_expansion_ratio;
+            if *ratio == 0.0 {
+                ui.label("Cleanup length limit is disabled.");
+                if ui.button("Enable limit").clicked() {
+                    *ratio = hark_config::Voice::default().max_expansion_ratio;
+                }
+                return;
+            }
+            let upper = (*ratio).max(5.0);
             ui.label("Reject cleanup longer than");
             ui.add(
-                DragValue::new(&mut draft.voice.max_expansion_ratio)
-                    .range(1.0..=5.0)
+                DragValue::new(ratio)
+                    .range(1.0..=upper)
                     .speed(0.05)
-                    .fixed_decimals(2),
+                    .fixed_decimals(2)
+                    .custom_formatter(|value, _| (value as f32).to_string()),
             );
             ui.label("x what you said");
         });
@@ -144,9 +158,9 @@ pub fn privacy_section(ui: &mut Ui, draft: &mut Settings) {
         );
         ui.horizontal(|ui| {
             ui.label("Keep at most");
-            ui.add(DragValue::new(&mut draft.history.max_entries).range(1..=100_000));
+            ui.add(count_editor(&mut draft.history.max_entries, 1, 100_000));
             ui.label("entries, for");
-            ui.add(DragValue::new(&mut draft.history.max_age_days).range(1..=3_650));
+            ui.add(count_editor(&mut draft.history.max_age_days, 1, 3_650));
             ui.label("days");
         });
         ui.add_space(crate::theme::ROW_GAP);
@@ -179,4 +193,42 @@ pub fn privacy_section(ui: &mut Ui, draft: &mut Settings) {
             .weak(),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn viewing_and_tabbing_through_preferences_preserves_valid_file_overrides() {
+        for ratio in ["0.0", "7.2567"] {
+            let ctx = egui::Context::default();
+            crate::theme::apply(&ctx);
+            let saved = Settings::from_toml(&format!(
+                "[voice]\nmax_expansion_ratio = {ratio}\nskip_below_words = 100\n\
+                 [history]\nmax_entries = 150000\nmax_age_days = 4000"
+            ))
+            .unwrap();
+            let mut draft = saved.clone();
+            for frame in 0..10 {
+                let mut input = egui::RawInput::default();
+                if frame > 0 {
+                    input.events.push(egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                ctx.run_ui(input, |ui| {
+                    behavior_section(ui, &mut draft);
+                    privacy_section(ui, &mut draft);
+                })
+                .textures_delta
+                .clear();
+                assert_eq!(draft, saved, "frame {frame}");
+            }
+        }
+    }
 }

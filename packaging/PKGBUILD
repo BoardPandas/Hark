@@ -7,7 +7,9 @@
 #  2. Without HARK_SRCDIR, makepkg fetches the tagged tarball from GitHub.
 
 pkgname=hark
-pkgver=0.36.6
+# Standalone source tag. It must include all package() inputs, including
+# THIRD_PARTY_NOTICES.md. Release CI substitutes the version of its checkout.
+pkgver=0.74.12
 pkgrel=1
 pkgdesc="Push-to-talk voice dictation: hold a key, speak, release, and polished text appears at your cursor"
 arch=('x86_64')
@@ -67,18 +69,19 @@ else
     # ever publishing this to the AUR, where the tarball is fetched over the
     # network and an unverified download is the whole attack.
     sha256sums=('SKIP')
-    _builddir="${srcdir}/Hark-${pkgver}"
+    # makepkg starts each function in srcdir, which may be unset at parse time.
+    _builddir="Hark-${pkgver}"
 fi
 
 prepare() {
-    cd "${_builddir}"
+    cd "${_builddir}" || return 1
     # Both modes need the locked crates before the offline --frozen build.
     # HARK_SRCDIR supplies only the source tree.
     cargo fetch --locked
 }
 
 build() {
-    cd "${_builddir}"
+    cd "${_builddir}" || return 1
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     cargo build --frozen --release -p hark-app
@@ -90,14 +93,14 @@ build() {
 # It stays defined because an AUR consumer builds from source with no such
 # guarantee, and for them it is the only test run there is.
 check() {
-    cd "${_builddir}"
+    cd "${_builddir}" || return 1
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     cargo test --frozen --release --workspace
 }
 
 package() {
-    cd "${_builddir}"
+    cd "${_builddir}" || return 1
 
     # Installed as `hark`, matching packaging/hark.desktop's Exec line.
     install -Dm755 target/release/hark-app "${pkgdir}/usr/bin/${pkgname}"

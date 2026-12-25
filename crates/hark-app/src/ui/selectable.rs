@@ -10,7 +10,7 @@
 //! covers a selection spanning several labels. `LabelSelectionState::
 //! has_selection()` still answers only yes or no. So we own selection here
 //! instead, against the same public galley APIs egui uses internally
-//! (`cursor_from_pos` / `pos_from_cursor`).
+//! (`cursor_from_pos` and per-row glyph positions).
 //!
 //! egui's own selection is switched off on these labels on purpose. Running
 //! both would give two answers to "what is selected" that agree in testing and
@@ -25,7 +25,7 @@
 //! entry -- and it is tokenized by the same code that will later have to match
 //! it.
 
-use egui::{self, text::CCursor, Event, Label, Rect, Response, RichText, Sense, Ui};
+use egui::{self, text::CharIndex, Event, Label, Rect, Response, RichText, Sense, Ui};
 use std::ops::Range;
 
 /// Which widget owns the current selection, and where the drag began and ended.
@@ -171,15 +171,16 @@ fn selection_rects(galley: &egui::Galley, range: Range<usize>) -> Vec<Rect> {
     let mut rects = Vec::new();
     let mut row_start = 0usize;
     for row in galley.rows.iter() {
-        let row_end = row_start + row.char_count_including_newline().0;
+        // At a soft wrap one character index belongs to two rows. Resolve
+        // both edges within this row, excluding any invisible newline.
+        let row_end = row_start + row.char_count_excluding_newline().0;
         let from = range.start.max(row_start);
         let to = range.end.min(row_end);
         if from < to {
-            let a = galley.pos_from_cursor(CCursor::new(from));
-            let b = galley.pos_from_cursor(CCursor::new(to));
-            rects.push(Rect::from_min_max(a.min, b.max));
+            let x = |index| row.pos.x + row.x_offset(CharIndex(index - row_start));
+            rects.push(Rect::from_x_y_ranges(x(from)..=x(to), row.rect().y_range()));
         }
-        row_start = row_end;
+        row_start += row.char_count_including_newline().0;
     }
     rects
 }
@@ -190,7 +191,10 @@ fn selection_rects(galley: &egui::Galley, range: Range<usize>) -> Vec<Rect> {
 #[cfg(test)]
 pub(crate) mod rig {
     use super::*;
-    use egui::{Color32, Context, Modifiers, OutputCommand, PointerButton, Pos2, RawInput, Vec2};
+    use egui::{
+        text::CCursor, Color32, Context, Modifiers, OutputCommand, PointerButton, Pos2, RawInput,
+        Vec2,
+    };
 
     pub struct Rig {
         ctx: Context,
@@ -320,6 +324,49 @@ mod tests {
 
     fn rig(click: Click) -> Rig {
         Rig::new(egui::Id::unique("test-text"), TEXT, click)
+    }
+
+    fn with_galley(text: &str, width: f32, check: impl Fn(&egui::Galley)) {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.painter().layout(
+                text.to_string(),
+                egui::TextStyle::Body.resolve(ui.style()),
+                egui::Color32::WHITE,
+                width,
+            );
+            check(&galley);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn a_soft_wrap_highlights_the_continuation_on_its_own_row() {
+        with_galley(TEXT, 80.0, |galley| {
+            assert!(galley.rows.len() > 1);
+            let start = galley.rows[0].char_count_excluding_newline().0;
+            let second = &galley.rows[1];
+            let end = start + second.char_count_excluding_newline().0;
+            assert_eq!(selection_rects(galley, start..end), [second.rect()]);
+            let rects = selection_rects(galley, 0..end);
+            assert_eq!(rects, [galley.rows[0].rect(), second.rect()]);
+        });
+    }
+
+    #[test]
+    fn newlines_advance_the_selection_without_spilling_across_rows() {
+        with_galley("café\n\nnext", f32::INFINITY, |galley| {
+            assert_eq!(
+                selection_rects(galley, 0..10),
+                [galley.rows[0].rect(), galley.rows[2].rect()]
+            );
+            assert!(selection_rects(galley, 4..6).is_empty());
+            let last = &galley.rows[2];
+            let rects = selection_rects(galley, 6..7);
+            assert_eq!(rects[0].y_range(), last.rect().y_range());
+            assert_eq!(rects[0].right(), last.pos.x + last.glyphs[1].pos.x);
+        });
     }
 
     #[test]

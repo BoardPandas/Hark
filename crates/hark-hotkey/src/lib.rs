@@ -65,6 +65,11 @@ pub struct CaptureTap {
     /// Set while the settings UI is recording. Relaxed on both ends: the
     /// worst a stale read can do is forward one edge either side of the flip.
     on: AtomicBool,
+    /// Retiring the owner is distinct from a native listener dying unexpectedly.
+    retired: AtomicBool,
+    /// A rapid disarm/re-arm can happen within one Windows scan interval.
+    /// Each scan must belong to exactly one recording.
+    scan_id: AtomicU64,
     /// Edges the hook callback forwarded, and edges the physical-state scanner
     /// supplied, counted apart. Together they answer the question a single
     /// total cannot: whether the hook is telling us everything the keyboard is
@@ -90,6 +95,8 @@ impl CaptureTap {
     pub(crate) fn new(tx: Sender<CaptureEvent>, alive: Arc<AtomicBool>) -> CaptureTap {
         CaptureTap {
             on: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
+            scan_id: AtomicU64::new(0),
             hook_edges: AtomicU64::new(0),
             polled_edges: AtomicU64::new(0),
             alive,
@@ -119,10 +126,36 @@ impl CaptureTap {
         true
     }
 
+    fn standalone(tx: Sender<CaptureEvent>) -> Arc<Self> {
+        let tap = Arc::new(Self::new(tx, Arc::new(AtomicBool::new(true))));
+        tap.on.store(true, Ordering::Relaxed);
+        tap
+    }
+
+    fn start_scanner(self: &Arc<Self>) {
+        // evdev and Quartz continue delivering events with Hark focused.
+        #[cfg(windows)]
+        hook_win::spawn_scanner(self.clone(), self.scan_id.load(Ordering::Acquire));
+    }
+
+    fn disarm(&self) {
+        self.on.store(false, Ordering::Release);
+        self.scan_id.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn scanning(&self, id: u64) -> bool {
+        self.armed() && self.is_alive() && self.scan_id.load(Ordering::Acquire) == id
+    }
+
     /// Called from the scanner thread, never from the hook callback.
-    pub(crate) fn emit_polled(&self, event: CaptureEvent) {
+    pub(crate) fn emit_polled(&self, id: u64, event: CaptureEvent) {
+        if !self.scanning(id) {
+            return;
+        }
         self.polled_edges.fetch_add(1, Ordering::Relaxed);
-        let _ = self.tx.send(event);
+        if self.tx.send(event).is_err() {
+            self.disarm();
+        }
     }
 
     pub(crate) fn armed(&self) -> bool {
@@ -145,6 +178,11 @@ impl CaptureTap {
     /// Is the hook that feeds this tap still installed?
     pub fn is_alive(&self) -> bool {
         self.alive.load(Ordering::Acquire)
+    }
+
+    /// True after a deliberate listener teardown, e.g. a settings restart.
+    pub fn retired(&self) -> bool {
+        self.retired.load(Ordering::Acquire)
     }
 }
 
@@ -174,10 +212,10 @@ pub struct ListenerHandle {
     stop: hook_linux::Stopper,
     #[cfg(target_os = "macos")]
     stop: Arc<AtomicBool>,
-    /// Shared with the hook thread; `None` for a capture-only hook, which has
-    /// nothing to tap.
+    /// Shared by the native hook and, on Windows, its recorder backstop.
     tap: Option<Arc<CaptureTap>>,
-    /// The tap's receiving end, handed to the recorder on the first arm.
+    /// The shared listener retains this receiver. A standalone recorder
+    /// owns its receiver directly and cannot be armed a second time.
     capture_rx: Option<Receiver<CaptureEvent>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -202,26 +240,29 @@ impl ListenerHandle {
     pub fn arm_capture(&self) -> Option<Arc<CaptureTap>> {
         let tap = self.tap.clone()?;
         let rx = self.capture_rx.as_ref()?;
+        tap.disarm();
         // Stale edges from a previous arm would be attributed to this one, and a
         // leftover release would complete a "chord" the user never pressed.
         while rx.try_recv().is_ok() {}
         tap.hook_edges.store(0, Ordering::Relaxed);
         tap.polled_edges.store(0, Ordering::Relaxed);
         tap.on.store(true, Ordering::Relaxed);
-        // Windows only: its hook stops being called while our own window has
-        // focus (LL-G HIGH), so the recorder needs a second source. evdev has
-        // no such hole -- the kernel delivers every edge regardless of focus --
-        // so on Linux the polled counter stays at zero, honestly.
-        #[cfg(windows)]
-        hook_win::spawn_scanner(tap.clone());
+        tap.start_scanner();
         Some(tap)
+    }
+
+    /// Edge counts for an owned recorder, including its Windows scanner.
+    pub fn capture_counts(&self) -> CaptureCounts {
+        self.tap
+            .as_ref()
+            .map_or(CaptureCounts { hook: 0, polled: 0 }, |tap| tap.counts())
     }
 
     /// Stop forwarding; the chord tracker takes the stream back and the scanner
     /// thread retires on its next tick.
     pub fn disarm_capture(&self) {
         if let Some(tap) = &self.tap {
-            tap.on.store(false, Ordering::Relaxed);
+            tap.disarm();
         }
     }
 
@@ -238,6 +279,10 @@ impl ListenerHandle {
 
 impl Drop for ListenerHandle {
     fn drop(&mut self) {
+        if let Some(tap) = &self.tap {
+            tap.retired.store(true, Ordering::Release);
+            tap.disarm();
+        }
         #[cfg(windows)]
         if self.alive.load(Ordering::Acquire) {
             hook_win::stop_listener(self.thread_id);
@@ -341,21 +386,77 @@ pub fn spawn_shared_listener(
 /// dropping the handle stops the hook. Only one hook should run at a time, so
 /// the caller pauses the push-to-talk listener while recording.
 pub fn spawn_capture(tx: Sender<CaptureEvent>) -> Result<ListenerHandle, HotkeyError> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
-        hook_win::spawn_capture(tx)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        hook_linux::spawn_capture(tx)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        hook_mac::spawn_capture(tx)
+        let tap = CaptureTap::standalone(tx);
+        #[cfg(windows)]
+        let mut handle = hook_win::spawn_capture(tap.clone())?;
+        #[cfg(target_os = "linux")]
+        let mut handle = hook_linux::spawn_capture(tap.clone())?;
+        #[cfg(target_os = "macos")]
+        let mut handle = hook_mac::spawn_capture(tap.clone())?;
+        tap.start_scanner();
+        handle.tap = Some(tap);
+        Ok(handle)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = tx;
         Err(HotkeyError::UnsupportedPlatform)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn standalone_scanner_can_complete_a_shortcut_with_a_silent_hook() {
+        let (tx, rx) = mpsc::channel();
+        let tap = CaptureTap::standalone(tx);
+        let mut scan = HeldScan::new(|_| false);
+        for held in [true, false] {
+            scan.tick(
+                |key| held && matches!(key, PttKeyCode::LCtrl | PttKeyCode::F12),
+                |edge| tap.emit_polled(0, edge),
+            );
+        }
+        let mut buffer = CaptureBuffer::new();
+        let chords = rx
+            .try_iter()
+            .filter_map(|e| buffer.on_event(e.key, e.down))
+            .collect::<Vec<_>>();
+        assert_eq!(chords, [PttChord::parse("LCtrl+F12").unwrap()]);
+        assert_eq!(tap.counts(), CaptureCounts { hook: 0, polled: 4 });
+    }
+
+    #[test]
+    fn disconnected_or_replaced_scanners_cannot_continue_recording() {
+        let (tx, rx) = mpsc::channel();
+        let tap = CaptureTap::standalone(tx);
+        let edge = CaptureEvent {
+            key: PttKeyCode::F12,
+            down: true,
+        };
+        assert!(tap.scanning(0));
+        tap.disarm();
+        tap.on.store(true, Ordering::Relaxed);
+        assert!(!tap.scanning(0));
+        tap.emit_polled(0, edge);
+        assert!(rx.try_recv().is_err());
+        assert!(tap.scanning(1));
+        drop(rx);
+        tap.emit_polled(1, edge);
+        assert!(!tap.armed());
+    }
+
+    #[test]
+    fn an_unexpected_listener_exit_stops_scanning_without_signalling_a_restart() {
+        let (tx, _rx) = mpsc::channel();
+        let tap = CaptureTap::standalone(tx);
+        drop(AliveGuard(tap.alive.clone()));
+        assert!(!tap.scanning(0));
+        assert!(!tap.retired());
     }
 }

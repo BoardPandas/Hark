@@ -20,6 +20,20 @@ pub(super) fn transcribe_clip(
     live_failed: bool,
     may_retry: bool,
 ) -> Result<Outcome, SttError> {
+    // Only Primary builds without a batch adapter. A missing local plan
+    // there means initialization failed, not that cloud credentials are due.
+    if worker.provider.is_none() && worker.local.is_none() {
+        let detail = if hark_local_stt::LocalEngine::is_available() {
+            "The primary on-device model is unavailable. Check the model in Settings > Dictation."
+                .into()
+        } else {
+            hark_local_stt::LocalSttError::EngineUnavailable.to_string()
+        };
+        return Err(SttError::Provider {
+            provider: "local".into(),
+            detail,
+        });
+    }
     let mode = worker
         .local
         .as_ref()
@@ -53,6 +67,10 @@ struct Engines<'a> {
 }
 
 impl Transcriber for Engines<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.control.is_cancelled()
+    }
+
     fn cloud(&mut self) -> Option<Result<Transcript, SttError>> {
         let provider = self.provider?;
         Some(transcribe_with_retry(
@@ -65,7 +83,7 @@ impl Transcriber for Engines<'_> {
 
     fn local(&mut self) -> Result<Transcript, hark_local_stt::LocalSttError> {
         if self.control.is_cancelled() {
-            return Err(hark_local_stt::LocalSttError::EngineUnavailable);
+            return Err(hark_local_stt::LocalSttError::Cancelled);
         }
         let plan = self
             .local
@@ -80,7 +98,7 @@ impl Transcriber for Engines<'_> {
         }
         let engine = plan.engine()?;
         if self.control.is_cancelled() {
-            return Err(hark_local_stt::LocalSttError::EngineUnavailable);
+            return Err(hark_local_stt::LocalSttError::Cancelled);
         }
         let decoded = engine.transcribe(self.samples)?;
         Ok(Transcript {

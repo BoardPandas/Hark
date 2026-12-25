@@ -93,7 +93,7 @@ impl Feedback {
                 }
                 FailStage::GatedTooQuiet => State::Quiet,
                 FailStage::Audio => State::AudioError,
-                FailStage::Transcribe => State::ProviderError,
+                FailStage::Transcribe | FailStage::TranscribeKey => State::ProviderError,
                 FailStage::Inject => State::InsertError,
                 // A bug in Hark, not the provider's doing -- but the overlay's
                 // vocabulary is about where the dictation stopped, and from the

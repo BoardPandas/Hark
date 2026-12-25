@@ -1,15 +1,16 @@
 # Meeting AEC bakeoff
 
-This standalone experiment compares `aec3 = 0.4.0`,
+This standalone experiment compares `aec3 = 0.5.0`,
 `webrtc-audio-processing = 2.1.0` (bundled C++), and an unchanged-microphone
 baseline. Its own `[workspace]` and lockfile keep the comparison independent of
-Hark's package graph; running this tool never enables AEC in the app. Hark 0.57.0
-separately selects Rust `aec3 = 0.4.0` for the optional **Reduce speaker echo**
+Hark's package graph. Running this tool never enables AEC in the app. Hark
+separately pins Rust `aec3 = 0.5.0` for the optional **Reduce speaker echo**
 meeting setting. The C++ candidate remains experimental. All processing here is
 offline; nothing sends audio to a provider.
 
-See [the recorded comparison](RESULTS.md) for the completed WSL run, raw
-numeric evidence, and the limits of its quality measurements.
+The [recorded comparison](RESULTS.md) used `aec3 = 0.4.0`. Its WSL results,
+saved WAV names and native Windows checks apply to that version. Use
+`aec3-0.5.0` for new runs with the current lockfile.
 
 ## Reproduce
 
@@ -117,13 +118,11 @@ without further speakerphone testing; that decision does not establish real
 speakerphone quality. Keep recordings local and use a short, non-sensitive test;
 do not add real voices or transcripts to Git.
 
-1. Preserve uncompressed Hark `them.wav` and `me.wav` spools from the same test
-   meeting. Use 16 kHz mono PCM16 or float32 originals, not normalized exports
-   or the lossy MP3 archive. In Settings > Meetings, uncheck **Compress kept
-   recordings (about 29 MB per hour)** for the test and retain a nonzero audio
-   cap. Leave **Reduce speaker echo** off to retain an unprocessed mic control.
-   Copy the completed meeting's WAVs from its recordings folder before
-   restoring that preference. Record device, speaker volume, room, and capture mode.
+1. Prepare a synchronized pair of ordinary 16 kHz mono PCM16 or float32 WAV
+   files from the same test, with playback in `them.wav` and the unprocessed mic
+   in `me.wav`. Hark's stored WAV spools are encrypted and cannot be read
+   directly by this tool. Use uncompressed test captures with echo reduction
+   disabled. Record device, speaker volume, room, and capture mode.
 2. At the normal speaker volume, record far-only audio for 20 seconds, local
    speech alone for 10 seconds, both for 20 seconds, and far-only again for
    10 seconds. Repeat once with headphones as the low-echo control. Do not
@@ -136,7 +135,7 @@ do not add real voices or transcripts to Git.
 
    ```sh
    ./target/cargo/release/hark-meeting-aec-bakeoff pair them.wav me.wav results/real-01
-   ./target/cargo/release/hark-meeting-aec-bakeoff process aec3-0.4.0 results/real-01/render.wav results/real-01/mic.wav results/real-01/rust.wav auto
+   ./target/cargo/release/hark-meeting-aec-bakeoff process aec3-0.5.0 results/real-01/render.wav results/real-01/mic.wav results/real-01/rust.wav auto
    ./target/cargo/release/hark-meeting-aec-bakeoff process webrtc-2.1.0 results/real-01/render.wav results/real-01/mic.wav results/real-01/cpp.wav auto
    ```
 
@@ -188,7 +187,7 @@ Per-process loopback can omit other audible applications. An AEC fed only a
 meeting's render reference cannot cancel an unrelated app's speaker audio.
 The all-except-Hark mode has different coverage and must be tested separately.
 
-## Versions, licenses, and platform evidence
+## Versions, licenses, and platform evidence from the 2026-09-28 comparison
 
 | Candidate | Reviewed source | License and build evidence |
 | --- | --- | --- |

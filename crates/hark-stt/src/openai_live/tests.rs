@@ -103,6 +103,20 @@ fn a_base_url_without_a_web_scheme_is_refused() {
 }
 
 #[test]
+fn a_web_scheme_without_a_host_identifies_the_missing_host() {
+    for base in [
+        "https://",
+        " HTTP:// ",
+        "wss:///",
+        "https:///v1",
+        "ws://:8000",
+    ] {
+        let error = realtime_url(base).unwrap_err();
+        assert!(error.to_string().contains("has no host"), "{error}");
+    }
+}
+
+#[test]
 fn keywords_are_one_clean_line_each_and_unique() {
     assert_eq!(
         sanitize_keywords(&terms(&[

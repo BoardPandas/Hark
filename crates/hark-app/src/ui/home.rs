@@ -1,7 +1,7 @@
 //! The native landing page: actual shortcut, daily progress and recent local
 //! history. Both history and numeric summaries arrive from the storage worker.
 use crate::pipeline::PipelineStatus;
-use crate::storage::{StorageCmd, StorageHandle};
+use crate::storage::{EntryKey, StorageCmd, StorageHandle};
 use crate::theme;
 use crate::ui::{format, insights_cache::InsightsCache, pages::Page};
 use egui::{RichText, Ui};
@@ -18,7 +18,7 @@ pub struct HomePage {
     generation: Option<u64>,
     pending: Option<Receiver<Result<Vec<Entry>, String>>>,
     error: Option<String>,
-    copied: Option<(i64, Instant)>,
+    copied: Option<(EntryKey, Instant)>,
 }
 
 impl HomePage {
@@ -109,19 +109,20 @@ impl HomePage {
                     ui.label(if settings.history.capture { "Your next thought starts here. Dictate into any text field to see it here." } else { "History capture is off. Your numeric stats still update." });
                 } else if let Some(storage) = storage {
                     for entry in &self.recent {
-                        ui.push_id(entry.id, |ui| {
+                        let key = EntryKey::from(entry);
+                        ui.push_id(key, |ui| {
                             ui.separator();
                             ui.add_space(theme::GAP);
                             let preview: String = entry.final_text.chars().take(240).collect();
                             ui.label(if entry.final_text.chars().count() > 240 { format!("{preview}…") } else { preview });
                             ui.horizontal_wrapped(|ui| {
                                 ui.label(RichText::new(format!("{} · {} · {} · {}", format::relative_time(entry.ts_ms, jiff::Timestamp::now().as_millisecond()), entry.stt_model, entry.voice, entry.cleanup_model.as_deref().unwrap_or("no separate cleanup"))).small().weak());
-                                if ui.button(if copied == Some(entry.id) { "Copied" } else { "Copy" }).clicked() {
+                                if ui.button(if copied == Some(key) { "Copied" } else { "Copy" }).clicked() {
                                     ui.ctx().copy_text(entry.final_text.clone());
-                                    self.copied = Some((entry.id, Instant::now() + COPY_FEEDBACK));
+                                    self.copied = Some((key, Instant::now() + COPY_FEEDBACK));
                                     ui.ctx().request_repaint();
                                 }
-                                if ui.button("Delete").clicked() { storage.send(StorageCmd::DeleteEntry(entry.id)); }
+                                if ui.button("Delete").clicked() { storage.send(StorageCmd::DeleteEntry(key)); }
                             });
                             ui.add_space(theme::ROW_GAP);
                         });
@@ -134,7 +135,7 @@ impl HomePage {
     }
 
     /// A brief acknowledgement, even if the user leaves Home and returns later.
-    fn copied_entry(&mut self, ctx: &egui::Context, now: Instant) -> Option<i64> {
+    fn copied_entry(&mut self, ctx: &egui::Context, now: Instant) -> Option<EntryKey> {
         let (id, until) = self.copied?;
         if now >= until {
             self.copied = None;
@@ -225,8 +226,9 @@ mod tests {
         ctx.set_repaint_observer(move |info| tx.send(info.delay).unwrap());
         let mut home = HomePage::new();
         let now = Instant::now();
-        home.copied = Some((42, now + COPY_FEEDBACK));
-        assert_eq!(home.copied_entry(&ctx, now), Some(42));
+        let key = EntryKey { id: 42, ts_ms: 123 };
+        home.copied = Some((key, now + COPY_FEEDBACK));
+        assert_eq!(home.copied_entry(&ctx, now), Some(key));
         assert_eq!(rx.try_recv().unwrap(), COPY_FEEDBACK);
         assert_eq!(home.copied_entry(&ctx, now + Duration::from_secs(60)), None);
         assert!(home.copied.is_none());

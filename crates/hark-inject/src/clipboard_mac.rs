@@ -3,8 +3,9 @@
 //! Pure UTI-filtering rules compile on every target so Windows/Linux CI tests
 //! them alongside the Windows rules.
 
+use crate::clipboard::SnapshotOutcome;
 #[cfg(target_os = "macos")]
-use crate::clipboard::{BackendError, ClipboardAccess, SnapshotOutcome, MAX_SNAPSHOT_BYTES};
+use crate::clipboard::{replace_contents, BackendError, ClipboardAccess, MAX_SNAPSHOT_BYTES};
 
 /// Pasteboard UTIs that should not be statically re-serialized on restore:
 /// transient/auto-generated manager hints (re-applied explicitly on restore)
@@ -20,6 +21,23 @@ fn should_capture_mac_type(uti: &str) -> bool {
     )
 }
 
+// An item with only promises, markers or unreadable data cannot be rebuilt.
+// Dropping just that item would also truncate a mixed, multi-item selection.
+fn snapshot_items<T>(items: impl Iterator<Item = Vec<T>>) -> SnapshotOutcome<Vec<Vec<T>>> {
+    let mut saved = Vec::new();
+    for reps in items {
+        if reps.is_empty() {
+            return SnapshotOutcome::Uncapturable;
+        }
+        saved.push(reps);
+    }
+    if saved.is_empty() {
+        SnapshotOutcome::Empty
+    } else {
+        SnapshotOutcome::Saved(saved)
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod native {
     use super::*;
@@ -31,9 +49,7 @@ mod native {
     };
     use objc2_foundation::{ns_string, NSArray, NSData, NSInteger, NSString};
 
-    pub(crate) struct MacSnapshot {
-        items: Vec<Vec<(String, Vec<u8>)>>,
-    }
+    type MacSnapshot = Retained<NSArray<ProtocolObject<dyn NSPasteboardWriting>>>;
 
     pub(crate) struct MacClipboard {
         pasteboard: Retained<NSPasteboard>,
@@ -49,6 +65,60 @@ mod native {
                 .ok_or_else(|| BackendError::Other("generalPasteboard unavailable".into()))?;
             Ok(Self { pasteboard })
         }
+
+        fn prepare_snapshot(
+            items: Vec<Vec<(String, Vec<u8>)>>,
+        ) -> Result<MacSnapshot, BackendError> {
+            // Verify we can build every item and attach the opt-out before
+            // clearing the original. Rollback then needs only a single write.
+            let mut objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
+                Vec::with_capacity(items.len());
+            for (idx, reps) in items.into_iter().enumerate() {
+                let item = NSPasteboardItem::new();
+                for (uti, bytes) in reps {
+                    let ns_data = NSData::with_bytes(&bytes);
+                    let ns_type = NSString::from_str(&uti);
+                    if !item.setData_forType(&ns_data, &ns_type) {
+                        return Err(BackendError::Other("cannot rebuild pasteboard item".into()));
+                    }
+                }
+                if idx == 0
+                    && !item.setString_forType(
+                        ns_string!(""),
+                        ns_string!("org.nspasteboard.TransientType"),
+                    )
+                {
+                    return Err(BackendError::Other(
+                        "cannot mark pasteboard restore transient".into(),
+                    ));
+                }
+                objects.push(ProtocolObject::from_retained(item));
+            }
+            Ok(NSArray::from_retained_slice(&objects))
+        }
+
+        fn restore_if_unchanged(
+            &self,
+            snapshot: &MacSnapshot,
+            expected: NSInteger,
+        ) -> Result<(), BackendError> {
+            autoreleasepool(|_| {
+                // clearContents returns our ownership count. Do not roll
+                // back over a user copy that caused writeObjects to fail.
+                if self.pasteboard.changeCount() != expected {
+                    return Err(BackendError::Other(
+                        "pasteboard changed before restore".into(),
+                    ));
+                }
+                self.pasteboard.clearContents();
+                if !self.pasteboard.writeObjects(snapshot) {
+                    return Err(BackendError::Other(
+                        "NSPasteboard#writeObjects restore returned false".into(),
+                    ));
+                }
+                Ok(())
+            })
+        }
     }
 
     impl ClipboardAccess for MacClipboard {
@@ -60,14 +130,8 @@ mod native {
                 let Some(pb_items) = self.pasteboard.pasteboardItems() else {
                     return Err(BackendError::Other("pasteboardItems returned nil".into()));
                 };
-                if pb_items.is_empty() {
-                    return Ok(SnapshotOutcome::Empty);
-                }
-
                 let mut remaining = MAX_SNAPSHOT_BYTES;
-                let mut saved_items = Vec::with_capacity(pb_items.len());
-
-                for item in pb_items {
+                let saved = snapshot_items(pb_items.into_iter().map(|item| {
                     let types = item.types();
                     let mut saved_reps = Vec::new();
                     for uti in types {
@@ -88,30 +152,42 @@ mod native {
                         remaining = remaining.saturating_sub(len);
                         saved_reps.push((uti_str, data.to_vec()));
                     }
-                    if !saved_reps.is_empty() {
-                        saved_items.push(saved_reps);
+                    saved_reps
+                }));
+                match saved {
+                    SnapshotOutcome::Saved(items) => {
+                        Self::prepare_snapshot(items).map(SnapshotOutcome::Saved)
                     }
+                    SnapshotOutcome::Empty => Ok(SnapshotOutcome::Empty),
+                    SnapshotOutcome::Uncapturable => Ok(SnapshotOutcome::Uncapturable),
                 }
-
-                if saved_items.is_empty() {
-                    return Ok(SnapshotOutcome::Uncapturable);
-                }
-
-                Ok(SnapshotOutcome::Saved(MacSnapshot { items: saved_items }))
             })
         }
 
-        fn set_text(&mut self, text: &str) -> Result<Option<NSInteger>, BackendError> {
+        fn set_text(
+            &mut self,
+            text: &str,
+            saved: Option<&MacSnapshot>,
+        ) -> Result<Option<NSInteger>, BackendError> {
             autoreleasepool(|_| {
-                self.pasteboard.clearContents();
                 let string_array = NSArray::from_retained_slice(&[ProtocolObject::from_retained(
                     NSString::from_str(text),
                 )]);
-                if !self.pasteboard.writeObjects(&string_array) {
-                    return Err(BackendError::Other(
-                        "NSPasteboard#writeObjects returned false".into(),
-                    ));
-                }
+                replace_contents(
+                    saved,
+                    || Ok(self.pasteboard.clearContents()),
+                    |_| {
+                        self.pasteboard
+                            .writeObjects(&string_array)
+                            .then_some(())
+                            .ok_or_else(|| {
+                                BackendError::Other(
+                                    "NSPasteboard#writeObjects returned false".into(),
+                                )
+                            })
+                    },
+                    |count, snapshot| self.restore_if_unchanged(snapshot, count),
+                )?;
                 Ok(Some(self.pasteboard.changeCount()))
             })
         }
@@ -136,37 +212,7 @@ mod native {
         }
 
         fn restore(&mut self, snapshot: &MacSnapshot) -> Result<(), BackendError> {
-            autoreleasepool(|_| {
-                self.pasteboard.clearContents();
-                let mut objects: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> =
-                    Vec::with_capacity(snapshot.items.len());
-                for (idx, reps) in snapshot.items.iter().enumerate() {
-                    let item = NSPasteboardItem::new();
-                    for (uti, bytes) in reps {
-                        let ns_data = NSData::with_bytes(bytes);
-                        let ns_type = NSString::from_str(uti);
-                        let _ = item.setData_forType(&ns_data, &ns_type);
-                    }
-                    if idx == 0 {
-                        // Tell clipboard managers (Paste, Maccy, Raycast) not to record
-                        // the restored item as a brand-new copy. Attaching the marker
-                        // before `writeObjects` ensures monitors see it atomically on
-                        // the single `changeCount` bump.
-                        let _ = item.setString_forType(
-                            ns_string!(""),
-                            ns_string!("org.nspasteboard.TransientType"),
-                        );
-                    }
-                    objects.push(ProtocolObject::from_retained(item));
-                }
-                let array = NSArray::from_retained_slice(&objects);
-                if !self.pasteboard.writeObjects(&array) {
-                    return Err(BackendError::Other(
-                        "NSPasteboard#writeObjects restore returned false".into(),
-                    ));
-                }
-                Ok(())
-            })
+            self.restore_if_unchanged(snapshot, self.pasteboard.changeCount())
         }
 
         fn clear(&mut self) -> Result<(), BackendError> {
@@ -184,6 +230,34 @@ pub(crate) use native::MacClipboard;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn promise_only_items_are_not_empty_even_in_a_mixed_copy() {
+        let promised = [
+            "com.apple.pasteboard.promised-file-url",
+            "com.apple.pasteboard.promised-file-content-type",
+        ]
+        .into_iter()
+        .filter(|uti| should_capture_mac_type(uti))
+        .collect::<Vec<_>>();
+        let text = vec!["public.utf8-plain-text"];
+        assert!(matches!(
+            snapshot_items([promised.clone()].into_iter()),
+            SnapshotOutcome::Uncapturable
+        ));
+        assert!(matches!(
+            snapshot_items([text.clone(), promised].into_iter()),
+            SnapshotOutcome::Uncapturable
+        ));
+        assert!(matches!(
+            snapshot_items([text].into_iter()),
+            SnapshotOutcome::Saved(_)
+        ));
+        assert!(matches!(
+            snapshot_items::<&str>(std::iter::empty()),
+            SnapshotOutcome::Empty
+        ));
+    }
 
     #[test]
     fn skips_transient_and_file_promise_utis() {

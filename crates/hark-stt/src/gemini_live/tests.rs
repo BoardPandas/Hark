@@ -244,8 +244,8 @@ fn interims_and_noise_contribute_nothing_to_the_transcript() {
 
 #[test]
 fn a_malformed_frame_leaves_what_was_already_collected_intact() {
-    // Finalise propagates this error; the mid-hold drain swallows it. What
-    // neither may do is lose the transcript collected up to that point.
+    // Both the mid-hold drain and finalizer propagate this error without
+    // disturbing the segments already collected.
     let mut segments = Vec::new();
     absorb(
         r#"{"serverContent":{"inputTranscription":{"text":"keep me"}}}"#,

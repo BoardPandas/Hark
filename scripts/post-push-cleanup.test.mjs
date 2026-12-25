@@ -14,23 +14,26 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
+import { gitFixtureEnv } from "./git-fixture-env.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", ".claude", "scripts", "post-push-cleanup.sh");
 const PUSH = "git push origin main";
 
-function git(cwd, args, env = {}) {
-  const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+const env = gitFixtureEnv();
+
+function git(cwd, args, overrides = {}) {
+  const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
     cwd,
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: { ...env, ...overrides },
   });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 }
 
 function runHook(payload, cwd) {
-  const r = spawnSync("bash", [SCRIPT], { cwd, input: JSON.stringify(payload), encoding: "utf8" });
+  const r = spawnSync("bash", [SCRIPT], { cwd, env, input: JSON.stringify(payload), encoding: "utf8" });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
 }
 
@@ -97,6 +100,16 @@ function makeFixture({ merge = true } = {}) {
 }
 
 describe("post-push-cleanup.sh (PostToolUse)", () => {
+  test("drops inherited repository, index, and signing overrides and allows only file transport", () => {
+    assert.deepEqual(gitFixtureEnv({
+      PATH: "fixture-bin", GIT_DIR: "parent", GIT_WORK_TREE: "parent", GIT_INDEX_FILE: "parent-index",
+      GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "commit.gpgsign", GIT_CONFIG_VALUE_0: "true",
+      GIT_CONFIG_GLOBAL: "user-config", GIT_CONFIG_NOSYSTEM: "0", GIT_ALLOW_PROTOCOL: "https",
+      GIT_COMMON_DIR: "parent", GIT_OBJECT_DIRECTORY: "parent", GIT_TEMPLATE_DIR: "parent",
+      GIT_CONFIG_PARAMETERS: "'commit.gpgsign=true'", git_dir: "lowercase", SKIP_CHANGELOG: "1",
+    }), { PATH: "fixture-bin", GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file" });
+  });
+
   test("lists merged branches and clean worktrees, and leaves the rest alone", () => {
     const f = makeFixture();
     try {

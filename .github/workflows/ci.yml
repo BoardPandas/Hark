@@ -95,6 +95,13 @@ jobs:
         if: runner.os != 'Windows'
         run: node --test scripts/post-push-cleanup.test.mjs
 
+      - name: Wiring, evaluation and installer regressions
+        if: runner.os == 'Linux'
+        run: >-
+          node --test scripts/check-claude-wiring.test.mjs
+          scripts/antigravity-format.test.mjs scripts/antigravity-hooks.test.mjs
+          scripts/run-evals.test.mjs packaging/install.test.mjs
+
   # Source-to-page drift is silent: generated prose can keep rendering cleanly
   # while describing code that no longer exists. This guard checks the TOC's
   # source mappings against the last documented commit and requires every

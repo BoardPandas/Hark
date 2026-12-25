@@ -1,9 +1,8 @@
 //! Pure list edits for the spellbook page, and the common-word guard.
 //!
 //! Split from the page so the rules that decide what enters the user's
-//! spellbook are testable without a `Ui`. Every one of them either returns
-//! true (the caller persists and restarts the pipeline) or leaves the list
-//! exactly as it was.
+//! spellbook are testable without a `Ui`. Only successful edits trigger
+//! persistence and a pipeline restart.
 
 use hark_config::SpellbookEntry;
 
@@ -70,24 +69,24 @@ pub struct Added {
     pub merged_alias: Option<String>,
 }
 
-/// Take back an add. Matches by term rather than index because the list can
-/// move underneath the undo affordance.
-pub fn undo_add(entries: &mut Vec<SpellbookEntry>, added: &Added) -> bool {
-    let Some(index) = entries.iter().position(|e| e.term == added.term) else {
-        return false;
-    };
+impl Added {
+    /// A delete can move the entry underneath the undo affordance.
+    pub fn index(&self, entries: &[SpellbookEntry]) -> Option<usize> {
+        entries.iter().position(|entry| entry.term == self.term)
+    }
+}
+
+/// Take back an add and report the affected row so the page can update its editors.
+pub fn undo_add(entries: &mut Vec<SpellbookEntry>, added: &Added) -> Option<usize> {
+    let index = added.index(entries)?;
     let Some(alias) = &added.merged_alias else {
         entries.remove(index);
-        return true;
+        return Some(index);
     };
     let aliases = &mut entries[index].aliases;
-    match aliases.iter().position(|a| a.eq_ignore_ascii_case(alias)) {
-        Some(at) => {
-            aliases.remove(at);
-            true
-        }
-        None => false,
-    }
+    let at = aliases.iter().position(|a| a.eq_ignore_ascii_case(alias))?;
+    aliases.remove(at);
+    Some(index)
 }
 
 /// Words common enough that aliasing one would fire constantly.
@@ -195,9 +194,9 @@ mod tests {
     #[test]
     fn undo_removes_the_added_entry_and_tolerates_it_being_gone() {
         let mut entries = vec![entry("Hark", &[]), entry("Eldrazi", &["Al Drazi"])];
-        assert!(undo_add(&mut entries, &added("Eldrazi", None)));
+        assert_eq!(undo_add(&mut entries, &added("Eldrazi", None)), Some(1));
         assert_eq!(entries.len(), 1);
-        assert!(!undo_add(&mut entries, &added("Eldrazi", None)));
+        assert_eq!(undo_add(&mut entries, &added("Eldrazi", None)), None);
         assert_eq!(entries.len(), 1);
     }
 
@@ -206,10 +205,16 @@ mod tests {
         // Typing an existing term in the History handoff only attaches the
         // alias; undoing that must not delete the entry and its other aliases.
         let mut entries = vec![entry("Eldrazi", &["El Drossy", "Al Drazi"])];
-        assert!(undo_add(&mut entries, &added("Eldrazi", Some("al drazi"))));
+        assert_eq!(
+            undo_add(&mut entries, &added("Eldrazi", Some("al drazi"))),
+            Some(0)
+        );
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].aliases, ["El Drossy"]);
-        assert!(!undo_add(&mut entries, &added("Eldrazi", Some("Al Drazi"))));
+        assert_eq!(
+            undo_add(&mut entries, &added("Eldrazi", Some("Al Drazi"))),
+            None
+        );
     }
 
     #[test]

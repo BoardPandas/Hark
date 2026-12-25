@@ -11,7 +11,7 @@ description = "Hark text injection: full-fidelity clipboard stash/set/paste/rest
 # Pinned: the LLKHF_INJECTED contract has regressed across enigo versions
 # before (RustDesk #14667); a real-HW test asserts our hook ignores our own
 # synthesized Ctrl+V.
-enigo = { version = "0.6.1", default-features = false }
+enigo = { version = "=0.6.1", default-features = false }
 log = "0.4"
 thiserror = "2"
 
@@ -47,7 +47,7 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
 # a uinput virtual keyboard through the same evdev crate hark-hotkey reads
 # with. One permission (the `input` group) covers both directions.
 [target.'cfg(target_os = "linux")'.dependencies]
-enigo = { version = "0.6.1", default-features = false, features = ["x11rb"] }
+enigo = { version = "=0.6.1", default-features = false, features = ["x11rb"] }
 evdev = "0.13.2"
 # The clipboard itself is display-server-specific too: arboard's default build
 # speaks X11 only, and a Wayland-native app that never touched X would find the

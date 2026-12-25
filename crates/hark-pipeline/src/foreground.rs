@@ -134,15 +134,27 @@ fn platform_app() -> Option<String> {
     Some(executable.file_name()?.to_str()?.to_string())
 }
 
+/// A shared frame is never a useful app identity. If no single hosted app
+/// can be identified, leave the sample unknown like any other failed lookup.
+#[cfg(any(windows, test))]
+fn windows_app_label(owner: String, hosted_app: impl FnOnce() -> Option<String>) -> Option<String> {
+    const FRAME_HOST: &str = "ApplicationFrameHost";
+    if owner.eq_ignore_ascii_case(FRAME_HOST) {
+        hosted_app().filter(|name| !name.eq_ignore_ascii_case(FRAME_HOST))
+    } else {
+        Some(owner)
+    }
+}
+
 #[cfg(windows)]
-fn platform_app() -> Option<String> {
+fn window_owner(window: windows::Win32::Foundation::HWND) -> Option<String> {
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
     struct Process(HANDLE);
     impl Drop for Process {
@@ -154,12 +166,10 @@ fn platform_app() -> Option<String> {
     // SAFETY: query-only APIs, with caller-owned output buffers. No message
     // is sent to the target app, and no window text is read.
     unsafe {
-        let window = GetForegroundWindow();
-        if window.is_invalid() {
+        let mut pid = 0;
+        if GetWindowThreadProcessId(window, Some(&mut pid)) == 0 {
             return None;
         }
-        let mut pid = 0;
-        GetWindowThreadProcessId(window, Some(&mut pid));
         let process = Process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
         let mut buffer = [0_u16; 32_768];
         let mut length = buffer.len() as u32;
@@ -173,6 +183,35 @@ fn platform_app() -> Option<String> {
         let path = String::from_utf16(&buffer[..length as usize]).ok()?;
         let name = std::path::Path::new(&path).file_stem()?.to_str()?;
         Some(name.to_string())
+    }
+}
+
+#[cfg(windows)]
+fn platform_app() -> Option<String> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        FindWindowExW, GetForegroundWindow, IsWindowVisible,
+    };
+
+    // SAFETY: these are borrowed HWNDs. Search only the foreground frame's
+    // direct children by class, with a null title filter. If focus moves or
+    // multiple CoreWindows are present there is no unambiguous sample.
+    unsafe {
+        let frame = GetForegroundWindow();
+        if frame.is_invalid() {
+            return None;
+        }
+        windows_app_label(window_owner(frame)?, || {
+            let class = w!("Windows.UI.Core.CoreWindow");
+            let child = FindWindowExW(Some(frame), None, class, PCWSTR::null()).ok()?;
+            if !IsWindowVisible(child).as_bool()
+                || FindWindowExW(Some(frame), Some(child), class, PCWSTR::null()).is_ok()
+                || GetForegroundWindow() != frame
+            {
+                return None;
+            }
+            window_owner(child)
+        })
     }
 }
 
@@ -198,6 +237,26 @@ mod tests {
     #[test]
     fn disabled_capture_does_not_request_metadata() {
         assert!(request(false).is_none());
+    }
+
+    #[test]
+    fn windows_shared_frame_is_never_credited_as_the_application() {
+        let host = "ApplicationFrameHost";
+        for app in ["Calculator", "SystemSettings"] {
+            assert_eq!(
+                windows_app_label(host.into(), || Some(app.into())).as_deref(),
+                Some(app)
+            );
+        }
+        assert_eq!(windows_app_label(host.to_lowercase(), || None), None);
+        assert_eq!(windows_app_label(host.into(), || Some(host.into())), None);
+        assert_eq!(
+            windows_app_label("editor".into(), || panic!(
+                "ordinary app inspected children"
+            ))
+            .as_deref(),
+            Some("editor")
+        );
     }
 
     #[cfg(target_os = "linux")]

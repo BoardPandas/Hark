@@ -63,11 +63,8 @@ pub fn show(
             add = true;
         }
     });
-    if let Some(problem) = &alias_problem {
-        if !new_alias.trim().is_empty() {
-            crate::ui::widgets::small_warning(ui, problem);
-        }
-    }
+    // The editor renders entry_problem just below this field. Keep the Add
+    // and Enter guards here, but let that one message explain Save as well.
     if add && alias_problem.is_none() {
         aliases.push(new_alias.trim().to_string());
         new_alias.clear();
@@ -170,6 +167,29 @@ mod tests {
             expansion: "text".to_string(),
             scope: Scope::Utterance,
         }
+    }
+
+    #[test]
+    fn a_pending_error_is_reported_by_the_editor_only() {
+        let mut aliases = vec![];
+        let mut candidate = "one".to_string();
+        let problem = entry_problem("two words", &aliases, &candidate, &[], None)
+            .expect("invalid pending alternate blocks Save");
+        assert!(problem.contains("at least two words"));
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            show(ui, "two words", &mut aliases, &mut candidate, &[], None);
+            super::super::reason_line(ui, theme::danger(ui.visuals()), &problem);
+        });
+        let errors = output
+            .shapes
+            .iter()
+            .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == problem))
+            .count();
+        output.drop_without_applying_deltas();
+        assert_eq!(errors, 1);
+        assert!(aliases.is_empty());
     }
 
     #[test]

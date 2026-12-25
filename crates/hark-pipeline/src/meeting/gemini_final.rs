@@ -3,14 +3,68 @@ use super::LiveSegment;
 use hark_config::Settings;
 use hark_stt::meeting::FinalSegment;
 use hark_stt::meeting_gemini::{GeminiFiles, WINDOW_MS};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Mutex;
 
 const WINDOW_FRAMES: usize = 16_000 * 300;
+
+/// The live gate sees uncompressed audio and can admit quieter speech
+/// than the final pass. Check for missing windows before asking for a save.
+pub(super) fn covers_live(
+    transcript: &Mutex<hark_meeting::Transcript>,
+    refined: &[LiveSegment],
+) -> bool {
+    let Ok(live) = transcript.lock() else {
+        return false;
+    };
+    covers_saved_lines(
+        live.segments().iter().map(|line| {
+            (
+                u8::from(line.channel == hark_meeting::Channel::Them),
+                line.start_ms(),
+                line.end_ms(),
+            )
+        }),
+        refined,
+    )
+}
+
+/// Check persisted (channel, start_ms, end_ms) lines before Gemini replaces
+/// them. After crash recovery the in-memory transcript can be empty.
+pub fn covers_saved_lines(
+    mut lines: impl Iterator<Item = (u8, u64, u64)>,
+    refined: &[LiveSegment],
+) -> bool {
+    let mut windows = HashMap::new();
+    for s in refined.iter().filter(|s| !s.text.trim().is_empty()) {
+        let span = windows
+            .entry((s.channel, s.start_ms / WINDOW_MS))
+            .or_insert((s.start_ms, s.end_ms));
+        span.0 = span.0.min(s.start_ms);
+        span.1 = span.1.max(s.end_ms);
+    }
+    lines.all(|(channel, start_ms, end_ms)| {
+        let first = start_ms / WINDOW_MS;
+        let last = end_ms.saturating_sub(1) / WINDOW_MS;
+        // A live chunk may straddle two separate uploads. Either half can
+        // contain speech, so keep the original if either half is missing.
+        start_ms < end_ms
+            && (first..=last).all(|window| {
+                windows
+                    .get(&(channel, window))
+                    .is_some_and(|&(start, end)| {
+                        first == last || (start < end_ms && end > start_ms)
+                    })
+            })
+    })
+}
 
 pub(super) fn run(
     dir: &Path,
     settings: &Settings,
     audio_key: Option<&hark_crypto::AudioKey>,
+    notice: &dyn Fn(String),
 ) -> Result<Vec<LiveSegment>, String> {
     let key = hark_keychain::resolve_key_for("HARK_GEMINI_KEY", "gemini").map_err(|_| {
         "Add a Gemini key in Settings > Meetings to use the Gemini final pass.".to_string()
@@ -26,7 +80,7 @@ pub(super) fn run(
         chunks,
         &corrector,
         |wav, channel, offset_ms, duration_ms| {
-            api.transcribe(wav, channel, offset_ms, duration_ms, &keyterms)
+            api.transcribe_with_notice(wav, channel, offset_ms, duration_ms, &keyterms, notice)
         },
     )?;
     if segments.is_empty() {
@@ -280,6 +334,57 @@ mod tests {
             counted_pass(vec![Ok((vec![0; TEN_SECONDS], tone(1, TEN_SECONDS)))]);
         assert_eq!(calls, []);
         assert!(segments.is_empty());
+    }
+
+    #[test]
+    fn a_quiet_live_line_survives_a_skipped_window_on_its_channel() {
+        use hark_meeting::{Channel, ChunkParams, Chunker, Segment, Transcript};
+
+        let me = tone(1, TEN_SECONDS);
+        let mut chunker = Chunker::new(ChunkParams {
+            silence_rms: 0.00002,
+            ..Default::default()
+        });
+        chunker.push(
+            &me.iter()
+                .map(|s| f32::from(*s) / 32768.0)
+                .collect::<Vec<_>>(),
+        );
+        let quiet = chunker.finish().expect("the custom live gate admitted it");
+        let mut live = Transcript::new();
+        live.insert(Segment {
+            channel: Channel::Me,
+            start: quiet.start,
+            end: quiet.end(),
+            text: "quiet line".into(),
+        });
+        let (calls, refined) = counted_pass(vec![Ok((me, tone(1_000, TEN_SECONDS)))]);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, 1);
+        assert!(!refined.is_empty());
+        assert!(!covers_live(&Mutex::new(live), &refined));
+        assert!(covers_live(&Mutex::new(Transcript::new()), &refined));
+    }
+
+    #[test]
+    fn split_live_lines_require_both_windows_even_after_restart() {
+        let (_, mut refined) =
+            counted_pass(vec![Ok((tone(1000, TEN_SECONDS), vec![0; TEN_SECONDS]))]);
+        refined[0].start_ms = WINDOW_MS - 500;
+        refined[0].end_ms = WINDOW_MS;
+        refined[1].start_ms = WINDOW_MS;
+        refined[1].end_ms = WINDOW_MS + 500;
+        let split = [(0, WINDOW_MS - 1000, WINDOW_MS + 1000)];
+        assert!(!covers_saved_lines(split.into_iter(), &refined[..1]));
+        assert!(!covers_saved_lines(split.into_iter(), &refined[1..]));
+        assert!(covers_saved_lines(split.into_iter(), &refined));
+        assert!(covers_saved_lines(
+            [(0, WINDOW_MS - 1000, WINDOW_MS)].into_iter(),
+            &refined[..1]
+        ));
+        refined[1].start_ms += 5_000;
+        refined[1].end_ms += 5_000;
+        assert!(!covers_saved_lines(split.into_iter(), &refined));
     }
 
     #[test]

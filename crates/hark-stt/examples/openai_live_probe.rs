@@ -3,8 +3,8 @@
 //! (CP0 of `tasks/2026-10-29-plan-openai-live.md`).
 //!
 //! Gemini Live shipped with three wire bugs that only a live probe found
-//! (LL-G Rust HIGH, `websocket-binary-frames-not-text`), so this prints frames
-//! raw, with their type and timing, then works through the questions the docs
+//! (LL-G Rust HIGH, `websocket-binary-frames-not-text`), so this reports frame
+//! types and timings, then works through the questions the docs
 //! leave open and ends with a summary:
 //!
 //! - text or binary frames, and whether deltas arrive before the commit
@@ -24,15 +24,18 @@
 //!
 //! Knobs: `PROBE_WAV=<path>` sends your own 16 kHz mono clip instead of the
 //! fixture, `PROBE_BURST=1` sends audio as fast as possible instead of at real
-//! time, `PROBE_VERBOSE=1` dumps raw frames for every turn rather than the
+//! time, `PROBE_VERBOSE=1` reports frame types for every turn rather than the
 //! first, `PROBE_IDLE_SECS=<n>` also holds one socket open for n seconds
 //! with no audio, for checking idle billing on the usage page, and
 //! `PROBE_NO_WAIT=1` appends straight after `session.update` without waiting
 //! for `session.updated`, which is what the adapter does (D10).
 //!
 //! The key travels in the Authorization header, marked sensitive, and nothing
-//! here prints the request. OpenAI's auth errors quote a masked key, so every
-//! server string is scrubbed before it is printed.
+//! here prints the request. Only known event labels, codes and counts from
+//! the server are safe to print. Even failure messages can contain keys.
+
+#[path = "support/live.rs"]
+mod live;
 
 use futures_util::{SinkExt, StreamExt};
 use hark_stt::gemini_live::TranscribeMode;
@@ -46,7 +49,7 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -101,17 +104,10 @@ struct Turn {
     failure: Option<String>,
 }
 
-enum Next {
-    Json(&'static str, Value, String),
-    Closed(String),
-    Ended,
-    Timeout,
-    Failed(String),
-    Other(String),
-}
-
 fn main() {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    env_logger::Builder::new()
+        .filter_module("hark_stt", log::LevelFilter::Info)
+        .init();
     let Some(key) = env("OPENAI_API_KEY") else {
         eprintln!("set OPENAI_API_KEY to run this probe");
         std::process::exit(2);
@@ -258,9 +254,9 @@ fn through_the_adapter(key: &str, wav_bytes: &[u8]) -> String {
     let started = Instant::now();
     let line = match adapter.transcribe(wav_bytes) {
         Ok(t) => format!(
-            "adapter replay: {} ms end to end, \"{}\"",
+            "adapter replay: {} ms end to end, {} chars",
             started.elapsed().as_millis(),
-            clip(&t.text)
+            t.text.chars().count()
         ),
         Err(e) => format!(
             "adapter replay: FAILED after {} ms: {}",
@@ -309,9 +305,9 @@ fn through_a_live_session(key: &str, samples_24k: &[f32]) -> String {
     let released = Instant::now();
     let line = match session.finish() {
         Ok(t) => format!(
-            "adapter live: connect {connect_ms} ms, release to transcript {} ms, \"{}\"",
+            "adapter live: connect {connect_ms} ms, release to transcript {} ms, {} chars",
             released.elapsed().as_millis(),
-            clip(&t.text)
+            t.text.chars().count()
         ),
         Err(e) => format!(
             "adapter live: FAILED {} ms after release: {}",
@@ -353,10 +349,13 @@ async fn run_turn(
     // the update is accepted; with it, the ack is read during the appends.
     let update = session_update(rate, delay);
     if verbose {
-        println!("{} -> {update}", at(&t0));
+        println!(
+            "{} -> session.update (rate {rate}, delay {delay:?})",
+            at(&t0)
+        );
     }
     if let Err(e) = socket.send(Message::Text(update.to_string().into())).await {
-        turn.failure = Some(format!("send session.update: {e}"));
+        turn.failure = Some(format!("send session.update: {}", live::failure(&e)));
         return turn;
     }
     if probe.no_wait {
@@ -364,8 +363,8 @@ async fn run_turn(
     } else {
         loop {
             match next(&mut socket, SETUP_TIMEOUT).await {
-                Next::Json(kind, value, raw) => {
-                    let event = observe(&mut turn, kind, &value, &raw, &t0, verbose, probe);
+                Ok((kind, value)) => {
+                    let event = observe(&mut turn, kind, &value, &t0, verbose);
                     if event == "session.updated" {
                         break;
                     }
@@ -373,7 +372,7 @@ async fn run_turn(
                         return close(socket, turn).await;
                     }
                 }
-                other => {
+                Err(other) => {
                     end_with(&mut turn, other, "waiting for session.updated", &t0);
                     return close(socket, turn).await;
                 }
@@ -386,7 +385,7 @@ async fn run_turn(
     for piece in samples.chunks(chunk) {
         let append = append_message(&samples_to_pcm16_le(piece));
         if let Err(e) = socket.send(Message::Text(append.to_string().into())).await {
-            turn.failure = Some(format!("append: {e}"));
+            turn.failure = Some(format!("append: {}", live::failure(&e)));
             return turn;
         }
         appended += 1;
@@ -394,18 +393,18 @@ async fn run_turn(
             tokio::time::sleep(Duration::from_millis(CHUNK_MS as u64)).await;
         }
         // Keep reading while writing, or the server's output backs up.
-        loop {
-            match next(&mut socket, Duration::ZERO).await {
-                Next::Json(kind, value, raw) => {
-                    if observe(&mut turn, kind, &value, &raw, &t0, verbose, probe) == "error" {
-                        return close(socket, turn).await;
-                    }
-                }
-                Next::Timeout => break,
-                other => {
-                    end_with(&mut turn, other, "during append", &t0);
-                    return close(socket, turn).await;
-                }
+        let result = live::drain(&mut socket, |frame| {
+            let (kind, value) = json_frame(frame)?;
+            observe(&mut turn, kind, &value, &t0, verbose);
+            Ok(turn.failure.is_some())
+        })
+        .await;
+        match result {
+            Ok(false) => {}
+            Ok(true) => return close(socket, turn).await,
+            Err(e) => {
+                end_with(&mut turn, e, "during append", &t0);
+                return turn;
             }
         }
     }
@@ -413,7 +412,7 @@ async fn run_turn(
 
     let commit = commit_message();
     if let Err(e) = socket.send(Message::Text(commit.to_string().into())).await {
-        turn.failure = Some(format!("commit: {e}"));
+        turn.failure = Some(format!("commit: {}", live::failure(&e)));
         return turn;
     }
     turn.committed_at = Some(Instant::now());
@@ -421,9 +420,9 @@ async fn run_turn(
 
     loop {
         match next(&mut socket, FINAL_TIMEOUT).await {
-            Next::Json(kind, value, raw) => {
-                let event = observe(&mut turn, kind, &value, &raw, &t0, verbose, probe);
-                match event.as_str() {
+            Ok((kind, value)) => {
+                let event = observe(&mut turn, kind, &value, &t0, verbose);
+                match event {
                     "input_audio_buffer.committed" => {
                         turn.item_id = value["item_id"].as_str().map(str::to_owned);
                     }
@@ -436,7 +435,7 @@ async fn run_turn(
                     _ => {}
                 }
             }
-            other => {
+            Err(other) => {
                 end_with(&mut turn, other, "after commit", &t0);
                 break;
             }
@@ -450,20 +449,18 @@ fn observe(
     turn: &mut Turn,
     kind: &'static str,
     value: &Value,
-    raw: &str,
     t0: &Instant,
     verbose: bool,
-    probe: &Probe,
-) -> String {
+) -> &'static str {
     match kind {
         "binary" => turn.binary_frames += 1,
         _ => turn.text_frames += 1,
     }
-    let event = value["type"].as_str().unwrap_or("<no type>").to_string();
+    let event = event_name(value);
     if verbose {
-        println!("{} <- [{kind}] {}", at(t0), clip(&scrub(raw, &probe.key)));
+        println!("{} <- [{kind}] {event}", at(t0));
     }
-    match event.as_str() {
+    match event {
         "conversation.item.input_audio_transcription.delta" => match turn.committed_at {
             None => turn.deltas_before_commit += 1,
             Some(c) => {
@@ -484,32 +481,71 @@ fn observe(
             };
             if matches {
                 turn.transcript = value["transcript"].as_str().map(str::to_owned);
-                turn.usage = Some(value["usage"].to_string());
+                turn.usage = value["usage"]
+                    .as_object()
+                    .map(|usage| {
+                        let mut totals = Vec::new();
+                        for field in ["input_tokens", "output_tokens", "total_tokens", "seconds"] {
+                            if let Some(number) = usage.get(field).and_then(Value::as_number) {
+                                totals.push(format!("{field}={number}"));
+                            }
+                        }
+                        totals.join(", ")
+                    })
+                    .filter(|usage| !usage.is_empty());
                 turn.final_ms = turn.committed_at.map(|c| c.elapsed().as_millis());
             }
         }
-        "conversation.item.input_audio_transcription.failed" => {
-            turn.failure = Some(scrub(&value["error"].to_string(), &probe.key));
-        }
-        "error" => {
-            let message = scrub(&value["error"].to_string(), &probe.key);
+        "conversation.item.input_audio_transcription.failed" | "error" => {
+            let message = error_label(value);
             println!("{} <- error {message}", at(t0));
-            turn.failure = Some(message);
+            turn.failure = Some(message.into());
         }
         _ => {}
     }
     event
 }
 
-fn end_with(turn: &mut Turn, next: Next, phase: &str, t0: &Instant) {
-    let what = match next {
-        Next::Closed(frame) => format!("socket closed {phase}: {frame}"),
-        Next::Ended => format!("stream ended {phase}"),
-        Next::Timeout => format!("timed out {phase}"),
-        Next::Failed(e) => format!("read error {phase}: {e}"),
-        Next::Other(o) => format!("unexpected frame {phase}: {o}"),
-        Next::Json(..) => unreachable!("handled by the caller"),
-    };
+fn event_name(value: &Value) -> &'static str {
+    const KNOWN: &[&str] = &[
+        "session.created",
+        "session.updated",
+        "input_audio_buffer.committed",
+        "conversation.item.input_audio_transcription.delta",
+        "conversation.item.input_audio_transcription.completed",
+        "conversation.item.input_audio_transcription.failed",
+        "conversation.item.added",
+        "conversation.item.done",
+        "rate_limits.updated",
+        "error",
+    ];
+    KNOWN
+        .iter()
+        .copied()
+        .find(|name| value["type"] == *name)
+        .unwrap_or("unknown event")
+}
+
+fn error_label(value: &Value) -> &'static str {
+    const KNOWN: &[&str] = &[
+        "invalid_api_key",
+        "input_audio_buffer_commit_empty",
+        "integer_below_min_value",
+        "invalid_value",
+        "invalid_request_error",
+        "insufficient_quota",
+        "rate_limit_exceeded",
+        "model_not_found",
+    ];
+    KNOWN
+        .iter()
+        .copied()
+        .find(|code| value["error"]["code"] == *code)
+        .unwrap_or("unrecognized server error")
+}
+
+fn end_with(turn: &mut Turn, reason: String, phase: &str, t0: &Instant) {
+    let what = format!("{phase}: {reason}");
     println!("{} !! {what}", at(t0));
     turn.failure.get_or_insert(what);
 }
@@ -539,43 +575,27 @@ async fn connect(key: &str) -> Result<Socket, String> {
     .await
     {
         Err(_) => Err("no handshake within 10 s".into()),
-        // A refused upgrade carries the HTTP status and OpenAI's JSON error.
-        Ok(Err(WsError::Http(response))) => {
-            let body = response
-                .body()
-                .as_deref()
-                .map(String::from_utf8_lossy)
-                .unwrap_or_default();
-            Err(format!("HTTP {}: {}", response.status(), scrub(&body, key)))
-        }
-        Ok(Err(e)) => Err(scrub(&e.to_string(), key)),
+        Ok(Err(e)) => Err(live::failure(&e)),
         Ok(Ok((socket, _))) => Ok(socket),
     }
 }
 
-async fn next(socket: &mut Socket, wait: Duration) -> Next {
-    match tokio::time::timeout(wait, socket.next()).await {
-        Err(_) => Next::Timeout,
-        Ok(None) => Next::Ended,
-        Ok(Some(Err(e))) => Next::Failed(e.to_string()),
-        Ok(Some(Ok(Message::Close(frame)))) => Next::Closed(format!("{frame:?}")),
-        // JSON may arrive in either frame type (LL-G); report which one.
-        Ok(Some(Ok(Message::Text(t)))) => json_frame("text", t.to_string()),
-        Ok(Some(Ok(Message::Binary(b)))) => {
-            json_frame("binary", String::from_utf8_lossy(&b).into_owned())
-        }
-        Ok(Some(Ok(other))) => Next::Other(format!("{other:?}")),
-    }
+async fn next(socket: &mut Socket, wait: Duration) -> Result<(&'static str, Value), String> {
+    let frame = tokio::time::timeout(wait, socket.next())
+        .await
+        .map_err(|_| "timed out")?;
+    json_frame(live::received(frame)?)
 }
 
-fn json_frame(kind: &'static str, body: String) -> Next {
-    match serde_json::from_str::<Value>(&body) {
-        Ok(value) => Next::Json(kind, value, body),
-        Err(_) => Next::Other(format!(
-            "{kind} frame that is not JSON, {} bytes",
-            body.len()
-        )),
-    }
+fn json_frame(frame: Message) -> Result<(&'static str, Value), String> {
+    let (kind, body) = match &frame {
+        Message::Text(text) => ("text", text.as_bytes()),
+        Message::Binary(bytes) => ("binary", bytes.as_ref()),
+        _ => return Err("unexpected control frame".into()),
+    };
+    serde_json::from_slice(body)
+        .map(|value| (kind, value))
+        .map_err(|_| format!("{kind} frame that is not JSON, {} bytes", body.len()))
 }
 
 /// The adapter's own `session.update`, with the rate and `delay` the probe is
@@ -610,12 +630,19 @@ async fn bad_key() {
             let _ = socket.send(Message::Text(update.to_string().into())).await;
             for _ in 0..3 {
                 match next(&mut socket, SETUP_TIMEOUT).await {
-                    Next::Json(kind, _, raw) => println!("<- [{kind}] {}", clip(&scrub(&raw, ""))),
-                    Next::Closed(frame) => {
-                        println!("<- CLOSE {frame}");
+                    Ok((kind, value)) => {
+                        let event = event_name(&value);
+                        let label = if event == "error" {
+                            error_label(&value)
+                        } else {
+                            event
+                        };
+                        println!("<- [{kind}] {label}");
+                    }
+                    Err(reason) => {
+                        println!("<- {reason}");
                         break;
                     }
-                    _ => break,
                 }
             }
             let _ = socket.close(None).await;
@@ -642,12 +669,9 @@ async fn idle(probe: &Probe, secs: u64) {
         )
         .await
         {
-            Next::Json(kind, _, raw) => {
-                println!("{} <- [{kind}] {}", at(&t0), clip(&scrub(&raw, &probe.key)))
-            }
-            Next::Timeout => break,
-            Next::Closed(frame) => return println!("{} <- CLOSE {frame}", at(&t0)),
-            _ => break,
+            Ok((kind, value)) => println!("{} <- [{kind}] {}", at(&t0), event_name(&value)),
+            Err(_) if Instant::now() >= deadline => break,
+            Err(reason) => return println!("{} <- {reason}", at(&t0)),
         }
     }
     let _ = socket.close(None).await;
@@ -702,7 +726,7 @@ fn summary(
         };
         let result = match (&t.failure, &t.transcript) {
             (Some(f), _) => format!("FAILED {}", clip(f)),
-            (None, Some(text)) => format!("ok \"{}\"", clip(text)),
+            (None, Some(text)) => format!("ok, {} chars", text.chars().count()),
             (None, None) => "no transcript".into(),
         };
         println!(
@@ -784,4 +808,27 @@ fn at(t0: &Instant) -> String {
 
 fn ms(value: Option<u128>) -> String {
     value.map_or_else(|| "-".into(), |v| format!("{v} ms"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn observed_frames_count_deltas_without_reporting_private_data() {
+        let mut turn = Turn::default();
+        let started = Instant::now();
+        let delta = json!({"type": "conversation.item.input_audio_transcription.delta", "delta": "private"});
+        let (kind, frame) = json_frame(Message::binary(delta.to_string().into_bytes())).unwrap();
+        observe(&mut turn, kind, &frame, &started, true);
+        assert_eq!((turn.binary_frames, turn.deltas_before_commit), (1, 1));
+        let error = json!({"type": "error", "error": {"code": "private", "message": "private"}});
+        observe(&mut turn, "text", &error, &started, true);
+        assert_eq!(turn.failure.as_deref(), Some("unrecognized server error"));
+        assert_eq!(event_name(&json!({"type": "private"})), "unknown event");
+        assert_eq!(
+            error_label(&json!({"error":{"code":"invalid_api_key"}})),
+            "invalid_api_key"
+        );
+    }
 }

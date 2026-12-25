@@ -8,7 +8,8 @@ use super::finish::{self, FinishJob, FINISHING_MARKER};
 use super::live::{self, Engine};
 use super::notes_refresh::{NotesRequest, Refreshes};
 use super::pending::Retries;
-use super::recorder::Recorder;
+use super::protection::Protection;
+use super::recorder::{Recorded, Recorder};
 use super::{app_display_name, meetings_supported, Answer, MeetingEvent, StartedMeeting, Trigger};
 use hark_config::{AutoDetect, Settings};
 use hark_meeting::detect::{self, DetectConfig, DetectMode, Detector, Verdict};
@@ -37,12 +38,35 @@ enum Command {
     StartManual,
     Stop,
     Toggle,
-    Rerun { id: String, audio_ms: u64 },
+    Rerun {
+        id: String,
+        audio_ms: u64,
+        allow_replace: bool,
+    },
     RefreshNotes(Box<NotesRequest>),
     Answer(Answer),
-    Settings(Box<Settings>),
+    Settings(Arc<Settings>),
     DetectionChanged,
     Shutdown,
+}
+
+/// Recovery can spend minutes repairing files before the command loop
+/// starts. Publish the latest configuration directly for upload admission.
+#[derive(Clone, Default)]
+pub(super) struct CurrentSettings(Arc<Mutex<Arc<Settings>>>);
+
+impl CurrentSettings {
+    fn new(settings: &Settings) -> Self {
+        Self(Arc::new(Mutex::new(Arc::new(settings.clone()))))
+    }
+
+    pub fn get(&self) -> Arc<Settings> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn publish(&self, settings: Arc<Settings>) {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = settings;
+    }
 }
 
 /// The UI's handle. Dropping it stops a recording in progress (the audio and
@@ -50,12 +74,20 @@ enum Command {
 /// joins the coordinator, bounded.
 pub struct MeetingHandle {
     tx: Option<Sender<Command>>,
+    current: CurrentSettings,
+    protected: Protection,
     thread: Option<JoinHandle<()>>,
     /// Disconnects when the coordinator returns; never carries a value.
     done: Receiver<()>,
 }
 
 impl MeetingHandle {
+    /// Snapshot for cap previews and bulk deletion, including recovery,
+    /// scheduled retries and reprocessing that have no UI start event.
+    pub fn protected_meeting_ids(&self) -> Vec<String> {
+        self.protected.ids()
+    }
+
     pub fn start_manual(&self) {
         self.send(Command::StartManual);
     }
@@ -69,10 +101,12 @@ impl MeetingHandle {
     }
 
     /// Explicitly re-run the final pass using the retained meeting audio.
-    pub fn rerun(&self, id: &str, audio_ms: u64) {
+    /// Only set `allow_replace` if the user confirmed a replacement warning.
+    pub fn rerun(&self, id: &str, audio_ms: u64, allow_replace: bool) {
         self.send(Command::Rerun {
             id: id.into(),
             audio_ms,
+            allow_replace,
         });
     }
 
@@ -89,7 +123,9 @@ impl MeetingHandle {
     /// Apply saved settings without interrupting a meeting in progress: they
     /// govern detection now and the next meeting's capture.
     pub fn update_settings(&self, settings: &Settings) {
-        self.send(Command::Settings(Box::new(settings.clone())));
+        let settings = Arc::new(settings.clone());
+        self.current.publish(settings.clone());
+        self.send(Command::Settings(settings));
     }
 
     fn send(&self, cmd: Command) {
@@ -139,25 +175,30 @@ pub fn run(
         .unwrap_or_default();
     let (tx, rx) = mpsc::channel();
     let (done_tx, done) = mpsc::channel::<()>();
+    let protected = Protection::for_root(&meetings_dir);
+    let current = CurrentSettings::new(settings);
     let settings = settings.clone();
     let thread = std::thread::Builder::new()
         .name("hark-meeting-coordinator".to_string())
         .spawn({
             let watch_tx = tx.clone();
+            let protected = protected.clone();
+            let current = current.clone();
             move || {
                 let _done = done_tx;
                 // The recorder's AEC graph is thread-local (!Send). Construct
                 // its owner here, so it never crosses a thread boundary.
-                let protected = Arc::new(Mutex::new(Vec::new()));
                 let retries = Retries::spawn(
                     meetings_dir.clone(),
-                    settings.clone(),
+                    current.clone(),
                     events.clone(),
                     protected.clone(),
                     audio_key.clone(),
                 );
                 let coordinator = Coordinator {
                     detector: Detector::new(detect_config(&settings, &self_exe)),
+                    current,
+                    deferred: Vec::new(),
                     settings,
                     self_exe,
                     events,
@@ -176,6 +217,8 @@ pub fn run(
         .map_err(|e| format!("cannot start meeting mode: {e}"))?;
     Ok(MeetingHandle {
         tx: Some(tx),
+        current,
+        protected,
         thread: Some(thread),
         done,
     })
@@ -201,6 +244,8 @@ struct Active {
 
 struct Coordinator {
     settings: Settings,
+    current: CurrentSettings,
+    deferred: Vec<(String, Recorded)>,
     self_exe: String,
     events: Sender<MeetingEvent>,
     meetings_dir: PathBuf,
@@ -209,8 +254,7 @@ struct Coordinator {
     active: Option<Active>,
     /// The app the open prompt is about.
     prompted: Option<String>,
-    /// Recording + finishing ids: the storage cap never evicts these.
-    protected: Arc<Mutex<Vec<String>>>,
+    protected: Protection,
     /// Final passes waiting for a connection.
     retries: Retries,
     /// Notes rewrites, coalesced per meeting.
@@ -305,7 +349,7 @@ impl Coordinator {
                 next_backstop = now + interval;
             }
             if self.active.is_some() && now >= next_cap {
-                finish::enforce_audio_cap(&self.protected, &self.events, None);
+                self.protected.enforce_cap(&self.events);
                 next_cap = now + CAP_EVERY;
             }
         }
@@ -333,12 +377,12 @@ impl Coordinator {
                     self.close(active, true);
                 }
             }
-            Command::Rerun { id, audio_ms } => {
-                let Ok(mut protected) = self.protected.lock() else {
-                    return;
-                };
-                if protected.contains(&id) {
-                    drop(protected);
+            Command::Rerun {
+                id,
+                audio_ms,
+                allow_replace,
+            } => {
+                if !self.protected.begin(&id) {
                     // A scheduled retry or a startup refinish holds it: the
                     // page did not know, and is waiting for an answer.
                     let _ = self.events.send(MeetingEvent::ReprocessFinished {
@@ -351,14 +395,13 @@ impl Coordinator {
                     });
                     return;
                 }
-                protected.push(id.clone());
-                drop(protected);
                 // Speaker numbers are about to mean different people: a
                 // rewrite from before the re-run must never land after it.
                 self.refreshes.cancel(&id);
                 super::rerun::spawn(super::rerun::Job {
                     id,
                     audio_ms,
+                    allow_replace,
                     root: self.meetings_dir.clone(),
                     audio_key: self.audio_key.clone(),
                     settings: self.settings.clone(),
@@ -381,6 +424,9 @@ impl Coordinator {
                 }
             }
             Command::Answer(answer) => {
+                if !self.detector.is_prompting() || self.prompted.is_none() {
+                    return;
+                }
                 self.detector.answer(answer);
                 let app = self.prompted.take();
                 if answer == Answer::Start {
@@ -390,8 +436,16 @@ impl Coordinator {
             Command::Settings(settings) => {
                 self.detector
                     .set_config(detect_config(&settings, &self.self_exe));
-                self.retries.update_settings(&settings);
-                self.settings = *settings;
+                if !self.detector.is_prompting() && self.prompted.take().is_some() {
+                    let _ = self.events.send(MeetingEvent::PromptRetracted);
+                }
+                self.retries.settings_changed();
+                self.settings = (*settings).clone();
+                if self.settings.meeting.enabled {
+                    for (id, recorded) in std::mem::take(&mut self.deferred) {
+                        self.refinish(&id, recorded);
+                    }
+                }
             }
         }
     }
@@ -493,7 +547,10 @@ impl Coordinator {
     }
 
     fn start(&mut self, trigger: Trigger, app: Option<String>) {
-        if self.active.is_some() {
+        if self.active.is_some()
+            || !self.settings.meeting.enabled
+            || !self.current.get().meeting.enabled
+        {
             return;
         }
         let app = if trigger == Trigger::Manual {
@@ -521,7 +578,9 @@ impl Coordinator {
         let id = new_meeting_id(&self.meetings_dir);
         let dir = self.meetings_dir.join(&id);
         let started_ms = jiff::Timestamp::now().as_millisecond();
-        let (engine, provider_label) = self.live_engine(&id);
+        // Wait for capture to start before promising that audio is kept.
+        let mut notices = Vec::new();
+        let (engine, provider_label) = self.live_engine(&mut notices, hark_keychain::resolve_key);
         let live = match engine {
             Some(engine) => {
                 let corrector =
@@ -529,7 +588,7 @@ impl Coordinator {
                 match live::spawn(id.clone(), engine, corrector, self.events.clone()) {
                     Ok(live) => Some(live),
                     Err(e) => {
-                        self.notice(Some(&id), e);
+                        notices.push(e);
                         None
                     }
                 }
@@ -540,8 +599,10 @@ impl Coordinator {
         match Recorder::start(
             id.clone(),
             dir,
-            mic_device.clone(),
-            loopback,
+            |seconds| hark_audio::start(seconds, mic_device.clone()).map_err(|e| e.to_string()),
+            |seconds| {
+                hark_audio::start_process_loopback(loopback, seconds).map_err(|e| e.to_string())
+            },
             self.settings.meeting.echo_cancellation,
             jobs,
             ChunkParams {
@@ -550,15 +611,13 @@ impl Coordinator {
             },
             self.audio_key.clone(),
         ) {
-            Ok((recorder, notices)) => {
+            Ok((recorder, device_notices)) => {
                 log::info!(
                     "meeting {id} started ({}; system audio: {})",
                     trigger.label(),
                     recorder.has_system_audio()
                 );
-                if let Ok(mut p) = self.protected.lock() {
-                    p.push(id.clone());
-                }
+                self.protected.begin(&id);
                 if let Err(e) = std::fs::write(recorder.dir.join(FINISHING_MARKER), b"") {
                     // Costs only the re-finish after a crash; recording goes on.
                     log::warn!("meeting {id}: finishing marker not written ({e})");
@@ -571,7 +630,7 @@ impl Coordinator {
                     stt_provider: provider_label,
                     system_audio: recorder.has_system_audio(),
                 }));
-                for text in notices {
+                for text in notices.into_iter().chain(device_notices) {
                     self.notice(Some(&id), text);
                 }
                 self.active = Some(Active {
@@ -598,7 +657,11 @@ impl Coordinator {
 
     /// What transcribes the live chunks, and the label stored with the
     /// meeting. `None` engine = no live transcript (setting off, or no key).
-    fn live_engine(&self, id: &str) -> (Option<Engine>, String) {
+    fn live_engine(
+        &self,
+        notices: &mut Vec<String>,
+        resolve: impl FnOnce(&str) -> Result<String, hark_keychain::KeyError>,
+    ) -> (Option<Engine>, String) {
         let label = self.settings.provider.kind.label().to_string();
         if !self.settings.meeting.live_transcript {
             return (None, label);
@@ -609,7 +672,7 @@ impl Coordinator {
                 "local".to_string(),
             );
         }
-        let built = hark_keychain::resolve_key(&label)
+        let built = resolve(&label)
             .map_err(|e| e.to_string())
             .and_then(|key| {
                 // The batch route, as dictation's fallback uses: a chunk is a
@@ -631,12 +694,9 @@ impl Coordinator {
             ),
             Ok(provider) => (Some(Engine::Cloud(provider)), label),
             Err(e) => {
-                self.notice(
-                    Some(id),
-                    format!(
-                        "No live transcript for this meeting ({e}). The audio is still recorded."
-                    ),
-                );
+                notices.push(format!(
+                    "No live transcript for this meeting ({e}). The audio is still recorded."
+                ));
                 (None, label)
             }
         }
@@ -692,22 +752,20 @@ impl Coordinator {
         // Close the spools first: the recorder drops its sender to the live
         // transcriber, which then drains its queue and exits.
         let recorded = match recorder.stop() {
-            Ok(r) => r,
+            Ok(r) => {
+                log::info!(
+                    "meeting {id} stopped (detected: {detected}; {} + {} samples)",
+                    r.me_samples,
+                    r.them_samples
+                );
+                Some(r)
+            }
             Err(e) => {
                 log::error!("meeting {id}: closing the recording failed ({e})");
-                super::recorder::Recorded {
-                    id: id.clone(),
-                    dir,
-                    me_samples: 0,
-                    them_samples: 0,
-                }
+                self.notice(Some(&id), "Hark could not finish saving the recording. Its ending may be missing. Hark will try to recover the saved audio.".into());
+                None
             }
         };
-        log::info!(
-            "meeting {id} stopped (detected: {detected}; {} + {} samples)",
-            recorded.me_samples,
-            recorded.them_samples
-        );
         let _ = self.events.send(MeetingEvent::Stopped {
             id: id.clone(),
             ended_ms,
@@ -722,6 +780,8 @@ impl Coordinator {
             return;
         }
         finish::spawn(FinishJob {
+            id,
+            dir,
             recorded,
             live: thread,
             transcript,

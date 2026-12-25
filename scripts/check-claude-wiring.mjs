@@ -12,9 +12,8 @@
  * tell you, but update it deliberately rather than deleting the failing assertion.
  */
 import { execFileSync } from "node:child_process";
-import { globSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { readdirSync as _rdSync, readFileSync as _rfSync } from "node:fs";
+import { globSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const CLAUDE_DIR = ".claude";
 const RULES_DIR = join(CLAUDE_DIR, "rules");
@@ -123,15 +122,52 @@ for (const file of ruleFiles) {
 	}
 }
 
-// A .claude/ or scripts/ path in a hook command: group 1 is the "$CLAUDE_PROJECT_DIR"/
-// anchor (absent when cwd-relative), group 2 the path. Covers the script, its
-// arguments and env assignments such as LOG=.claude/x.log.
-const HOOK_PATH_REF =
-	/(?:^|\s|=)("?\$\{?CLAUDE_PROJECT_DIR\}?"?\/)?(?:\.\/)?((?:\.claude|scripts)\/[\w./-]+)/g;
-
 /* ── 3 + 5: hook matchers and silenced hooks ──────────────────────────────── */
 
-const TOOL_MATCHER = /^[A-Za-z][A-Za-z0-9_]*(\|[A-Za-z][A-Za-z0-9_]*)*$/;
+// Keep adjacent quoted and unquoted pieces together (e.g. "$CLAUDE_PROJECT_DIR"/scripts/x.sh).
+// Inspect static operands and assignments only, without executing any shell expressions.
+const HOOK_WORD = /(?:^|[\s=;&|<>])((?:[^\s=;&|<>"']|"[^"]*"|'[^']*')+)/g;
+const HOOK_PATH = /^(\$(?:CLAUDE_PROJECT_DIR|\{CLAUDE_PROJECT_DIR\})\/)?(?:\.\/)?((?:\.claude|scripts)\/.+)$/;
+const SCRIPT_FILE = /\.(?:sh|bash|mjs|cjs|js|ts|py|rb|ps1|cmd|bat)$/i;
+const TOOL_RULE = /(?:^|[|,])\s*(?:Bash|Read|Write|Edit|MultiEdit|Glob|Grep|WebFetch|WebSearch|Agent|Skill|Task|Tool)\((?!\?)/;
+
+function checkHookPaths(cmd, label) {
+	for (const [, word] of cmd.matchAll(HOOK_WORD)) {
+		const match = word.replace(/["']/g, "").match(HOOK_PATH);
+		if (!match) continue;
+		const [, anchor, path] = match;
+		if (!anchor || word.startsWith("'$")) {
+			errors.push(
+				`${label} hook calls ${path} by a cwd-relative or literal path. ` +
+					`A hook runs in the session's current directory. Write it as "$CLAUDE_PROJECT_DIR"/${path}.`,
+			);
+		} else if (SCRIPT_FILE.test(path) && !statSync(path, { throwIfNoEntry: false })?.isFile()) {
+			errors.push(`${label} hook script ${path} does not exist or is not a file.`);
+		}
+	}
+}
+
+function checkMatcher(matcher, label) {
+	if (matcher === undefined || matcher === "*" || matcher === "") return;
+	if (typeof matcher !== "string") {
+		errors.push(`${label} matcher must be a string.`);
+		return;
+	}
+	// A permission rule can also compile as a regex. Keep the specific diagnostic
+	// for Tool(pattern), while allowing groups in e.g. ^mcp__my-server__(read|list)$.
+	if (TOOL_RULE.test(matcher)) {
+		errors.push(
+			`${label} matcher ${JSON.stringify(matcher)} uses Tool(pattern) permissions syntax. ` +
+				"Match the tool name and put argument filters in the handler's if field.",
+		);
+		return;
+	}
+	try {
+		new RegExp(matcher);
+	} catch (err) {
+		errors.push(`${label} matcher is an invalid regular expression (${err.message}).`);
+	}
+}
 
 for (const settingsPath of SETTINGS) {
 	const raw = read(settingsPath);
@@ -146,30 +182,11 @@ for (const settingsPath of SETTINGS) {
 
 	for (const [event, blocks] of Object.entries(cfg.hooks ?? {})) {
 		for (const block of blocks ?? []) {
-			const m = block.matcher;
-			if (m !== undefined && !TOOL_MATCHER.test(m)) {
-				errors.push(
-					`${settingsPath}: ${event} matcher ${JSON.stringify(m)} is not a tool name. ` +
-						`Hook matchers match the TOOL NAME (e.g. "Edit", "Write|Edit", "Bash"); ` +
-						`Tool(pattern) is permissions syntax and matches nothing, so the hook never runs. ` +
-						`Filter on the command inside the script instead.`,
-				);
-			}
+			const label = `${settingsPath}: ${event}`;
+			checkMatcher(block.matcher, label);
 			for (const h of block.hooks ?? []) {
 				const cmd = h.command ?? "";
-				// 3d. Every .claude/ or scripts/ path must be anchored at "$CLAUDE_PROJECT_DIR".
-				// A hook runs in the session's CURRENT directory, which follows every earlier cd,
-				// so a cwd-relative path exits 127 from any subfolder: a non-blocking error, so
-				// the gated call runs unchecked (LL-G claude-code/hook-script-cwd-relative-path).
-				for (const [, anchor, path] of cmd.matchAll(HOOK_PATH_REF)) {
-					if (!anchor) {
-						errors.push(
-							`${settingsPath}: ${event} hook calls ${path} by a cwd-relative path. A hook runs in the ` +
-								`session's current directory, so from any subfolder it exits 127 and the call goes ` +
-								`through unchecked. Write it as "$CLAUDE_PROJECT_DIR"/${path}.`,
-						);
-					}
-				}
+				checkHookPaths(cmd, label);
 				if (/2>\s*\/dev\/null/.test(cmd) && /\|\|\s*true/.test(cmd)) {
 					warnings.push(
 						`${settingsPath}: ${event} hook silences both stderr and exit code ` +
@@ -184,150 +201,124 @@ for (const settingsPath of SETTINGS) {
 
 /* ── 4: always-on context weight ──────────────────────────────────────────── */
 
-let alwaysOnBytes = 0;
-const budget = [];
+// Use one inventory for the token estimate and hard byte limits. Resolve imports
+// beside their source. Breadth-first traversal counts shared and cyclic imports
+// once, even when the same file is reachable at several depths.
+const CLAUDE_MD_CEILING = 16 * 1024;
+const ALWAYS_ON_CEILING = 20 * 1024;
+const instructions = [ROOT_MD, join(CLAUDE_DIR, ROOT_MD)].filter(exists);
+const queue = [...instructions, ...alwaysOnRules].map((file) => ({ file, depth: 0 }));
+const budget = new Map();
 
-if (exists(ROOT_MD)) {
-	const text = read(ROOT_MD) ?? "";
-	alwaysOnBytes += Buffer.byteLength(text);
-	budget.push([ROOT_MD, Buffer.byteLength(text)]);
-
-	for (const line of text.split("\n")) {
-		const m = line.match(/^@(\S+)/);
-		if (!m) continue;
-		const target = m[1];
-		if (!exists(target)) {
-			errors.push(`${ROOT_MD}: @import target ${target} does not exist.`);
+function* imports(text) {
+	let fence = null;
+	for (const line of text.split(/\r?\n/)) {
+		const marker = line.match(/^ {0,3}(`{3,}|~{3,})/);
+		if (marker) {
+			if (!fence) fence = marker[1];
+			else if (marker[1].startsWith(fence)) fence = null;
 			continue;
 		}
-		const size = Buffer.byteLength(read(target) ?? "");
-		alwaysOnBytes += size;
-		budget.push([`@${target}`, size]);
+		if (fence) continue;
+		const prose = line.replace(/(`+).*?\1/g, "");
+		for (const [, path] of prose.matchAll(/(?:^|\s)@((?:\\ |[^\s"'`\\])+)/g)) {
+			yield path.replaceAll("\\ ", " ").replace(/[.,;:!?)]*$/, "");
+		}
 	}
 }
 
-for (const f of alwaysOnRules) {
-	const size = Buffer.byteLength(read(f) ?? "");
-	alwaysOnBytes += size;
-	budget.push([f, size]);
+for (const { file, depth } of queue) {
+	if (budget.has(file)) continue;
+	const text = read(file);
+	if (text === null) {
+		errors.push(`${file}: cannot read always-on instructions.`);
+		continue;
+	}
+	const size = Buffer.byteLength(text);
+	budget.set(file, size);
+	if (instructions.includes(file) && size > CLAUDE_MD_CEILING) {
+		errors.push(
+			`${file} is ${size} bytes (~${approxTokens(size)} tok), over the ${CLAUDE_MD_CEILING}-byte ceiling. ` +
+				"Move detail down into docs and keep pointers up here.",
+		);
+	}
+	if (depth === 4) continue;
+	for (const path of imports(text)) {
+		const source = resolve(dirname(file), path);
+		if (!statSync(source, { throwIfNoEntry: false })?.isFile()) {
+			errors.push(`${file}: @import target ${path} does not exist or is not a file.`);
+			continue;
+		}
+		const target = relative(process.cwd(), realpathSync(source));
+		if (isAbsolute(target) || target === ".." || target.startsWith(`..${sep}`)) {
+			errors.push(`${file}: @import target ${path} is outside this checkout.`);
+		} else {
+			queue.push({ file: target, depth: depth + 1 });
+		}
+	}
 }
 
+const alwaysOnBytes = [...budget.values()].reduce((sum, size) => sum + size, 0);
 const alwaysOnTokens = approxTokens(alwaysOnBytes);
+if (alwaysOnBytes > ALWAYS_ON_CEILING) {
+	errors.push(
+		`Always-on context is ${alwaysOnBytes} bytes (~${alwaysOnTokens} tok), over the ` +
+			`${ALWAYS_ON_CEILING}-byte ceiling. Above this, individual rules stop being salient regardless of wording.`,
+	);
+}
 if (alwaysOnTokens > ALWAYS_ON_TOKEN_WARN) {
-	budget.sort((a, b) => b[1] - a[1]);
+	const largest = [...budget].sort((a, b) => b[1] - a[1]).slice(0, 3);
 	warnings.push(
 		`always-on context is ~${alwaysOnTokens} tokens (budget ${ALWAYS_ON_TOKEN_WARN}). ` +
 			`Every unscoped file competes with every other for attention. Largest: ` +
-			budget
-				.slice(0, 3)
-				.map(([f, b]) => `${f} (~${approxTokens(b)})`)
-				.join(", "),
+			largest.map(([f, b]) => `${f} (~${approxTokens(b)})`).join(", "),
 	);
 }
-notes.push(`always-on: ~${alwaysOnTokens} tokens across ${budget.length} file(s)`);
+notes.push(`always-on: ~${alwaysOnTokens} tokens across ${budget.size} file(s)`);
 notes.push(`rules: ${ruleFiles.length} total, ${alwaysOnRules.length} load in every session`);
 
-/* ── report ───────────────────────────────────────────────────────────────── */
+/* ── 9: each skill declares a model or inherits its forked agent's model ──── */
 
-// ------------------------- 4x: always-on context budget, measured in BYTES
-// Budget by bytes, not lines: a line-count budget keeps passing while single
-// lines grow to thousands of characters. Always-on context is CLAUDE.md plus
-// every rule with no paths: frontmatter (those load in every session).
-// Self-contained -- inserted into guards of several vintages.
-{
-  const _CLAUDE_MD_CEILING = 16 * 1024;
-  const _ALWAYS_ON_CEILING = 20 * 1024;
-  const _tok = (b) => Math.round(b / 3.6);
-  let _alwaysOn = 0;
-
-  let _md = null;
-  // A repo may keep its instructions at .claude/CLAUDE.md instead of the root;
-  // checking only the root path silently exempts the whole file in those repos.
-  try { _md = _rfSync(`${process.cwd()}/CLAUDE.md`, "utf8"); } catch { _md = null; }
-  if (_md === null) {
-    try { _md = _rfSync(`${process.cwd()}/.claude/CLAUDE.md`, "utf8"); } catch { _md = null; }
-  }
-  if (_md !== null) {
-    const _b = Buffer.byteLength(_md);
-    _alwaysOn += _b;
-    if (_b > _CLAUDE_MD_CEILING) {
-      errors.push(
-        `CLAUDE.md is ${_b} bytes (~${_tok(_b)} tok), over the ${_CLAUDE_MD_CEILING}-byte ceiling. ` +
-          "Move detail down into docs and keep pointers up here.",
-      );
-    }
-  }
-
-  let _ruleNames = [];
-  try { _ruleNames = _rdSync(`${process.cwd()}/.claude/rules`); } catch { _ruleNames = []; }
-  for (const _n of _ruleNames) {
-    if (!_n.endsWith(".md")) continue;
-    let _txt = "";
-    try { _txt = _rfSync(`${process.cwd()}/.claude/rules/${_n}`, "utf8"); } catch { continue; }
-    const _fm = _txt.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    if (_fm && /^\s*paths\s*:/m.test(_fm[1])) continue;
-    _alwaysOn += Buffer.byteLength(_txt);
-  }
-
-  if (_alwaysOn > _ALWAYS_ON_CEILING) {
-    errors.push(
-      `Always-on context is ${_alwaysOn} bytes (~${_tok(_alwaysOn)} tok), over the ` +
-        `${_ALWAYS_ON_CEILING}-byte ceiling. Above this, individual rules stop being salient ` +
-        "regardless of wording.",
-    );
-  }
+function field(text, key) {
+	const front = text.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? "";
+	const value = front.match(new RegExp(`^${key}[ \\t]*:(.*)$`, "m"))?.[1];
+	return value?.replace(/#.*/, "").trim().replace(/^["']|["']$/g, "");
 }
 
+function* skillFiles(dir) {
+	if (!exists(dir)) return;
+	for (const entry of readdirSync(dir, { withFileTypes: true })) {
+		const file = join(dir, entry.name);
+		if (entry.isDirectory()) {
+			if (entry.name !== "node_modules" && entry.name !== "worktrees") yield* skillFiles(file);
+		} else if (entry.name === "SKILL.md") yield file;
+	}
+}
 
-// ------------- 9x: every skill must resolve to a model, one way or another
-// A skill either declares model: itself, or binds agent: and inherits that
-// agent's. Having NEITHER means it runs on whatever model the session happens
-// to be using -- an invisible cost and quality variance.
-{
-  const _fm = (t) => (t.match(/^---\r?\n([\s\S]*?)\r?\n---/) || [])[1] || "";
-  const _agentModel = new Map();
-  let _agents = [];
-  try { _agents = _rdSync(`${process.cwd()}/.claude/agents`); } catch { _agents = []; }
-  for (const _a of _agents) {
-    if (!_a.endsWith(".md")) continue;
-    let _t = "";
-    try { _t = _rfSync(`${process.cwd()}/.claude/agents/${_a}`, "utf8"); } catch { continue; }
-    _agentModel.set(_a.replace(/\.md$/, ""), (_fm(_t).match(/^\s*model\s*:\s*(\S+)/m) || [])[1] || null);
-  }
-
-  const _walkSkills = (dir, out = []) => {
-    let _entries = [];
-    try { _entries = _rdSync(dir, { withFileTypes: true }); } catch { return out; }
-    for (const _e of _entries) {
-      const _p = `${dir}/${_e.name}`;
-      if (_e.isDirectory()) {
-        if (_e.name === "node_modules" || _e.name === "worktrees") continue;
-        _walkSkills(_p, out);
-      } else if (_e.name === "SKILL.md") out.push(_p);
-    }
-    return out;
-  };
-
-  for (const _s of _walkSkills(`${process.cwd()}/.claude/skills`)) {
-    let _t = "";
-    try { _t = _rfSync(_s, "utf8"); } catch { continue; }
-    const _front = _fm(_t);
-    if (/^\s*model\s*:/m.test(_front)) continue;
-    const _rel = _s.slice(process.cwd().length + 1);
-    const _bound = (_front.match(/^\s*agent\s*:\s*(\S+)/m) || [])[1];
-    if (!_bound) {
-      errors.push(
-        `${_rel}: declares no model: and binds no agent:, so it runs on whatever model the ` +
-          "session happens to be using. Add model:, or bind agent: to inherit one.",
-      );
-    } else if (!_agentModel.has(_bound)) {
-      errors.push(`${_rel}: binds agent: ${_bound}, which does not exist in .claude/agents/.`);
-    } else if (_agentModel.get(_bound) === null) {
-      errors.push(
-        `${_rel}: inherits its model from agent: ${_bound}, but that agent declares no model: either.`,
-      );
-    }
-  }
+const agents = new Map();
+const agentDir = join(CLAUDE_DIR, "agents");
+if (exists(agentDir)) {
+	for (const name of readdirSync(agentDir)) {
+		if (name.endsWith(".md")) {
+			agents.set(name.slice(0, -3), field(readFileSync(join(agentDir, name), "utf8"), "model"));
+		}
+	}
+}
+const skills = [...skillFiles(join(CLAUDE_DIR, "skills"))];
+notes.push(`skills: ${skills.length} checked`);
+for (const file of skills) {
+	const text = readFileSync(file, "utf8");
+	const model = field(text, "model");
+	const agent = field(text, "agent");
+	if (agent && field(text, "context") !== "fork") {
+		errors.push(`${file}: agent: ${agent} requires context: fork. For an inline skill, remove agent: and set model:.`);
+	} else if (agent && !agents.has(agent)) {
+		errors.push(`${file}: binds agent: ${agent}, which does not exist in .claude/agents/.`);
+	} else if (!model && !agent) {
+		errors.push(`${file}: declares no model: and binds no agent:. Add model: or bind agent: with context: fork.`);
+	} else if (!model && !agents.get(agent)) {
+		errors.push(`${file}: inherits its model from agent: ${agent}, but that agent declares no model: either.`);
+	}
 }
 
 // ------------------------------ 10: the review policy must exist and be whole

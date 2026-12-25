@@ -152,6 +152,23 @@ fn multi_word_and_other_endings_are_left_alone() {
     assert_eq!(strip_single_word_period("."), ".");
 }
 
+#[test]
+fn single_word_period_preserves_ellipses_and_punctuation_only_text() {
+    for text in [
+        "So...",
+        "  Hmm...  ",
+        "Wait..",
+        "...",
+        "?.",
+        "…",
+        "….",
+        "👏.",
+    ] {
+        assert_eq!(strip_single_word_period(text), text);
+    }
+    assert_eq!(strip_single_word_period("café."), "café");
+}
+
 // --- the cleanup pass (scripted MockCleaner, pattern: MockProvider) ---
 
 use hark_voice::{Cleaned, CleanupError, CleanupProvider};

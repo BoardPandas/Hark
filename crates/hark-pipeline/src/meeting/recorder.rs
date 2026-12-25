@@ -16,10 +16,10 @@ use super::watchdog::{SilenceWatch, ME_LIMIT, THEM_LIMIT};
 use hark_audio::resample::StreamResampler;
 use hark_audio::ring::{Consumer, RangeError};
 use hark_audio::spool::{SpoolWriter, ME_FILE, THEM_FILE};
-use hark_audio::{CaptureHandle, LoopbackHandle, LoopbackTarget};
+use hark_audio::{CaptureHandle, LoopbackHandle};
 use hark_meeting::{Channel, Chunk, ChunkParams, Chunker};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -43,6 +43,7 @@ enum Source {
     FailingDuringDrain(std::cell::Cell<u32>),
     #[cfg(test)]
     FlushOnStop {
+        failed: bool,
         flush: Option<Box<dyn FnOnce()>>,
         captured_frames: Option<u64>,
     },
@@ -86,7 +87,7 @@ impl Source {
                 previous > 0
             }
             #[cfg(test)]
-            Source::FlushOnStop { .. } => false,
+            Source::FlushOnStop { failed, .. } => *failed,
         }
     }
 
@@ -129,11 +130,44 @@ struct Track {
 
 /// What stopping produced, for the finisher.
 pub(super) struct Recorded {
-    pub id: String,
-    pub dir: PathBuf,
     /// 16 kHz samples per channel (0 when the channel was never captured).
     pub me_samples: u64,
     pub them_samples: u64,
+}
+
+impl Recorded {
+    /// A failed drain or close may leave an open encrypted spool or a
+    /// partial WAV header. Only trust lengths returned by spool recovery.
+    pub fn recover(dir: &Path, key: Option<&hark_crypto::AudioKey>) -> io::Result<Self> {
+        let samples = |name: &str| {
+            use hark_audio::spool::Recovery;
+            let path = dir.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+                Err(e) => return Err(e),
+                Ok(meta) if !meta.file_type().is_file() => {
+                    return Err(io::Error::other("not a regular spool file"));
+                }
+                Ok(_) => {}
+            }
+            match hark_audio::spool::recover_with_key(&path, key)? {
+                Recovery::Intact { samples } => Ok(samples),
+                Recovery::Repaired { samples } => {
+                    log::info!("meeting spool repaired: {name} ({samples} samples)");
+                    Ok(samples)
+                }
+                Recovery::Unrecognized => Err(io::Error::other("unrecognized recording spool")),
+            }
+        };
+        Ok(Self {
+            me_samples: samples(ME_FILE)?,
+            them_samples: samples(THEM_FILE)?,
+        })
+    }
+
+    pub fn duration_ms(&self) -> u64 {
+        (self.me_samples.max(self.them_samples) * 1000).div_ceil(RATE)
+    }
 }
 
 pub(super) struct Recorder {
@@ -161,20 +195,20 @@ impl Recorder {
     pub fn start(
         id: String,
         dir: PathBuf,
-        mic_device: Option<String>,
-        loopback: LoopbackTarget,
+        open_mic: impl FnOnce(u32) -> Result<(CaptureHandle, Consumer), String>,
+        open_loopback: impl FnOnce(u32) -> Result<(LoopbackHandle, Consumer), String>,
         echo_cancellation: bool,
         live: Option<Sender<LiveJob>>,
         chunk: ChunkParams,
         audio_key: Option<hark_crypto::AudioKey>,
     ) -> Result<(Recorder, Vec<String>), String> {
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create the meeting folder: {e}"))?;
+        // Both spool writers create their parent. Until a device opens there
+        // must be no folder for storage recovery to mistake for a recording.
         let started = Instant::now();
         let chunker = || live.is_some().then(|| Chunker::new(chunk));
         let mut notices = Vec::new();
 
-        let me = match hark_audio::start(RING_SECONDS, mic_device) {
+        let me = match open_mic(RING_SECONDS) {
             Ok((handle, consumer)) => {
                 let rate = handle.sample_rate();
                 let spool = SpoolWriter::create_with_key(&dir.join(ME_FILE), audio_key.as_ref())
@@ -193,7 +227,7 @@ impl Recorder {
                 None
             }
         };
-        let them = match hark_audio::start_process_loopback(loopback, RING_SECONDS) {
+        let them = match open_loopback(RING_SECONDS) {
             Ok((handle, consumer)) => {
                 let rate = handle.sample_rate();
                 let spool = SpoolWriter::create_with_key(&dir.join(THEM_FILE), audio_key.as_ref())
@@ -207,6 +241,10 @@ impl Recorder {
                     chunker(),
                 )?)
             }
+            Err(e) if me.is_none() => {
+                notices.push(format!("Other people's audio could not be recorded: {e}"));
+                return Err(notices.join(" "));
+            }
             Err(e) => {
                 notices.push(format!(
                     "Other people's audio cannot be captured ({e}); recording your microphone only."
@@ -214,9 +252,6 @@ impl Recorder {
                 None
             }
         };
-        if me.is_none() && them.is_none() {
-            return Err(notices.join(" "));
-        }
         let echo = if echo_cancellation && me.is_some() && them.is_some() {
             match EchoReducer::new() {
                 Ok(echo) => Some(echo),
@@ -254,10 +289,16 @@ impl Recorder {
     }
 
     fn drain(&mut self, finishing: bool) -> io::Result<Vec<TrackLost>> {
-        if finishing {
+        // A failed source can still publish its buffered tail. Snapshot
+        // once before reading and join loopback before its last ring read.
+        // A later failure is handled on the next pump, even during AEC.
+        let closing = [&self.me, &self.them].map(|track| {
+            track
+                .as_ref()
+                .is_some_and(|t| finishing || t.source.errored())
+        });
+        if closing[1] {
             if let Some(track) = &mut self.them {
-                // Linux's mixer may still hold the other streams' final
-                // quantum. Join/flush capture before taking the last ring read.
                 track.source.stop_loopback();
             }
         }
@@ -265,14 +306,10 @@ impl Recorder {
         let mut batches = [Vec::new(), Vec::new()];
         let mut discontinuity = false;
         let mut ending = finishing || self.me.is_none() || self.them.is_none();
-        let mut closing = [false; 2];
         for (i, slot) in [&mut self.me, &mut self.them].into_iter().enumerate() {
             let Some(track) = slot else { continue };
             batches[i] = track.read(elapsed)?;
             discontinuity |= track.take_discontinuity();
-            // Reuse this decision when closing. A device can fail while AEC
-            // is running; closing on a second read would skip its audio tail.
-            closing[i] = finishing || track.source.errored();
             if closing[i] {
                 batches[i].extend(track.drain_tail()?);
                 ending = true;
@@ -332,23 +369,14 @@ impl Recorder {
     pub fn stop(mut self) -> io::Result<Recorded> {
         self.drain(true)?;
         // Tracks that closed early still have their spool on disk.
-        let [me_samples, them_samples] = [ME_FILE, THEM_FILE]
-            .map(|name| spool_samples(&self.dir.join(name), self.audio_key.as_ref()));
+        let samples = |name: &str| {
+            hark_audio::spool::sample_count_with_key(&self.dir.join(name), self.audio_key.as_ref())
+        };
         Ok(Recorded {
-            id: self.id,
-            dir: self.dir,
-            me_samples,
-            them_samples,
+            me_samples: samples(ME_FILE)?,
+            them_samples: samples(THEM_FILE)?,
         })
     }
-}
-
-/// Samples in a closed spool, from its decrypted or raw length (0 if absent).
-pub(super) fn spool_samples(
-    path: &std::path::Path,
-    audio_key: Option<&hark_crypto::AudioKey>,
-) -> u64 {
-    hark_audio::spool::sample_count_with_key(path, audio_key).unwrap_or(0)
 }
 
 // An overwrite can race a retry too. Stay within this drain's snapshot

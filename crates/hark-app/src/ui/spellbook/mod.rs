@@ -1,8 +1,7 @@
 //! The spellbook editor (spec §3.11): pinned add row (Enter adds), inline
 //! term edit, per-entry alias list, per-row delete. Every change persists
-//! immediately and restarts the pipeline (entries are baked in at start;
-//! restart is the correct-by-construction baseline). The caller owns
-//! persistence.
+//! immediately. The caller refreshes the pipeline once dictation and any
+//! pending audio recovery finish, since entries are baked in at start.
 //!
 //! Two ways an entry corrects a transcript, and the difference is the whole
 //! reason aliases exist:
@@ -18,17 +17,25 @@
 
 mod book;
 mod edit;
+mod state;
 
 use crate::theme;
 use crate::ui::book::{Book, BookView};
-use crate::ui::widgets;
-use edit::{add_alias, add_entry, commit_edit, is_common_word, undo_add, Added};
+use crate::ui::{format, widgets};
+use edit::{add_alias, is_common_word, Added};
 use egui::text::{CCursor, CCursorRange};
 use egui::{Id, Key, RichText, TextEdit, Ui};
 use hark_config::SpellbookEntry;
 
 fn view_id() -> Id {
     Id::unique("hark-spellbook-view-v1")
+}
+
+struct AliasEditor {
+    row: usize,
+    draft: String,
+    open: bool,
+    widget: Option<Id>,
 }
 
 #[derive(Default)]
@@ -41,9 +48,8 @@ pub struct SpellbookPage {
     /// In-progress row edit: (index, buffer). At most one at a time.
     edit: Option<(usize, String)>,
     edit_needs_focus: bool,
-    /// Entry whose aliases are open for editing.
-    expanded: Option<usize>,
-    new_alias: String,
+    /// A new term can close the editor without discarding the row's draft.
+    aliases: Option<AliasEditor>,
     /// Persistence failure surfaced by the caller; sticky until it clears.
     notice: Option<String>,
     /// The transcript span the add row was primed from, when the user arrived
@@ -68,6 +74,20 @@ impl SpellbookPage {
         self.notice = notice;
     }
 
+    pub(crate) fn has_unsaved_edits(&self, entries: &[SpellbookEntry]) -> bool {
+        self.notice.is_some()
+            || !self.add.trim().is_empty()
+            || (!self.add_alias.trim().is_empty()
+                && self.primed_from.as_deref() != Some(self.add_alias.as_str()))
+            || self.edit.as_ref().is_some_and(|(row, text)| {
+                entries.get(*row).is_none_or(|entry| text != &entry.term)
+            })
+            || self
+                .aliases
+                .as_ref()
+                .is_some_and(|editor| !editor.draft.trim().is_empty())
+    }
+
     /// Arrive from a History selection: the misheard span becomes an **alias**
     /// and the term field waits for the correct spelling.
     ///
@@ -79,7 +99,6 @@ impl SpellbookPage {
         self.primed_from = Some(heard);
         self.add_needs_focus = true;
         self.last_added = None;
-        self.edit = None;
     }
 
     /// The term of the add that can still be undone, for History's notice.
@@ -91,14 +110,6 @@ impl SpellbookPage {
         self.last_added = None;
     }
 
-    /// Undo the last add. Returns true when `entries` changed (caller persists).
-    pub fn undo_last(&mut self, entries: &mut Vec<SpellbookEntry>) -> bool {
-        let Some(added) = self.last_added.take() else {
-            return false;
-        };
-        undo_add(entries, &added)
-    }
-
     /// True once, after a History handoff was saved or cancelled. The caller
     /// holds off acting on it until the save has been written: a failed save
     /// must leave the user on the page that shows why.
@@ -106,7 +117,7 @@ impl SpellbookPage {
         std::mem::take(&mut self.return_to_history)
     }
 
-    /// Render. Returns true when `entries` changed (caller persists then).
+    /// Returns true on a change or an explicit retry of a failed save.
     pub fn show(&mut self, ui: &mut Ui, entries: &mut Vec<SpellbookEntry>) -> bool {
         let mut changed = false;
 
@@ -124,6 +135,7 @@ impl SpellbookPage {
 
         if let Some(error) = &self.notice {
             widgets::inline_error(ui, error);
+            changed |= ui.button("Retry saving").clicked();
         }
         ui.add_space(8.0);
 
@@ -132,9 +144,12 @@ impl SpellbookPage {
             ui.label(RichText::new("YOUR VOCABULARY").small().weak());
             if !entries.is_empty() {
                 ui.label(
-                    RichText::new(format!("{} terms · saved automatically", entries.len()))
-                        .small()
-                        .weak(),
+                    RichText::new(format!(
+                        "{} · saved automatically",
+                        format::plural(entries.len() as u64, "term")
+                    ))
+                    .small()
+                    .weak(),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -162,7 +177,13 @@ impl SpellbookPage {
         let Some((_, buffer)) = &mut self.edit else {
             return false;
         };
-        let response = ui.add(TextEdit::singleline(buffer).desired_width(width));
+        // Reflowing the book or switching views must not change the focused
+        // widget's identity. Start each edit with its own text undo history.
+        let id = Id::unique("spellbook-term-edit");
+        if self.edit_needs_focus {
+            TextEdit::store_state(ui.ctx(), id, Default::default());
+        }
+        let response = ui.add(TextEdit::singleline(buffer).id(id).desired_width(width));
         if self.edit_needs_focus {
             response.request_focus();
             self.edit_needs_focus = false;
@@ -170,8 +191,7 @@ impl SpellbookPage {
         if ui.input(|i| i.key_pressed(Key::Escape)) {
             self.edit = None;
         } else if response.lost_focus() {
-            let (i, buffer) = self.edit.take().expect("edit is Some here");
-            return commit_edit(entries, i, &buffer);
+            return self.finish_edit(entries);
         }
         false
     }
@@ -191,8 +211,8 @@ impl SpellbookPage {
                 );
                 ui.label(
                     RichText::new(format!(
-                        "Hark heard \u{201C}{heard}\u{201D}. Type the correct spelling; the \
-                         misheard version is kept below so it is corrected next time.",
+                        "Hark heard \u{201C}{heard}\u{201D}. Type the correct spelling. \
+                         Keep Advanced checked to save the misheard version as an alias.",
                     ))
                     .small(),
                 );
@@ -266,27 +286,6 @@ impl SpellbookPage {
         changed
     }
 
-    /// Add what the add row holds. The book opens to the spread holding the
-    /// entry, which may be an existing one that just gained an alias.
-    fn submit_add(&mut self, entries: &mut Vec<SpellbookEntry>) -> bool {
-        let term = self.add.trim().to_string();
-        let existed = entries.iter().any(|e| e.term == term);
-        let changed = add_entry(entries, &self.add, &self.add_alias);
-        if changed {
-            if let Some(index) = entries.iter().position(|e| e.term == term) {
-                self.book.anchor = index;
-            }
-            // An add to an existing term changed it only by the alias.
-            let merged_alias = existed.then(|| self.add_alias.trim().to_string());
-            self.last_added = Some(Added { term, merged_alias });
-            self.return_to_history |= self.primed_from.is_some();
-        }
-        self.add.clear();
-        self.add_alias.clear();
-        self.primed_from = None;
-        changed
-    }
-
     fn cancel_handoff(&mut self) {
         self.add.clear();
         self.add_alias.clear();
@@ -341,8 +340,7 @@ impl SpellbookPage {
                             .on_hover_text("Click to edit")
                             .clicked()
                         {
-                            self.edit = Some((index, entries[index].term.clone()));
-                            self.edit_needs_focus = true;
+                            changed |= self.begin_edit(entries, index);
                         }
                         if ui
                             .button(theme::icon_text(theme::icons::TRASH))
@@ -355,7 +353,7 @@ impl SpellbookPage {
                         // does more than its term suggests; without it aliases
                         // are invisible until something they caused looks wrong.
                         let count = entries[index].aliases.len();
-                        let open = self.expanded == Some(index);
+                        let open = self.expanded() == Some(index);
                         // A count worth noticing is a Spellbook-hued chip; with
                         // none, the quieter "Advanced" link opens the editor.
                         let toggle = match count {
@@ -380,29 +378,32 @@ impl SpellbookPage {
                             .on_hover_text("Misheard spellings corrected to this term")
                             .clicked()
                         {
-                            self.expanded = (!open).then_some(index);
-                            self.new_alias.clear();
+                            self.expand_aliases((!open).then_some(index));
                         }
                     });
-                    if self.expanded == Some(index) {
-                        changed |= self.alias_editor(ui, entries, index);
-                    }
+                    changed |= self.alias_editor(ui, entries, index);
                     theme::fading_rule(ui, theme::ROW_GAP);
                 }
             });
         if let Some(index) = delete {
-            entries.remove(index);
-            self.edit = None;
-            self.expanded = None;
+            self.remove_entry(entries, index);
             changed = true;
         }
         changed
     }
 
     fn alias_editor(&mut self, ui: &mut Ui, entries: &mut [SpellbookEntry], index: usize) -> bool {
+        let Some(editor) = self.aliases.as_mut().filter(|e| e.open && e.row == index) else {
+            return false;
+        };
+        // A new or shifted row can reuse a deleted field's egui undo history.
+        let id = Id::unique(("spellbook-row-alias", index));
+        if editor.widget.replace(id) != Some(id) {
+            TextEdit::store_state(ui.ctx(), id, Default::default());
+        }
         let mut changed = false;
         let mut remove: Option<usize> = None;
-        let new_alias = &mut self.new_alias;
+        let new_alias = &mut editor.draft;
         ui.indent(("aliases", index), |ui| {
             for (i, alias) in entries[index].aliases.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -420,6 +421,7 @@ impl SpellbookPage {
             ui.horizontal(|ui| {
                 let response = ui.add(
                     TextEdit::singleline(new_alias)
+                        .id(id)
                         .hint_text("what Hark heard")
                         .desired_width(220.0),
                 );
@@ -441,7 +443,7 @@ impl SpellbookPage {
             }
         });
         if let Some(i) = remove {
-            entries[index].aliases.remove(i);
+            self.remove_alias(entries, index, i);
             changed = true;
         }
         changed

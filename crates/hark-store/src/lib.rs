@@ -75,6 +75,10 @@ pub enum StoreError {
     Crypto(#[from] hark_crypto::CryptoError),
     #[error("database is encrypted at rest and cannot be opened without its storage key")]
     EncryptedWithoutKey,
+    #[error(
+        "database cleanup is waiting for another reader. Close other copies of Hark and retry"
+    )]
+    ScrubBusy,
     #[error("search cancelled")]
     Cancelled,
     #[error(

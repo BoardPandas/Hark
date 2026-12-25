@@ -1,6 +1,6 @@
 {
   "name": "hark",
-  "version": "0.74.67",
+  "version": "0.74.68",
   "private": true,
   "description": "Push-to-talk voice dictation desktop app for Windows, macOS and Linux (Rust) with BYOK cloud transcription",
   "engines": {
@@ -8,6 +8,7 @@
     "npm": ">=12.2.3"
   },
   "scripts": {
+    "test": "node --test \"scripts/*.test.mjs\" packaging/install.test.mjs",
     "check:claude": "node scripts/sync-antigravity.mjs --with-skills --check && node scripts/check-claude-wiring.mjs",
     "check:docs": "node scripts/check-docs-sync.mjs",
     "evals": "node scripts/run-evals.mjs",

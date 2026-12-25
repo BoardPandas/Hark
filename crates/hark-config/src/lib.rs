@@ -234,7 +234,8 @@ impl Settings {
         self.effective_paste_last_chord().map(|_| ())
     }
 
-    fn validate(&self) -> Result<(), ConfigError> {
+    /// Apply the same checks to an in-memory edit as to settings loaded from disk.
+    pub fn validate(&self) -> Result<(), ConfigError> {
         if self.provider.kind == ProviderKind::OpenaiCompatible && self.provider.base_url.is_none()
         {
             return Err(ConfigError::Invalid(

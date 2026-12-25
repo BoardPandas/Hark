@@ -86,10 +86,15 @@ Developer builds use an ad-hoc signature. Public distribution and self-updates r
   ```bash
   # Debian / Ubuntu
   sudo apt install libasound2-dev libgtk-3-dev libayatana-appindicator3-dev \
+    libpipewire-0.3-dev libpipewire-0.3-modules \
     libxkbcommon-dev libx11-dev pkg-config cmake clang
   # Arch
-  sudo pacman -S alsa-lib gtk3 libappindicator-gtk3 libxkbcommon cmake clang pkgconf
+  sudo pacman -S alsa-lib gtk3 libappindicator-gtk3 libxkbcommon libx11 \
+    pipewire libpipewire cmake clang pkgconf
   ```
+
+  Linux builds need the PipeWire headers even if you never record meetings.
+  The PipeWire modules let the tests run without a desktop audio session.
 
 ## Getting started
 
@@ -100,7 +105,9 @@ Download the latest **`Hark-<version>-windows-x64-setup.exe`** from the
 The installer is per user (no admin prompt), installs to
 `%LOCALAPPDATA%\Programs\Hark`, and adds a Start Menu shortcut. Unless you turn
 it off, Hark starts hidden in the system tray when you sign in to Windows;
-toggle that under **Settings → General → "Launch Hark at startup"**.
+toggle that under **Settings → General → "Launch Hark at startup"**. Upgrades
+preserve that choice. If you reinstall with saved settings, launch Hark once
+to apply them.
 
 **Settings → General** also includes **Always on top** and **Exit when the
 window is closed**. By default, the X hides Hark in the system tray; enable
@@ -119,17 +126,20 @@ To remove Hark, use **Add or remove programs**. Your settings and history in
 
 ### Install (Linux)
 
-Download the package for your distribution from the
-[Releases page](https://github.com/BoardPandas/Hark/releases/latest):
+For a first install or an upgrade, download the new package for your distribution
+from the [Releases page](https://github.com/BoardPandas/Hark/releases/latest).
+In the download directory, run the matching command with `VERSION` replaced by
+the version in the filename.
 
 ```bash
-sudo apt install ./Hark-<version>-linux-x64.deb          # Debian, Ubuntu, Mint, Pop!_OS
-sudo dnf install ./Hark-<version>-linux-x64.rpm          # Fedora, RHEL, openSUSE
-sudo pacman -U Hark-<version>-linux-x64.pkg.tar.zst      # Arch, Manjaro, EndeavourOS
+sudo apt install ./Hark-VERSION-linux-x64.deb          # Debian, Ubuntu, Mint, Pop!_OS
+sudo dnf install ./Hark-VERSION-linux-x64.rpm          # Fedora, RHEL
+sudo zypper install ./Hark-VERSION-linux-x64.rpm       # openSUSE
+sudo pacman -U ./Hark-VERSION-linux-x64.pkg.tar.zst    # Arch, Manjaro, EndeavourOS
 ```
 
-Then grant Hark permission to see the push-to-talk chord and to paste, and log
-back in so the group takes effect:
+On first install, grant permission to see the push-to-talk chord and paste.
+Run this command, then log out and back in for group membership to take effect.
 
 ```bash
 sudo usermod -aG input $USER

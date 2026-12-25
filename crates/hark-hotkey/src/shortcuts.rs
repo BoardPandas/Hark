@@ -8,7 +8,7 @@
 //!   of that chord has been released, so held modifiers (`LWin`, `LAlt`, ...)
 //!   cannot bleed into Hark's synthesized `Ctrl+V`.
 
-use crate::edges::swallowable_paste_trigger;
+use crate::edges::{swallowable_paste_trigger, HELD_EVIDENCE};
 use crate::{ChordTracker, PttChord, PttEvent, PttKeyCode};
 use std::time::Instant;
 
@@ -23,9 +23,17 @@ pub(crate) struct ShortcutTracker {
     ptt: ChordTracker,
     meeting: Option<ChordTracker>,
     paste_last: Option<ChordTracker>,
-    /// An engaged paste chord is always pending. Pending continues after
-    /// the first key comes up until all members release or the hold is reset.
+    /// Only a strict superset can take over an active dictation.
+    paste_extends_ptt: bool,
+    /// An accepted paste waits for all its members to release. Starting a
+    /// new dictation invalidates it before the worker can see the new text.
     paste_pending: bool,
+    /// Only a lock make suppressed on PTT engagement is invisible to the
+    /// OS. A lock pressed first must still pass physical verification.
+    swallowed_lock: Option<(PttKeyCode, Instant)>,
+    /// Continue suppressing repeats of the same make after a modifier
+    /// comes up. A real break or a gap beyond auto-repeat ends the hold.
+    swallowed_trigger: Option<(PttKeyCode, Instant)>,
     /// Suppression implies push-to-talk is still engaged. Its first release
     /// clears suppression without sending a trailing `PttEvent::Up`.
     ptt_suppressed: bool,
@@ -38,6 +46,10 @@ impl ShortcutTracker {
         meeting: Option<PttChord>,
         paste_last: Option<PttChord>,
     ) -> Self {
+        let paste_extends_ptt = paste_last.as_ref().is_some_and(|paste| {
+            paste.keys().len() > ptt.keys().len()
+                && ptt.keys().iter().all(|key| paste.keys().contains(key))
+        });
         let paste_tracker = paste_last.map(|chord| {
             let swallow = if cfg!(windows) {
                 swallowable_paste_trigger(&chord)
@@ -50,7 +62,10 @@ impl ShortcutTracker {
             ptt: ChordTracker::with_lock_suppression(ptt, swallow_locks),
             meeting: meeting.map(ChordTracker::new),
             paste_last: paste_tracker,
+            paste_extends_ptt,
             paste_pending: false,
+            swallowed_lock: None,
+            swallowed_trigger: None,
             ptt_suppressed: false,
         }
     }
@@ -63,7 +78,6 @@ impl ShortcutTracker {
         mut physical: impl FnMut(PttKeyCode) -> bool,
         now: Instant,
     ) -> [Option<ShortcutEvent>; 3] {
-        let ptt_was_engaged = self.ptt.is_engaged();
         let mut ptt_event = self
             .ptt
             .on_event_verified(key, down, injected, &mut physical, now);
@@ -71,21 +85,45 @@ impl ShortcutTracker {
             .meeting
             .as_mut()
             .and_then(|tracker| tracker.on_event_verified(key, down, injected, &mut physical, now));
-        let paste_edge = self
-            .paste_last
-            .as_mut()
-            .and_then(|tracker| tracker.on_event_verified(key, down, injected, physical, now));
+        if ptt_event == Some(PttEvent::Down) {
+            self.paste_pending = false;
+            self.swallowed_lock = self.ptt.swallow(key, down, injected).then_some((key, now));
+        } else if let Some((lock, last)) = &mut self.swallowed_lock {
+            if !injected && !down && *lock == key {
+                self.swallowed_lock = None;
+            } else if ptt_event == Some(PttEvent::Up) {
+                // Another member released first. Give the invisible lock
+                // its normal release window before relying on a poll.
+                *last = now;
+            }
+        }
 
         let mut paste_fire = None;
-        if let Some(paste) = &self.paste_last {
-            if paste_edge == Some(PttEvent::Down) {
+        if let Some(paste) = &mut self.paste_last {
+            // A fresh member press after partial release starts a new
+            // gesture. In particular, never follow an ordinary Ctrl+V
+            // with an older pending PasteLast when Ctrl finally releases.
+            if self.paste_pending && !injected && down && paste.released_member(key) {
+                self.paste_pending = false;
+            }
+            let hidden = self.swallowed_lock.filter(|_| self.ptt.is_engaged());
+            let paste_edge = paste.on_event_verified(
+                key,
+                down,
+                injected,
+                |member| hidden.is_some_and(|(k, _)| k == member) || physical(member),
+                now,
+            );
+            if paste_edge == Some(PttEvent::Down)
+                && (self.paste_extends_ptt || !self.ptt.is_engaged())
+            {
                 self.paste_pending = true;
                 if ptt_event == Some(PttEvent::Down) {
                     // Both chords completed on the same key-down (e.g. V held
                     // first, then LCtrl, then LWin): suppress PTT completely.
                     ptt_event = None;
                     self.ptt_suppressed = true;
-                } else if ptt_was_engaged && !self.ptt_suppressed {
+                } else if self.ptt.is_engaged() && !self.ptt_suppressed {
                     // PTT was already recording when the extra key completed
                     // paste-last: cancel the in-progress recording silently.
                     ptt_event = Some(PttEvent::Cancel);
@@ -95,6 +133,19 @@ impl ShortcutTracker {
             if self.paste_pending && paste.none_down() {
                 self.paste_pending = false;
                 paste_fire = Some(ShortcutEvent::PasteLast);
+            }
+            if !self.paste_pending {
+                self.swallowed_trigger = None;
+            } else if !injected {
+                if paste.swallow(key, down, false) {
+                    self.swallowed_trigger = Some((key, now));
+                } else if let Some((trigger, last)) = self.swallowed_trigger {
+                    if key == trigger {
+                        self.swallowed_trigger = (down
+                            && now.saturating_duration_since(last) < HELD_EVIDENCE)
+                            .then_some((key, now));
+                    }
+                }
             }
         }
 
@@ -149,6 +200,14 @@ impl ShortcutTracker {
         now: Instant,
     ) -> Option<ShortcutEvent> {
         let mut ptt = self.ptt.resync_released(&mut physical, now);
+        if ptt.is_some()
+            || (!self.ptt.is_engaged()
+                && self
+                    .swallowed_lock
+                    .is_some_and(|(_, last)| now.saturating_duration_since(last) >= HELD_EVIDENCE))
+        {
+            self.swallowed_lock = None;
+        }
         if self.ptt_suppressed && ptt.is_some() {
             ptt = None;
             self.ptt_suppressed = false;
@@ -157,8 +216,16 @@ impl ShortcutTracker {
             meeting.resync_released(&mut physical, now);
         }
         if let Some(paste) = &mut self.paste_last {
-            if self.paste_pending && paste.resync_held_members(physical, now) {
+            if (self.paste_pending || paste.is_engaged())
+                && paste.resync_held_members(
+                    |member| {
+                        self.swallowed_lock.is_some_and(|(k, _)| k == member) || physical(member)
+                    },
+                    now,
+                )
+            {
                 self.paste_pending = false;
+                self.swallowed_trigger = None;
             }
         }
         ptt.map(ShortcutEvent::Dictation)
@@ -184,6 +251,10 @@ impl ShortcutTracker {
         self.ptt.is_engaged()
             || self.meeting.as_ref().is_some_and(ChordTracker::is_engaged)
             || self.paste_pending
+            || self
+                .paste_last
+                .as_ref()
+                .is_some_and(ChordTracker::is_engaged)
     }
 
     // Windows-only: the Linux hook cannot swallow a key without grabbing the
@@ -191,10 +262,7 @@ impl ShortcutTracker {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn swallow(&self, key: PttKeyCode, down: bool, injected: bool) -> bool {
         self.ptt.swallow(key, down, injected)
-            || self
-                .paste_last
-                .as_ref()
-                .is_some_and(|p| p.swallow(key, down, injected))
+            || (down && !injected && self.swallowed_trigger.is_some_and(|(k, _)| k == key))
     }
 }
 
@@ -474,6 +542,146 @@ mod tests {
         assert!(!t.swallow(K::V, true, false));
         assert!(press(&mut t, K::V, false).is_empty());
         assert_eq!(press(&mut t, K::LAlt, false), [ShortcutEvent::PasteLast]);
+        assert!(!t.engaged());
+    }
+
+    #[test]
+    fn unrelated_paste_cannot_interrupt_or_outlive_dictation() {
+        for paste in ["LAlt+V", "LCtrl+F10"] {
+            let mut t = tracker_with_paste("LCtrl+LWin", paste);
+            let keys = PttChord::parse(paste).unwrap();
+            press(&mut t, K::LCtrl, true);
+            assert_eq!(
+                press(&mut t, K::LWin, true),
+                [ShortcutEvent::Dictation(PttEvent::Down)]
+            );
+            for &key in keys.keys() {
+                assert!(press(&mut t, key, true).is_empty());
+                assert!(!t.swallow(key, true, false));
+            }
+            for &key in keys.keys().iter().rev().filter(|&&k| k != K::LCtrl) {
+                assert!(press(&mut t, key, false).is_empty());
+            }
+            assert_eq!(
+                press(&mut t, K::LWin, false),
+                [ShortcutEvent::Dictation(PttEvent::Up)]
+            );
+            assert!(press(&mut t, K::LCtrl, false).is_empty());
+            assert!(!t.engaged());
+        }
+    }
+
+    #[test]
+    fn subsequent_dictation_invalidates_an_older_pending_paste() {
+        let mut t = tracker_with_paste("LCtrl+LWin", "LCtrl+LWin+V");
+        press(&mut t, K::LCtrl, true);
+        press(&mut t, K::LWin, true);
+        assert_eq!(
+            press(&mut t, K::V, true),
+            [ShortcutEvent::Dictation(PttEvent::Cancel)]
+        );
+        press(&mut t, K::V, false);
+        press(&mut t, K::LWin, false);
+        assert_eq!(
+            press(&mut t, K::LWin, true),
+            [ShortcutEvent::Dictation(PttEvent::Down)]
+        );
+        assert_eq!(
+            press(&mut t, K::LWin, false),
+            [ShortcutEvent::Dictation(PttEvent::Up)]
+        );
+        assert!(press(&mut t, K::LCtrl, false).is_empty());
+        assert!(!t.engaged());
+    }
+
+    #[test]
+    fn paste_verification_respects_a_lock_swallowed_by_push_to_talk() {
+        for lock in [K::CapsLock, K::ScrollLock] {
+            let mut t = tracker_with_paste(&format!("LCtrl+{lock}"), &format!("LCtrl+{lock}+V"));
+            press(&mut t, K::LCtrl, true);
+            press(&mut t, lock, true);
+            assert!(t.swallow(lock, true, false));
+            let now = Instant::now();
+            let held = |k| k == K::LCtrl;
+            assert_eq!(
+                t.on_event(K::V, true, false, held, now),
+                [Some(ShortcutEvent::Dictation(PttEvent::Cancel)), None, None]
+            );
+            assert_eq!(t.resync(held, now), None);
+            assert!(press(&mut t, K::V, false).is_empty());
+            assert!(press(&mut t, lock, false).is_empty());
+            assert_eq!(press(&mut t, K::LCtrl, false), [ShortcutEvent::PasteLast]);
+        }
+    }
+
+    #[test]
+    fn watchdog_waits_for_the_swallowed_lock_break_after_ctrl_releases() {
+        for missed in [false, true] {
+            let mut t = tracker_with_paste("LCtrl+CapsLock", "LCtrl+CapsLock+V");
+            for key in [K::LCtrl, K::CapsLock, K::V] {
+                press(&mut t, key, true);
+            }
+            press(&mut t, K::V, false);
+            press(&mut t, K::LCtrl, false);
+            let now = Instant::now();
+            assert_eq!(t.resync(|_| false, now), None);
+            assert!(t.engaged());
+            if missed {
+                assert_eq!(t.resync(|_| false, now + HELD_EVIDENCE), None);
+            } else {
+                assert_eq!(
+                    press(&mut t, K::CapsLock, false),
+                    [ShortcutEvent::PasteLast]
+                );
+            }
+            assert!(!t.engaged());
+        }
+    }
+
+    #[test]
+    fn a_lock_pressed_first_remains_subject_to_stale_key_verification() {
+        let mut t = tracker_with_paste("LCtrl+CapsLock", "LCtrl+CapsLock+V");
+        press(&mut t, K::CapsLock, true);
+        assert!(!t.swallow(K::CapsLock, true, false));
+        press(&mut t, K::LCtrl, true);
+        assert_eq!(
+            t.on_event(K::V, true, false, |k| k == K::LCtrl, Instant::now()),
+            [None; 3]
+        );
+        assert!(!t.swallow(K::V, true, false));
+        assert_eq!(
+            press(&mut t, K::LCtrl, false),
+            [ShortcutEvent::Dictation(PttEvent::Up)]
+        );
+    }
+
+    #[test]
+    fn a_suppressed_paste_trigger_stays_suppressed_until_its_own_release() {
+        let mut t = tracker_with_paste("LCtrl+LWin", "LCtrl+LWin+V");
+        // Exercise Windows' suppression policy in the pure tracker on every host.
+        let chord = PttChord::parse("LCtrl+LWin+V").unwrap();
+        let index = swallowable_paste_trigger(&chord);
+        t.paste_last = Some(ChordTracker::with_swallowed_index(chord, index));
+        for key in [K::LCtrl, K::LWin, K::V] {
+            press(&mut t, key, true);
+        }
+        assert!(t.swallow(K::V, true, false));
+        assert!(press(&mut t, K::LWin, false).is_empty());
+        assert!(press(&mut t, K::V, true).is_empty());
+        assert!(t.swallow(K::V, true, false));
+        assert!(!t.swallow(K::V, true, true));
+        assert!(!t.swallow(K::V, false, false));
+        assert!(press(&mut t, K::V, false).is_empty());
+        assert!(press(&mut t, K::V, true).is_empty());
+        assert!(
+            !t.swallow(K::V, true, false),
+            "a new Ctrl+V must pass through"
+        );
+        press(&mut t, K::V, false);
+        assert!(
+            press(&mut t, K::LCtrl, false).is_empty(),
+            "do not paste a second payload"
+        );
         assert!(!t.engaged());
     }
 

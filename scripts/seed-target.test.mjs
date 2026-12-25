@@ -14,7 +14,10 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitFixtureEnv } from "./git-fixture-env.mjs";
 
+const env = gitFixtureEnv();
+delete env.CARGO_TARGET_DIR;
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, "seed-target.sh");
 // Next to the script, not in tmpdir(): /tmp is tmpfs on the machines this is for.
@@ -23,8 +26,8 @@ process.on("exit", () => rmSync(base, { recursive: true, force: true }));
 
 function supported() {
   writeFileSync(join(base, "a"), "x");
-  const cp = spawnSync("cp", ["--reflink=always", join(base, "a"), join(base, "b")]);
-  return cp.status === 0 && spawnSync("flock", ["--version"]).status === 0 && spawnSync("rustc", ["-V"]).status === 0;
+  const cp = spawnSync("cp", ["--reflink=always", join(base, "a"), join(base, "b")], { env });
+  return cp.status === 0 && spawnSync("flock", ["--version"], { env }).status === 0 && spawnSync("rustc", ["-V"], { env }).status === 0;
 }
 const skip = supported() ? false : "needs flock, rustc and a reflink filesystem";
 
@@ -32,10 +35,10 @@ let n = 0;
 function checkout() {
   const root = join(base, `checkout-${n++}`);
   mkdirSync(join(root, "crates", "hark-app"), { recursive: true });
-  execFileSync("git", ["init", "-q", root]);
+  execFileSync("git", ["init", "-q", root], { env });
   return root;
 }
-function fill(target, units, rustc = execFileSync("rustc", ["-V"], { encoding: "utf8" }).trim()) {
+function fill(target, units, rustc = execFileSync("rustc", ["-V"], { encoding: "utf8", env }).trim()) {
   for (const u of units) {
     mkdirSync(join(target, "debug", "build", u), { recursive: true });
     writeFileSync(join(target, "debug", "build", u, "lib"), u);
@@ -44,9 +47,7 @@ function fill(target, units, rustc = execFileSync("rustc", ["-V"], { encoding: "
   writeFileSync(join(target, ".rustc_info.json"), JSON.stringify({ v: rustc }));
 }
 function seed(root, donor) {
-  const env = { ...process.env, HARK_SEED_DIR: donor };
-  delete env.CARGO_TARGET_DIR;
-  return spawnSync("bash", [SCRIPT, root], { encoding: "utf8", env });
+  return spawnSync("bash", [SCRIPT, root], { cwd: root, encoding: "utf8", env: { ...env, HARK_SEED_DIR: donor } });
 }
 const built = (root) => {
   const dir = join(root, "target", "debug", "build");
@@ -83,7 +84,7 @@ test("a donor that is mid-build is not used", { skip }, async () => {
   const root = checkout();
   const donor = join(base, "donor-busy");
   fill(donor, ["serde"]);
-  const cargo = spawn("flock", ["--no-fork", "-x", join(donor, "debug", ".cargo-build-lock"), "sh", "-c", "echo held; exec sleep 30"]);
+  const cargo = spawn("flock", ["--no-fork", "-x", join(donor, "debug", ".cargo-build-lock"), "sh", "-c", "echo held; exec sleep 30"], { env });
   await new Promise((resolve) => cargo.stdout.once("data", resolve));
   try {
     assert.equal(seed(root, donor).status, 0);

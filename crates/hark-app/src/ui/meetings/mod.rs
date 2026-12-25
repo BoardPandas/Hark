@@ -56,6 +56,26 @@ pub struct MeetingsPage {
 }
 
 impl MeetingsPage {
+    /// A save dialog or encoder may outlive the page that started it.
+    /// The app polls it even while Settings or another page is open.
+    pub(crate) fn poll_exports(&mut self) {
+        self.detail.sharing.poll(self.selected.as_deref());
+    }
+
+    pub(crate) fn restart_blocker(&self) -> Option<&'static str> {
+        if self.detail.sharing.is_running() {
+            return Some("Wait for meeting sharing to finish before restarting.");
+        }
+        // Back or deletion closes the editor. Switching pages keeps it open.
+        self.selected.as_ref()?;
+        if self.detail.sharing.editing_excerpt() {
+            return Some("Save or cancel the excerpt in Meetings before restarting.");
+        }
+        self.detail
+            .has_unsaved_edits()
+            .then_some("Finish editing the meeting before restarting.")
+    }
+
     pub fn new() -> Self {
         MeetingsPage {
             search: String::new(),
@@ -222,17 +242,14 @@ impl MeetingsPage {
                 self.live_pane.show(ui, id, lines);
             }
         });
-        if !meetings.finishing().is_empty() {
+        let finishing = meetings.finishing().len();
+        if finishing > 0 {
             ui.add_space(theme::GAP);
             ui.horizontal(|ui| {
                 ui.label(
                     theme::icon_text(theme::icons::SPINNER).color(theme::accent(ui.visuals())),
                 );
-                ui.label(
-                    RichText::new("Finishing the last meeting: speaker labels, notes, archive.")
-                        .small()
-                        .weak(),
-                );
+                ui.label(RichText::new(processing_line(finishing)).small().weak());
             });
         }
         if !meetings.notices().is_empty() {
@@ -363,13 +380,16 @@ impl MeetingsPage {
             let recording =
                 matches!(meetings.status(), MeetingStatus::Recording { id, .. } if *id == m.id);
             let finishing = meetings.finishing().contains(&m.id);
-            let response = theme::card(ui, |ui| {
+            let card = theme::card(ui, |ui| {
                 ui.label(RichText::new(title_of(m)).strong());
                 widgets::caption(ui, meta_line(m, &self.tz, recording, finishing));
-            })
-            .response
-            .interact(egui::Sense::click());
-            if response.clicked() {
+            });
+            // A search can replace this row between pointer down and up.
+            let id = ui.make_persistent_id(("meeting-card", &m.id));
+            if ui
+                .interact(card.response.rect, id, egui::Sense::click())
+                .clicked()
+            {
                 self.selected = Some(m.id.clone());
             }
             ui.add_space(theme::GAP);
@@ -422,6 +442,11 @@ fn title_of(m: &MeetingSummary) -> String {
     }
 }
 
+// Finishing includes re-runs of older recordings as well as new calls.
+fn processing_line(count: usize) -> String {
+    format!("Processing {}…", format::plural(count as u64, "meeting"))
+}
+
 fn meta_line(m: &MeetingSummary, tz: &TimeZone, recording: bool, finishing: bool) -> String {
     let when = format::full_timestamp(m.started_ms, tz);
     let state = if recording {
@@ -434,13 +459,13 @@ fn meta_line(m: &MeetingSummary, tz: &TimeZone, recording: bool, finishing: bool
             None => String::new(),
         }
     };
-    let lines = format!(" · {} lines", m.segment_count);
+    let lines = format::plural(m.segment_count as u64, "line");
     let audio = if m.audio_evicted_ms.is_some() {
         " · audio removed"
     } else {
         ""
     };
-    format!("{when}{state}{lines}{audio}")
+    format!("{when}{state} · {lines}{audio}")
 }
 
 /// "14:30" in the user's zone (also the tray's "since" time).

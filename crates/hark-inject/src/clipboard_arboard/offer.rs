@@ -13,6 +13,11 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, CreateWindowAux, WindowClass};
 use x11rb::protocol::Event;
 
+// Data control has no selection owner ID. wl-clipboard-rs offers the usual
+// plain text targets alongside this parameterized MIME type. A fresh copy
+// of the same text by another app normally lacks the extra target.
+pub(super) const TEMPORARY_TEXT: &str = "text/plain;charset=utf-8;x-hark=temporary";
+
 #[derive(PartialEq, Eq)]
 pub(super) struct Offer {
     // Wayland data-control exposes MIME types but no selection owner ID.
@@ -26,8 +31,14 @@ fn plain(format: &str) -> bool {
 }
 
 impl Offer {
+    pub(super) fn supported_formats(&self) -> impl Iterator<Item = &str> {
+        self.formats
+            .iter()
+            .map(String::as_str)
+            .filter(|s| plain(s) || matches!(*s, "text/html" | "text/uri-list"))
+    }
+
     pub(super) fn capturable(&self) -> bool {
-        let mut supported = false;
         for format in &self.formats {
             if format
                 .get(..6)
@@ -36,26 +47,46 @@ impl Offer {
             {
                 return false;
             }
-            supported |= plain(format) || matches!(format.as_str(), "text/html" | "text/uri-list");
         }
-        supported
+        self.supported_formats().next().is_some()
     }
 
     pub(super) fn plain_text_only(&self) -> bool {
         self.formats.iter().any(|s| plain(s))
-            && self
-                .formats
-                .iter()
-                .all(|s| plain(s) || matches!(s.as_str(), "TARGETS" | "SAVE_TARGETS"))
+            && self.formats.iter().all(|s| {
+                plain(s) || matches!(s.as_str(), "TARGETS" | "SAVE_TARGETS" | TEMPORARY_TEXT)
+            })
+    }
+
+    pub(super) fn matches_temporary(&self, verified: Option<&Self>) -> bool {
+        self.plain_text_only()
+            && (self.owner.is_some() || self.formats.contains(TEMPORARY_TEXT))
+            && verified.is_none_or(|prior| prior == self)
     }
 }
 
-// arboard reads one unspecified seat but writes and clears every seat. Even
+// wl-clipboard-rs reads one unspecified seat but writes and clears every seat. Even
 // an empty clipboard is safe to replace only on the same single seat.
 #[derive(Default)]
-pub(super) struct WaylandSeat(Option<u32>);
+pub(super) struct WaylandSeat {
+    id: Option<u32>,
+    data_control: Option<bool>,
+}
 
 impl WaylandSeat {
+    pub(super) fn uses_data_control(&self) -> bool {
+        self.data_control == Some(true)
+    }
+
+    fn select(&mut self, native: bool) -> Result<(), BackendError> {
+        if *self.data_control.get_or_insert(native) != native {
+            return Err(BackendError::Other(
+                "clipboard backend changed during paste".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn check(&mut self) -> Result<(), BackendError> {
         let unavailable = || BackendError::Other("cannot inspect Wayland seats".into());
         let conn = WaylandConnection::connect_to_env().map_err(|_| unavailable())?;
@@ -67,7 +98,7 @@ impl WaylandSeat {
         let mut seats = globals.iter().filter(|g| g.interface == "wl_seat");
         if let (Some(seat), None) = (seats.next(), seats.next()) {
             // wl-clipboard-rs binds wl_seat version 2.
-            if seat.version >= 2 && *self.0.get_or_insert(seat.name) == seat.name {
+            if seat.version >= 2 && *self.id.get_or_insert(seat.name) == seat.name {
                 return Ok(());
             }
         }
@@ -98,12 +129,16 @@ pub(super) fn current(seat: &mut WaylandSeat) -> Result<Option<Offer>, BackendEr
         seat.check()?;
         match paste::get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
             Ok(formats) => {
+                seat.select(true)?;
                 return Ok(Some(Offer {
                     owner: None,
                     formats,
-                }))
+                }));
             }
-            Err(paste::Error::ClipboardEmpty) => return Ok(None),
+            Err(paste::Error::ClipboardEmpty) => {
+                seat.select(true)?;
+                return Ok(None);
+            }
             Err(paste::Error::MissingProtocol { .. }) => {}
             Err(_) => {
                 return Err(BackendError::Other(
@@ -112,6 +147,7 @@ pub(super) fn current(seat: &mut WaylandSeat) -> Result<Option<Offer>, BackendEr
             }
         }
     }
+    seat.select(false)?;
     x11_offer().map_err(|_| BackendError::Other("cannot inspect X11 clipboard".into()))
 }
 
@@ -173,6 +209,9 @@ fn x11_offer() -> Result<Option<Offer>, Box<dyn std::error::Error>> {
     for name in names {
         formats.insert(String::from_utf8(name.reply()?.name)?);
     }
+    if conn.get_selection_owner(clipboard)?.reply()?.owner != owner {
+        return Err("clipboard owner changed while reading TARGETS".into());
+    }
     Ok(Some(Offer {
         owner: Some(owner),
         formats,
@@ -209,6 +248,31 @@ mod tests {
         Offer {
             owner: None,
             formats: targets.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn same_text_under_a_new_owner_or_missing_the_wayland_marker_is_a_new_copy() {
+        let ours = offered(&["text/plain", "UTF8_STRING", TEMPORARY_TEXT]);
+        assert!(ours.matches_temporary(None));
+        assert!(ours.matches_temporary(Some(&ours)));
+        assert!(!offered(&["text/plain", "UTF8_STRING"]).matches_temporary(None));
+        assert!(!offered(&["text/plain", TEMPORARY_TEXT, "image/png"]).matches_temporary(None));
+        let mut x11 = offered(&["UTF8_STRING", "TARGETS", "SAVE_TARGETS"]);
+        x11.owner = Some(17);
+        assert!(x11.matches_temporary(Some(&x11)));
+        let mut other = offered(&["UTF8_STRING", "TARGETS", "SAVE_TARGETS"]);
+        other.owner = Some(18);
+        assert!(!other.matches_temporary(Some(&x11)));
+    }
+
+    #[test]
+    fn an_empty_selection_cannot_switch_protocols_during_a_paste() {
+        for initial in [false, true] {
+            let mut seat = WaylandSeat::default();
+            seat.select(initial).unwrap();
+            assert_eq!(seat.uses_data_control(), initial);
+            assert!(seat.select(!initial).is_err());
         }
     }
 

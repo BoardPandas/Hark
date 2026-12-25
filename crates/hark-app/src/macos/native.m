@@ -1,7 +1,37 @@
 #import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import <CoreServices/CoreServices.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
+// winit owns NSApp.delegate. Listen only for the reopen Apple event, never
+// an ordinary focus change (e.g. activating the tray or an overlay).
+static void (*hark_reopen_callback)(void);
+
+@interface HarkReopen : NSObject
+@end
+
+@implementation HarkReopen
++ (void)reopen:(NSAppleEventDescriptor *)event withReplyEvent:(NSAppleEventDescriptor *)reply {
+    (void)event;
+    (void)reply;
+    if (hark_reopen_callback) hark_reopen_callback();
+}
+@end
+
+void hark_listen_for_reopen(void (*callback)(void)) {
+    NSCAssert([NSThread isMainThread], @"AppKit requires the main thread");
+    NSAppleEventManager *manager = [NSAppleEventManager sharedAppleEventManager];
+    hark_reopen_callback = callback;
+    if (callback) {
+        [manager setEventHandler:[HarkReopen class]
+                     andSelector:@selector(reopen:withReplyEvent:)
+                   forEventClass:kCoreEventClass
+                      andEventID:kAEReopenApplication];
+    } else {
+        [manager removeEventHandlerForEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+    }
+}
 
 // Status checks do not trigger TCC prompts. Requests only follow a UI action.
 int hark_microphone_status(void) {

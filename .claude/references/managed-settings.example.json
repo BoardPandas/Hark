@@ -63,7 +63,7 @@
   "sandbox": {
     "enabled": true,
     "network": {
-      "allowUnixSockets": false,
+      "allowUnixSockets": [],
       "allowLocalBinding": false,
       "allowedDomains": [
         "registry.npmjs.org",
@@ -76,20 +76,7 @@
     }
   },
 
-  "//credentials": "Strip credential material from the environment handed to spawned processes. Without this, a token in the parent shell is inherited by every command the agent runs.",
-  "credentials": {
-    "stripFromEnv": [
-      "AWS_ACCESS_KEY_ID",
-      "AWS_SECRET_ACCESS_KEY",
-      "AWS_SESSION_TOKEN",
-      "AZURE_CLIENT_SECRET",
-      "GOOGLE_APPLICATION_CREDENTIALS",
-      "GITHUB_TOKEN",
-      "GH_TOKEN",
-      "NPM_TOKEN",
-      "DATABASE_URL"
-    ]
-  },
+  "//credentials": "Start Claude Code with a restricted environment. Remove unrelated credentials in the launcher before starting the process. File access rules cannot remove secrets already inherited from the parent shell.",
 
   "//allowManagedHooksOnly": "Only hooks defined in this managed file run. A developer cannot add a hook that bypasses an approval gate, and cannot disable one with disableAllHooks in their settings.local.json. Turning this on means the team's own hooks in .claude/settings.json stop running -- so either re-declare the ones you want here, or leave this false. It is the single most commonly misconfigured key in this file.",
   "allowManagedHooksOnly": false,

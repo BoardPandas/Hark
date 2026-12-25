@@ -215,6 +215,8 @@ pub(crate) struct Outcome {
 /// The two things the policy can call. Abstracted so the policy is testable
 /// without a network or a 670 MB model on disk.
 pub(crate) trait Transcriber {
+    /// Retirement while waiting for one engine must not start the other.
+    fn is_cancelled(&self) -> bool;
     /// Cloud attempt, retries included. `None` when this mode never calls the
     /// cloud (primary), so the policy cannot accidentally reach for it.
     fn cloud(&mut self) -> Option<Result<Transcript, SttError>>;
@@ -267,6 +269,7 @@ pub(crate) fn transcribe(
                     source: Source::LocalFallback,
                 })
             }
+            Err(e) if t.is_cancelled() => return Err(local_as_stt_error(e)),
             Err(e) => log::warn!("on-device decode failed ({e}); replaying to the cloud"),
         }
         return t
@@ -293,7 +296,7 @@ pub(crate) fn transcribe(
         Err(e) => e,
     };
 
-    if mode != LocalMode::Fallback || !local_ready {
+    if mode != LocalMode::Fallback || !local_ready || t.is_cancelled() {
         return Err(cloud_err);
     }
 
@@ -303,6 +306,7 @@ pub(crate) fn transcribe(
             transcript,
             source: Source::LocalFallback,
         }),
+        Err(_) if t.is_cancelled() => Err(cloud_err),
         Err(local_err) => {
             log::error!("on-device fallback also failed: {local_err}");
             Err(cloud_err)
@@ -339,6 +343,7 @@ mod tests {
         local: Vec<Result<Transcript, LocalSttError>>,
         cloud_calls: u32,
         local_calls: u32,
+        cancel_after_cloud: bool,
     }
 
     impl Fake {
@@ -348,6 +353,7 @@ mod tests {
                 local: Vec::new(),
                 cloud_calls: 0,
                 local_calls: 0,
+                cancel_after_cloud: false,
             }
         }
         fn cloud_ok(mut self, text: &str) -> Self {
@@ -396,6 +402,10 @@ mod tests {
     }
 
     impl Transcriber for Fake {
+        fn is_cancelled(&self) -> bool {
+            self.cancel_after_cloud && self.cloud_calls > 0
+        }
+
         fn cloud(&mut self) -> Option<Result<Transcript, SttError>> {
             let script = self.cloud.as_mut()?;
             self.cloud_calls += 1;
@@ -468,6 +478,15 @@ mod tests {
         let (text, source) = text_of(transcribe(LocalMode::Fallback, true, false, &mut f));
         assert_eq!(text, "rescued");
         assert_eq!(source, Source::LocalFallback);
+    }
+
+    #[test]
+    fn retired_cloud_request_skips_even_a_ready_backup() {
+        let mut f = Fake::new().cloud_err(timeout()).local_ok("unused");
+        f.cancel_after_cloud = true;
+        let outcome = transcribe(LocalMode::Fallback, true, false, &mut f);
+        assert_eq!(f.local_calls, 0);
+        assert!(outcome.is_err());
     }
 
     #[test]

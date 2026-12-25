@@ -79,6 +79,14 @@ pub struct PipelineController {
     handle: Option<PipelineHandle>,
     meeting_toggles: Option<Receiver<()>>,
     events: Option<Receiver<PipelineEvent>>,
+    // A paste admitted before stop may outlive the bounded worker join,
+    // and its event pump can still be forwarding the terminal record.
+    retired: Vec<(u64, Receiver<PipelineEvent>)>,
+    run: u64,
+    recovery_run: u64,
+    /// Saved vocabulary changed while this worker was active. Coalesce edits
+    /// and always read the app's committed settings when it can be replaced.
+    refresh_pending: bool,
     status: PipelineStatus,
     /// Successful dictations this app session (survives restarts; the Get
     /// Started card retires on the first one).
@@ -118,6 +126,10 @@ impl PipelineController {
             handle: None,
             meeting_toggles: None,
             events: None,
+            retired: Vec::new(),
+            run: 0,
+            recovery_run: 0,
+            refresh_pending: false,
             status: PipelineStatus::Stopped {
                 detail: "Not started".to_string(),
                 key_issue: None,
@@ -151,6 +163,83 @@ impl PipelineController {
 
     pub fn is_running(&self) -> bool {
         self.handle.is_some()
+    }
+
+    fn in_progress(&self) -> bool {
+        matches!(
+            self.status,
+            PipelineStatus::Recording | PipelineStatus::Processing | PipelineStatus::LoadingModel
+        )
+    }
+
+    pub fn restart_blocker(&self) -> Option<&'static str> {
+        if !self.retired.is_empty()
+            || self
+                .handle
+                .as_ref()
+                .is_some_and(PipelineHandle::has_active_cycle)
+            || self.in_progress()
+        {
+            Some("Wait for dictation to finish before restarting.")
+        } else if self.recovery.has_pending()
+            || self
+                .handle
+                .as_ref()
+                .is_some_and(PipelineHandle::has_held_clip)
+        {
+            Some("Resolve the pending dictation in History before restarting.")
+        } else {
+            None
+        }
+    }
+
+    /// Reserve idle input only when the caller is committed to dropping
+    /// this run. A hold admitted since the last UI poll wins instead.
+    #[must_use]
+    pub fn try_retire_if_idle(&self) -> bool {
+        self.handle
+            .as_ref()
+            .is_none_or(PipelineHandle::try_retire_if_idle)
+    }
+
+    /// Vocabulary is baked into a worker at startup. Its replacement must
+    /// wait for a dictation or a retry without delaying the settings save.
+    pub fn request_refresh(&mut self, ctx: &egui::Context) {
+        self.refresh_pending = true;
+        ctx.request_repaint();
+    }
+
+    /// Called after draining events, including while the window is hidden.
+    pub fn apply_pending_refresh(&mut self, saved: &Settings, ctx: &egui::Context) {
+        if self.take_refresh(saved, ctx) {
+            self.start(saved, ctx);
+        }
+    }
+
+    fn take_refresh(&mut self, saved: &Settings, ctx: &egui::Context) -> bool {
+        if !self.refresh_pending
+            || self.in_progress()
+            || matches!(
+                self.recovery.snapshot(),
+                Some(recovery::Undelivered::Audio { .. })
+            )
+        {
+            return false;
+        }
+        // A disk write can fail even for valid in-memory edits. Never retire
+        // a working pipeline for a configuration that failed validation.
+        if saved.validate().is_err() {
+            self.refresh_pending = false;
+            return false;
+        }
+        if !self.try_retire_if_idle() {
+            // A terminal event can beat the worker's release of its cycle,
+            // and Dismiss has no reply. Retry only during that handoff.
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return false;
+        }
+        self.refresh_pending = false;
+        true
     }
 
     /// The live mic-level meter, or `None` while the pipeline is stopped.
@@ -203,7 +292,7 @@ impl PipelineController {
                 // suppressing its lock key. The meeting chord always observes.
                 settings.hotkey.swallow_lock_keys && self.handle.is_some(),
                 meeting,
-                paste_last,
+                paste_last.filter(|_| self.handle.is_some()),
                 shortcut_tx,
             )
             .map_err(|e| e.to_string())?,
@@ -292,6 +381,7 @@ impl PipelineController {
     /// Drop the handle; its Drop stops hook -> worker -> capture in order.
     /// The worker's sender drops with it, which ends the repaint pump.
     pub fn stop(&mut self) {
+        self.refresh_pending = false;
         if let Some(feedback) = self.feedback.take() {
             feedback.disable();
         }
@@ -299,8 +389,17 @@ impl PipelineController {
         // closes. A meeting lane can never keep dictation shutdown waiting.
         self.listener = None;
         self.meeting_toggles = None;
-        self.handle = None;
-        self.events = None;
+        let seed = self.handle.take().map(PipelineHandle::stop_and_last_text);
+        self.drain_events();
+        if let Some(seed) = seed {
+            // The worker knows about pastes that have not reached the pump
+            // yet, and about an explicit clear that overtook a queued event.
+            self.last_text = seed;
+        }
+        if let Some(events) = self.events.take() {
+            self.retired.push((self.run, events));
+            self.run += 1;
+        }
         self.level = None;
         self.recording = None;
         self.shortcut_warning = None;
@@ -328,6 +427,7 @@ impl PipelineController {
     /// blocks: `try_recv` only. An `Errored` status is naturally sticky: it
     /// stands until the next event (the next dictation) replaces it.
     pub fn drain_events(&mut self) {
+        self.drain_retired();
         self.forward_recovery_request();
         let Some(rx) = &self.events else { return };
         while let Ok(event) = rx.try_recv() {
@@ -345,6 +445,14 @@ impl PipelineController {
                 }
                 _ => {}
             }
+            if matches!(
+                event,
+                PipelineEvent::ClipHeld { held: true }
+                    | PipelineEvent::NotPasted { .. }
+                    | PipelineEvent::Recovered(_)
+            ) {
+                self.recovery_run = self.run;
+            }
             self.recovery.observe(&event);
             if let PipelineEvent::ShortcutIntercepted { key } = &event {
                 self.shortcut_warning = Some(key.clone());
@@ -361,6 +469,26 @@ impl PipelineController {
             }
             self.status = next;
         }
+    }
+
+    /// Count deliveries and retain undelivered words even with history off.
+    /// Old status, held audio and shortcut warnings belong to a dead worker,
+    /// and a newer recovery banner (even if dismissed) takes precedence.
+    fn drain_retired(&mut self) {
+        self.retired.retain(|(run, rx)| loop {
+            match rx.try_recv() {
+                Ok(PipelineEvent::Injected(_)) => self.injected += 1,
+                Ok(event @ (PipelineEvent::NotPasted { .. } | PipelineEvent::Recovered(_)))
+                    if *run >= self.recovery_run =>
+                {
+                    self.recovery_run = *run;
+                    self.recovery.observe(&event);
+                }
+                Ok(_) => {}
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(mpsc::TryRecvError::Disconnected) => return false,
+            }
+        });
     }
 
     /// Pass the History banner's click to the pipeline. The page cannot reach
@@ -386,8 +514,8 @@ impl PipelineController {
 /// converted a Groq table (which may name a proxy instead). A condition, not a
 /// once-only step: the file is already v7 when this runs, so a keychain that
 /// failed on the migrating launch would otherwise leave the key stranded under
-/// `groq`. The copy fills only an empty slot from a stored key, so asking on a
-/// later launch costs one or two keychain reads and changes nothing once done.
+/// `groq`. The keychain skips occupied slots and remembers explicit removals
+/// separately from a failed first copy.
 ///
 /// Called from `load_settings`, once at startup and before the first pipeline
 /// start resolves the key; never per frame. Never overwrites a stored key,
@@ -420,7 +548,7 @@ fn carry_key_with(
              copied over it; store the right key in Settings if dictation reports it rejected"
         ),
         Ok(CopyOutcome::SourceMissing) if just_migrated => {
-            log::info!("config migration: no \"{from}\" key stored, nothing to copy")
+            log::info!("config migration: no eligible \"{from}\" key to copy")
         }
         // A later launch: carried already, or there was never a key to carry.
         Ok(CopyOutcome::DestinationOccupied | CopyOutcome::SourceMissing) => {
@@ -529,20 +657,16 @@ fn next_status(event: PipelineEvent) -> Option<PipelineStatus> {
             FailStage::GatedTooQuiet => PipelineStatus::Hint {
                 detail: "Didn't catch that. Check your microphone.".to_string(),
             },
-            // The pipeline keeps this clip in memory, so the footer can say
-            // where to go; the key check reads the error, not the pointer.
-            FailStage::Transcribe => PipelineStatus::Errored {
-                key_related: detail.to_ascii_lowercase().contains("key"),
+            // Both failures retain the clip. Only a rejected credential
+            // should offer the Settings shortcut and change the tray icon.
+            FailStage::Transcribe | FailStage::TranscribeKey => PipelineStatus::Errored {
+                key_related: stage == FailStage::TranscribeKey,
                 detail: format!("{}. Try again from History.", detail.trim_end_matches('.')),
             },
-            FailStage::Audio | FailStage::Inject | FailStage::Internal => {
-                PipelineStatus::Errored {
-                    // Crude but effective: auth errors say "check your API
-                    // key", keychain errors name the keychain.
-                    key_related: detail.to_ascii_lowercase().contains("key"),
-                    detail,
-                }
-            }
+            FailStage::Audio | FailStage::Inject | FailStage::Internal => PipelineStatus::Errored {
+                key_related: false,
+                detail,
+            },
         },
     })
 }
@@ -577,7 +701,7 @@ fn storage_command(event: &PipelineEvent, policy: &RecordPolicy) -> Option<Stora
 /// (unbounded channels), so the UI lane never waits on storage or vice
 /// versa. The injection already happened before the event was emitted, so a
 /// DB write can never precede it (CP4 acceptance). Exits when the pipeline
-/// drops its sender or the UI drops its receiver; zero idle cost either way.
+/// drops its sender. Keep draining to storage even if the UI exits first.
 fn spawn_repaint_pump(
     rx: Receiver<PipelineEvent>,
     ctx: egui::Context,
@@ -598,11 +722,12 @@ fn spawn_repaint_pump(
                         let _ = storage_tx.send(cmd);
                     }
                 }
-                if tx.send(event).is_err() {
-                    break;
+                if tx.send(event).is_ok() {
+                    crate::app::wake_ui(&ctx);
                 }
-                crate::app::wake_ui(&ctx);
             }
+            drop(tx);
+            crate::app::wake_ui(&ctx);
         })
         .expect("spawning the event pump thread cannot fail");
     ui_rx

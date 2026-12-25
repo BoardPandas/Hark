@@ -137,6 +137,10 @@ fn a_failed_transcription_holds_exactly_one_clip_in_memory() {
     dictate_once(&mut rig.worker, |_, _| panic!("nothing to inject"));
 
     let held = rig.worker.held.as_ref().expect("the clip is kept");
+    assert!(
+        !rig.worker.control.try_retire_if_idle(),
+        "before UI event delivery"
+    );
     assert_eq!(held.samples.len(), 16_000, "one second at 16 kHz");
     assert_eq!(held.audio_ms, 1_000);
     let events = drain(&rig.events);
@@ -144,7 +148,7 @@ fn a_failed_transcription_holds_exactly_one_clip_in_memory() {
         events[..],
         [
             PipelineEvent::Failed {
-                stage: FailStage::Transcribe,
+                stage: FailStage::TranscribeKey,
                 ..
             },
             PipelineEvent::ClipHeld { held: true },
@@ -154,6 +158,23 @@ fn a_failed_transcription_holds_exactly_one_clip_in_memory() {
     // A second failure replaces the first: never more than one.
     dictate_once(&mut rig.worker, |_, _| panic!("nothing to inject"));
     assert!(rig.worker.held.is_some());
+}
+
+#[test]
+fn worker_shutdown_releases_the_held_clip() {
+    for cancelled in [false, true] {
+        let mut rig = rig(vec![auth_failure()]);
+        dictate_once(&mut rig.worker, |_, _| panic!("nothing to inject"));
+        let control = rig.worker.control.clone();
+        assert!(control.has_held_clip());
+        if cancelled {
+            control.cancel();
+        }
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        run(rig.worker, rx);
+        assert!(!control.has_held_clip());
+    }
 }
 
 #[test]
@@ -189,6 +210,7 @@ fn a_later_successful_dictation_drops_the_held_clip() {
     assert!(rig.worker.held.is_none());
     let events = drain(&rig.events);
     assert_eq!(held_flags(&events), [false], "the UI is told it is gone");
+    assert!(rig.worker.control.try_retire_if_idle());
 }
 
 #[test]
@@ -200,6 +222,7 @@ fn a_later_dictation_whose_paste_fails_still_drops_the_held_clip() {
         Err(hark_inject::InjectError::Typing("no focus".into()))
     });
     assert!(rig.worker.held.is_none());
+    assert!(rig.worker.control.try_retire_if_idle());
 }
 
 #[test]
@@ -224,6 +247,7 @@ fn a_successful_retry_delivers_an_unpasted_record_and_spends_the_clip() {
     assert_eq!(record.final_text, "recovered words");
     assert_eq!(record.audio_ms, 1_000);
     assert!(rig.worker.held.is_none(), "a recovered clip is spent");
+    assert!(!rig.worker.control.has_held_clip());
     assert!(
         rig.worker.control.start_cycle(),
         "the retry released the cycle it took"
@@ -245,7 +269,7 @@ fn a_failed_retry_keeps_the_clip_and_reports_the_failure() {
         [
             PipelineEvent::Processing,
             PipelineEvent::Failed {
-                stage: FailStage::Transcribe,
+                stage: FailStage::TranscribeKey,
                 ..
             },
             PipelineEvent::ClipHeld { held: true },
@@ -253,6 +277,7 @@ fn a_failed_retry_keeps_the_clip_and_reports_the_failure() {
     ));
     assert_eq!(rig.provider_calls.load(Ordering::Relaxed), 2);
     // And it can be tried again.
+    assert!(!rig.worker.control.try_retire_if_idle());
     assert!(rig.worker.control.start_cycle());
 }
 
@@ -308,6 +333,7 @@ fn a_retry_is_declined_unless_the_pipeline_is_idle() {
         "no request was made for either declined retry"
     );
     assert!(rig.worker.held.is_some(), "declining keeps the clip");
+    assert!(rig.worker.control.has_held_clip());
     assert_eq!(held_flags(&drain(&rig.events)), [true, true]);
 }
 
@@ -326,7 +352,7 @@ fn dismiss_and_retry_arrive_over_the_worker_input_channel() {
         audio_ms: 1_000,
         foreground_app: None,
     };
-    rig.worker.held = Some(clip());
+    rig.worker.set_held(Some(clip()));
     let control = rig.worker.control.clone();
     let (tx, raw) = mpsc::channel::<crate::DictationInput>();
     let (routed, commands) =
@@ -356,20 +382,35 @@ fn dismiss_and_retry_arrive_over_the_worker_input_channel() {
 #[test]
 fn a_dismissed_clip_cannot_be_retried() {
     let mut rig = rig(vec![]);
-    rig.worker.held = Some(HeldClip {
+    rig.worker.set_held(Some(HeldClip {
         samples: vec![0.25; 16_000],
         audio_ms: 1_000,
         foreground_app: None,
-    });
+    }));
     let control = rig.worker.control.clone();
     let (tx, raw) = mpsc::channel::<crate::DictationInput>();
     let (routed, commands) =
-        crate::input::route(raw, rig.worker.consumer.reader(), control).unwrap();
+        crate::input::route(raw, rig.worker.consumer.reader(), control.clone()).unwrap();
     let events = rig.events;
     let calls = rig.provider_calls.clone();
     let thread = std::thread::spawn(move || run(rig.worker, routed));
 
     commands.send(WorkerInput::DismissHeld).unwrap();
+    // A FIFO barrier proves the dismissal alone released the refresh guard,
+    // before the next retry or worker shutdown could clear it.
+    commands
+        .send(WorkerInput::Edge(crate::input::Edge {
+            event: PttEvent::Intercepted(hark_hotkey::PttKeyCode::LCtrl),
+            at_abs: 0,
+        }))
+        .unwrap();
+    assert!(matches!(
+        events
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap(),
+        PipelineEvent::ShortcutIntercepted { .. }
+    ));
+    assert!(!control.has_held_clip());
     commands.send(WorkerInput::RetryHeld).unwrap();
     assert!(matches!(
         events

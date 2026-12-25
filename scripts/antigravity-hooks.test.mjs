@@ -19,18 +19,30 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { gitFixtureEnv } from "./git-fixture-env.mjs";
 
 const REPO_SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), "..", ".claude", "scripts");
+const env = gitFixtureEnv();
+
+function git(cwd, ...args) {
+  const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
+    cwd, env, encoding: "utf8",
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+}
 
 let tmpBase;
 let isolatedTmp;
 
 before(() => {
-  tmpBase = mkdtempSync(join(tmpdir(), "agy-hooks-test-"));
+  tmpBase = realpathSync(mkdtempSync(join(tmpdir(), "agy-hooks-test-")));
   isolatedTmp = join(tmpBase, "tmp");
   mkdirSync(isolatedTmp, { recursive: true });
 });
@@ -65,18 +77,14 @@ function makeTestRepo() {
   );
   mkdirSync(join(dir, ".agents"), { recursive: true });
 
-  const git = (...args) => {
-    const r = spawnSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: dir, encoding: "utf8" });
-    if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
-  };
-  git("init", "-q", ".");
-  git("config", "user.email", "t@example.com");
-  git("config", "user.name", "t");
+  git(dir, "init", "-q", ".");
+  git(dir, "config", "user.email", "t@example.com");
+  git(dir, "config", "user.name", "t");
   writeFileSync(join(dir, "package.json"), '{\n  "version": "1.0.0"\n}\n');
   writeFileSync(join(dir, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.0.0] - 2026-01-01\n- init\n");
   writeFileSync(join(dir, "app.js"), "export const x = 1;\n");
-  git("add", "-A");
-  git("commit", "-qm", "initial");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-qm", "initial");
   return dir;
 }
 
@@ -88,7 +96,7 @@ function runAdapter(repoDir, event, scriptRel, payload, extraEnv = {}) {
     cwd: join(repoDir, ".agents"),
     input: typeof payload === "string" ? payload : JSON.stringify(payload),
     encoding: "utf8",
-    env: { ...process.env, TMPDIR: isolatedTmp, ...extraEnv },
+    env: { ...env, TMPDIR: isolatedTmp, ...extraEnv },
   });
   assert.equal(r.status, 0, `Antigravity adapter must ALWAYS exit 0 (got ${r.status}): ${r.stderr}`);
   let json;
@@ -151,7 +159,7 @@ describe("_antigravity-hook.sh", () => {
     assert.match(herestring.json.reason, /PowerShell here-string/i);
 
     writeFileSync(join(repo, "app.js"), "export const x = 2;\n");
-    spawnSync("git", ["add", "app.js"], { cwd: repo });
+    git(repo, "add", "app.js");
     const unbumped = runAdapter(repo, "PreToolUse", ".claude/scripts/check-changelog-staged.sh", {
       conversationId: "conv-block-2",
       toolCall: {
@@ -170,7 +178,7 @@ describe("_antigravity-hook.sh", () => {
     const sessionRepo = makeTestRepo();
     const otherRepo = makeTestRepo();
     writeFileSync(join(otherRepo, "app.js"), "export const x = 99;\n");
-    spawnSync("git", ["add", "app.js"], { cwd: otherRepo });
+    git(otherRepo, "add", "app.js");
 
     // Session repo is clean, but top-level `cwd` points at `otherRepo` with unbumped changes.
     const res = runAdapter(sessionRepo, "PreToolUse", ".claude/scripts/check-changelog-staged.sh", {
@@ -183,6 +191,17 @@ describe("_antigravity-hook.sh", () => {
     });
     assert.equal(res.json.decision, "deny");
     assert.match(res.json.reason, /CHANGELOG\.md/);
+  });
+
+  test("PreToolUse distinguishes quoted prose, at-sign subjects and real amend options", () => {
+    const repo = makeTestRepo();
+    const check = (script, CommandLine) => runAdapter(repo, "PreToolUse", `.claude/scripts/${script}.sh`, {
+      toolCall: { name: "run_command", args: { CommandLine } },
+    }).json.decision;
+    assert.equal(check("check-commit-herestring", "git commit -m '@scope: update'"), "allow");
+    assert.equal(check("check-changelog-staged", `echo "don't" && git commit -qm '--amend' && echo 'done'`), "deny");
+    assert.equal(check("check-changelog-staged", "git -c color.ui=false commit --amend --no-edit"), "allow");
+    assert.equal(check("check-changelog-staged", "git commit --amend --no-amend --mess '--amend'"), "deny");
   });
 
   test("PreToolUse and PostToolUse queue write and commit advice for the next invocation", () => {
@@ -219,12 +238,114 @@ describe("_antigravity-hook.sh", () => {
     assert.equal(flushed.json?.injectSteps?.[0]?.ephemeralMessage, undefined);
     const msg = flushed.json?.injectSteps?.[0]?.systemMessage?.systemMessage;
     assert.match(msg, /LL-G GOTCHA CHECK/);
+    assert.match(msg, /kb\/typescript\/llms\.txt/);
+    assert.doesNotMatch(msg, /hookSpecificOutput/);
     assert.match(msg, /KNOWLEDGE BASE CONTRIBUTION CHECK/);
 
     // Subsequent PreInvocation is empty (queue drained atomically)
     const afterFlush = runAdapter(repo, "PreInvocation", "", { conversationId: convId });
     assert.deepEqual(afterFlush.json, {});
   });
+
+  test("PostToolUse formats only resolved files inside a registered checkout, from that checkout", () => {
+    const repo = makeTestRepo();
+    const other = makeTestRepo();
+    const linked = join(tmpBase, "linked tree");
+    git(repo, "worktree", "add", "-q", "--detach", linked);
+    const fakeBin = mkdtempSync(join(tmpBase, "fake-bin-"));
+    const log = join(fakeBin, "format.log");
+    const extra = { PATH: `${fakeBin}:${env.PATH}`, FORMAT_LOG: log };
+    writeFileSync(join(fakeBin, "shfmt"), '#!/bin/sh\npwd -P >> "$FORMAT_LOG"\nprintf "%s\\n" "$2" >> "$FORMAT_LOG"\n', { mode: 0o755 });
+    const target = join(linked, "source.sh");
+    const external = join(other, "source.sh");
+    for (const dir of [linked, other]) {
+      writeFileSync(join(dir, ".editorconfig"), "root = true\n");
+      writeFileSync(join(dir, "source.sh"), "echo test\n");
+    }
+    const format = (Path, cwd = repo) => {
+      rmSync(log, { force: true });
+      runAdapter(repo, "PostToolUse", ".claude/scripts/post-edit-format.sh", {
+        cwd, toolCall: { name: "edit_file", args: { Path } },
+      }, extra);
+      return existsSync(log) ? readFileSync(log, "utf8") : "";
+    };
+    assert.equal(format(target), `${linked}\n${target}\n`);
+    assert.equal(format("source.sh", linked), `${linked}\n${target}\n`);
+    writeFileSync(join(repo, ".editorconfig"), "root = true\n");
+    writeFileSync(join(repo, "source.sh"), "echo main\n");
+    assert.equal(format("source.sh", join(tmpBase, "missing")), "");
+    assert.equal(format(external), "");
+    const link = join(linked, "link.sh");
+    symlinkSync(external, link);
+    assert.equal(format(link), "");
+    // On a host without readlink -f the fallback must not trust a symlink's parent.
+    writeFileSync(join(fakeBin, "readlink"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    assert.equal(format(target), `${linked}\n${target}\n`);
+    assert.equal(format(link), "");
+    // An unrelated checkout now occupies the same registered path.
+    renameSync(linked, join(tmpBase, "moved tree"));
+    renameSync(other, linked);
+    assert.equal(format(target), "");
+  });
+
+  for (const parser of ["node", "python3"]) {
+    function parserEnv() {
+      if (parser === "node") return {};
+      if (spawnSync("python3", ["-c", "print('ok')"], { encoding: "utf8", env }).stdout?.trim() !== "ok") return null;
+      const bin = mkdtempSync(join(tmpBase, "python-fallback-"));
+      writeFileSync(join(bin, "node"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      return { PATH: `${bin}:${env.PATH}` };
+    }
+
+    test(`MCP hooks receive eager and lazy arguments on both tool events with ${parser}`, (t) => {
+      const extra = parserEnv();
+      if (!extra) return t.skip("Python 3 fallback unavailable");
+      const repo = makeTestRepo();
+      const target = ".claude/scripts/capture.sh";
+      const capture = join(repo, "payload.json");
+      writeFileSync(join(repo, target), "cat > payload.json\n");
+      const input = { Path: "one", Arguments: { names: ["π", "two"], values: [false, null, 3] }, text: "x\n\"y\"" };
+      const eager = "mcp_fixture_server_read_item";
+      const lazy = (ToolName, Arguments) => ({ name: "call_mcp_tool", args: { ServerName: "fixture", ToolName, Arguments } });
+      const item = { tool_slug: "demo__read_item", arguments: input };
+      const batch = { tools: [item, item] };
+      for (const event of ["PreToolUse", "PostToolUse"]) {
+        for (const [toolCall, toolName, expected] of [
+          [{ name: eager, args: input }, eager, input],
+          [lazy("read_item", input), "mcp__fixture__read_item", input],
+          [lazy("MULTI_EXECUTE_TOOL", { tools: [item] }), "mcp__fixture__demo__read_item", input],
+          [lazy("MULTI_EXECUTE_TOOL", batch), "mcp__fixture__MULTI_EXECUTE_TOOL", batch],
+        ]) {
+          rmSync(capture, { force: true });
+          runAdapter(repo, event, target, { conversationId: "fixture", toolCall }, extra);
+          const actual = JSON.parse(readFileSync(capture, "utf8"));
+          assert.equal(actual.tool_name, toolName);
+          assert.deepEqual(actual.tool_input, expected);
+        }
+      }
+      rmSync(capture, { force: true });
+      const bad = { toolCall: { name: eager, args: "invalid" } };
+      assert.equal(runAdapter(repo, "PreToolUse", target, bad, extra).json.decision, "deny");
+      assert.match(runAdapter(repo, "PostToolUse", target, bad, extra).stderr, /Cannot read MCP arguments/);
+      assert.equal(existsSync(capture), false);
+    });
+
+    test(`--enforce-deny normalizes absolute dot segments with ${parser}`, (t) => {
+      const repo = makeTestRepo();
+      const extra = parserEnv();
+      if (!extra) return t.skip("Python 3 fallback unavailable");
+      extra.HOME = join(tmpBase, "fixture-home");
+      const check = (Path, cwd) => runAdapter(repo, "PreToolUse", "--enforce-deny", {
+        cwd, toolCall: { name: "read_file", args: { Path } },
+      }, extra).json.decision;
+      // Preserve the dot segments in the tool payload. path.join would remove them.
+      assert.equal(check(`${extra.HOME}/safe/../.ssh/config`), "deny");
+      assert.equal(check("~/.ssh/../safe/config"), "allow");
+      assert.equal(check(`${repo}/.env/.`), "deny");
+      assert.equal(check(`${repo}/dir/../app.js`), "allow");
+      assert.equal(check("safe/../.ssh/config", extra.HOME), "deny");
+    });
+  }
 
   test("PostToolUse formats target in-place for BOTH modern edit_file (Path) and legacy replace_file_content (TargetFile)", () => {
     const repo = makeTestRepo();

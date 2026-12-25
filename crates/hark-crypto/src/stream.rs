@@ -155,7 +155,7 @@ pub struct ChunkedEncryptWriter {
     buf: Vec<u8>,
     chunk_index: u64,
     plaintext_written: u64,
-    finished: bool,
+    writable: bool,
 }
 
 impl ChunkedEncryptWriter {
@@ -197,7 +197,7 @@ impl ChunkedEncryptWriter {
             buf: Vec::with_capacity(chunk_size + TAG_LEN),
             chunk_index: 0,
             plaintext_written: 0,
-            finished: false,
+            writable: true,
         })
     }
 
@@ -207,28 +207,37 @@ impl ChunkedEncryptWriter {
     }
 
     /// Append plaintext bytes; every complete `chunk_size` block is immediately
-    /// encrypted and written to the underlying file.
+    /// encrypted and written to the underlying file. A failure retires this
+    /// writer. Leave the file to `recover_encrypted_file` in that case.
     pub fn write_plaintext(&mut self, mut data: &[u8]) -> Result<(), CryptoError> {
-        if self.finished {
-            return Err(CryptoError::InvalidFormat("writer already finished"));
-        }
+        self.ensure_writable()?;
         let cs = self.header.chunk_size as usize;
         while !data.is_empty() {
             let need = cs - self.buf.len();
             let take = data.len().min(need);
             self.buf.extend_from_slice(&data[..take]);
             data = &data[take..];
-            self.plaintext_written += take as u64;
             if self.buf.len() == cs {
                 self.flush_chunk(false)?;
             }
+            self.plaintext_written += take as u64;
         }
         Ok(())
     }
 
     /// Flush the OS file handle without closing the stream.
     pub fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        self.ensure_writable()?;
+        self.file.flush().inspect_err(|_| self.writable = false)
+    }
+
+    fn ensure_writable(&self) -> io::Result<()> {
+        if !self.writable {
+            return Err(io::Error::other(
+                "encrypted stream stopped after an earlier error",
+            ));
+        }
+        Ok(())
     }
 
     /// Seal the final chunk (`is_final = 1`), patch `plaintext_len` in the
@@ -239,20 +248,17 @@ impl ChunkedEncryptWriter {
     }
 
     fn finish_in_place(&mut self) -> Result<(), CryptoError> {
-        if self.finished {
-            return Ok(());
-        }
+        self.ensure_writable()?;
         self.flush_chunk(true)?;
-        self.header.plaintext_len = self.plaintext_written;
-        self.file.seek(SeekFrom::Start(16))?;
-        self.file
-            .write_all(&self.header.plaintext_len.to_le_bytes())?;
-        self.file.sync_all()?;
-        self.finished = true;
+        patch_length(&mut self.file, self.plaintext_written)?;
         Ok(())
     }
 
     fn flush_chunk(&mut self, is_final: bool) -> Result<(), CryptoError> {
+        // Sealing replaces plaintext in place. After a partial write neither
+        // the buffer nor the file cursor is safe to reuse. Only a successful
+        // non-final write permits another append or a best-effort Drop.
+        self.writable = false;
         let pt_len = self.buf.len() as u32;
         let aad = chunk_aad(&self.header, self.chunk_index, is_final, pt_len);
         self.key
@@ -265,25 +271,38 @@ impl ChunkedEncryptWriter {
         self.file.write_all(&self.buf)?;
         self.buf.clear();
         self.chunk_index += 1;
+        self.writable = !is_final;
         Ok(())
     }
 }
 
+fn patch_length(file: &mut File, plaintext_len: u64) -> io::Result<()> {
+    file.seek(SeekFrom::Start(16))?;
+    file.write_all(&plaintext_len.to_le_bytes())?;
+    #[cfg(test)]
+    io_failures::check(io_failures::Fault::Sync)?;
+    file.sync_all()
+}
+
 impl Write for ChunkedEncryptWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.write_plaintext(buf)
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        self.write_plaintext(buf).map_err(|error| match error {
+            CryptoError::Io(e) => e,
+            other => io::Error::other(other),
+        })?;
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
+        ChunkedEncryptWriter::flush(self)
     }
 }
 
 impl Drop for ChunkedEncryptWriter {
     fn drop(&mut self) {
-        let _ = self.finish_in_place();
+        if self.writable {
+            let _ = self.finish_in_place();
+        }
     }
 }
 
@@ -325,15 +344,7 @@ impl ChunkedDecryptReader {
 
         // Authenticate the final chunk right away: validates both the key and
         // the exact plaintext length against truncation or tampering.
-        let mut selected_key = None;
-        for candidate in audio_key.candidate_keys(header.key_id) {
-            let key = derive_file_key(candidate, &header.salt)?;
-            if read_and_open_chunk(&mut file, &header, &key, final_idx, true, tail_len).is_ok() {
-                selected_key = Some(key);
-                break;
-            }
-        }
-        let key = selected_key.ok_or(CryptoError::Decrypt)?;
+        let key = key_for_chunk(&mut file, &header, audio_key, final_idx, true, tail_len)?;
         Ok(Self {
             file,
             header,
@@ -413,6 +424,25 @@ impl Seek for ChunkedDecryptReader {
     }
 }
 
+fn key_for_chunk(
+    file: &mut File,
+    header: &Header,
+    audio_key: &AudioKey,
+    chunk_idx: u64,
+    is_final: bool,
+    pt_len: usize,
+) -> Result<LessSafeKey, CryptoError> {
+    for candidate in audio_key.candidate_keys(header.key_id) {
+        let key = derive_file_key(candidate, &header.salt)?;
+        match read_and_open_chunk(file, header, &key, chunk_idx, is_final, pt_len) {
+            Ok(_) => return Ok(key),
+            Err(CryptoError::Decrypt) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(CryptoError::Decrypt)
+}
+
 fn read_and_open_chunk(
     file: &mut File,
     header: &Header,
@@ -430,6 +460,8 @@ fn read_and_open_chunk(
         .ok_or(CryptoError::InvalidFormat("chunk offset overflow"))?;
     file.seek(SeekFrom::Start(offset))?;
     let mut buf = vec![0u8; pt_len + TAG_LEN];
+    #[cfg(test)]
+    io_failures::check(io_failures::Fault::Read(chunk_idx))?;
     file.read_exact(&mut buf)?;
     let aad = chunk_aad(header, chunk_idx, is_final, pt_len as u32);
     let plain = key
@@ -451,10 +483,18 @@ pub enum StreamRecovery {
     Repaired { plaintext_len: u64 },
 }
 
+// A short write at offset 16 leaves a prefix of the intended little-endian
+// length followed by the unwritten bytes of OPEN_SENTINEL.
+fn partial_length_patch(stored: u64, expected: u64) -> bool {
+    let stored = stored.to_le_bytes();
+    let expected = expected.to_le_bytes();
+    (1..8).any(|n| stored[..n] == expected[..n] && stored[n..].iter().all(|&b| b == 0xff))
+}
+
 /// Inspect a `HARKENC1` file after a possible crash. Closed files are verified
-/// without modifying them; open files (`plaintext_len == u64::MAX`) verify all
-/// complete chunks, truncate any torn trailing bytes, append a 0-byte final
-/// frame, and seal the header.
+/// without modification. Recovery keeps authenticated chunks, including a
+/// final chunk written before an interrupted length patch. Read errors leave
+/// the entire file untouched for retry.
 pub fn recover_encrypted_file(
     path: &Path,
     audio_key: &AudioKey,
@@ -468,9 +508,15 @@ pub fn recover_encrypted_file(
     }
     let mut raw_header = [0u8; HEADER_LEN as usize];
     file.read_exact(&mut raw_header)?;
-    let mut header = Header::decode(&raw_header)?;
-
-    if header.plaintext_len != OPEN_SENTINEL {
+    let header = Header::decode(&raw_header)?;
+    let stride = header.chunk_stride();
+    let max_chunks = (file_len - HEADER_LEN) / stride;
+    let cs = u64::from(header.chunk_size);
+    let tail = ((file_len - HEADER_LEN) % stride).checked_sub(TAG_LEN as u64);
+    let open = header.plaintext_len == OPEN_SENTINEL;
+    if !open
+        && !tail.is_some_and(|n| partial_length_patch(header.plaintext_len, max_chunks * cs + n))
+    {
         drop(file);
         let reader = ChunkedDecryptReader::open(path, audio_key)?;
         return Ok(StreamRecovery::Intact {
@@ -478,54 +524,58 @@ pub fn recover_encrypted_file(
         });
     }
 
-    let stride = header.chunk_stride();
-    let max_chunks = (file_len - HEADER_LEN) / stride;
-    let cs = header.chunk_size as usize;
-
-    // Pick whichever key decrypts chunk 0 (or primary if zero chunks were
-    // written before the crash).
-    let key = if max_chunks == 0 {
-        derive_file_key(audio_key.primary_bytes(), &header.salt)?
-    } else {
-        let mut found = None;
-        for candidate in audio_key.candidate_keys(header.key_id) {
-            let k = derive_file_key(candidate, &header.salt)?;
-            if read_and_open_chunk(&mut file, &header, &k, 0, false, cs).is_ok() {
-                found = Some(k);
-                break;
-            }
+    let key = match (max_chunks, tail) {
+        // The final chunk could be the entire recording. Without a verified
+        // prefix we cannot distinguish a torn first chunk from a wrong key.
+        (0, Some(n)) => {
+            key_for_chunk(&mut file, &header, audio_key, 0, true, n as usize)?;
+            patch_length(&mut file, n)?;
+            return Ok(StreamRecovery::Repaired { plaintext_len: n });
         }
-        found.ok_or(CryptoError::Decrypt)?
+        (0, None) => derive_file_key(audio_key.primary_bytes(), &header.salt)?,
+        _ => key_for_chunk(&mut file, &header, audio_key, 0, false, cs as usize)?,
     };
 
-    let mut valid_chunks = 0u64;
-    for idx in 0..max_chunks {
-        if read_and_open_chunk(&mut file, &header, &key, idx, false, cs).is_ok() {
-            valid_chunks = idx + 1;
-        } else {
-            break;
+    // Chunk 0 already selected the key. Only an authentication failure in an
+    // open stream can establish a damaged tail. A failed seek/read proves
+    // nothing about the bytes on disk, even if read_exact saw UnexpectedEof.
+    let mut valid_chunks = max_chunks;
+    for idx in 1..max_chunks {
+        match read_and_open_chunk(&mut file, &header, &key, idx, false, cs as usize) {
+            Ok(_) => {}
+            Err(CryptoError::Decrypt) if open => {
+                valid_chunks = idx;
+                break;
+            }
+            Err(e) => return Err(e),
         }
     }
 
-    let valid_end = HEADER_LEN + valid_chunks * stride;
-    file.set_len(valid_end)?;
-    file.seek(SeekFrom::Start(valid_end))?;
+    if let Some(n) = tail.filter(|_| valid_chunks == max_chunks) {
+        match read_and_open_chunk(&mut file, &header, &key, max_chunks, true, n as usize) {
+            Ok(_) => {
+                let plaintext_len = max_chunks * cs + n;
+                patch_length(&mut file, plaintext_len)?;
+                return Ok(StreamRecovery::Repaired { plaintext_len });
+            }
+            Err(CryptoError::Decrypt) if open => {}
+            Err(e) => return Err(e),
+        }
+    }
 
     // Append empty final frame (is_final = 1) at index `valid_chunks`.
     let mut empty = Vec::with_capacity(TAG_LEN);
     let aad = chunk_aad(&header, valid_chunks, true, 0);
     key.seal_in_place_append_tag(chunk_nonce(valid_chunks, true), Aad::from(&aad), &mut empty)
         .map_err(|_| CryptoError::Encrypt)?;
+    let valid_end = HEADER_LEN + valid_chunks * stride;
+    file.seek(SeekFrom::Start(valid_end))?;
+    file.set_len(valid_end)?;
     file.write_all(&empty)?;
 
-    header.plaintext_len = valid_chunks * u64::from(header.chunk_size);
-    file.seek(SeekFrom::Start(16))?;
-    file.write_all(&header.plaintext_len.to_le_bytes())?;
-    file.sync_all()?;
-
-    Ok(StreamRecovery::Repaired {
-        plaintext_len: header.plaintext_len,
-    })
+    let plaintext_len = valid_chunks * cs;
+    patch_length(&mut file, plaintext_len)?;
+    Ok(StreamRecovery::Repaired { plaintext_len })
 }
 
 /// Atomically encrypt an existing plaintext file in place via a sibling
@@ -576,6 +626,9 @@ pub fn encrypt_file_in_place(
     result?;
     Ok(true)
 }
+
+#[cfg(test)]
+mod io_failures;
 
 #[cfg(test)]
 mod tests {

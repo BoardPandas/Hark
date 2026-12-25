@@ -183,12 +183,8 @@ pub struct GeminiLiveSession {
     mode: TranscribeMode,
     /// Samples pushed so far, for the log line only.
     pushed: usize,
-    /// Finalised transcript text collected so far. Most of a dictation lands
-    /// here during the hold rather than at finalise — see [`session::drain_into`].
-    segments: Vec<String>,
-    /// The server closed the turn before the key came up. Nothing further will
-    /// arrive, so finalising would only wait out the budget.
-    turn_complete: bool,
+    /// Finalized segments and completion observed while the key was held.
+    turn: session::Turn,
 }
 
 #[cfg(feature = "live")]
@@ -201,18 +197,21 @@ impl crate::LiveSession for GeminiLiveSession {
             return Ok(());
         }
         let pcm = samples_to_pcm16_le(samples_16k);
-        self.pushed += samples_16k.len();
-        let segments = &mut self.segments;
-        let complete = self.runtime.block_on(async {
-            let mut complete = session::send_audio(socket, &pcm, segments).await?;
-            // Transcript and interims both pile up in the receive buffer over a
-            // long hold. Reading keeps the socket moving; keeping what is read
-            // is what puts the whole utterance in the injected text.
-            complete |= session::drain_into(socket, segments).await;
-            Ok::<_, SttError>(complete)
-        })?;
-        self.turn_complete |= complete;
-        Ok(())
+        let result = self.runtime.block_on(async {
+            // A completion can also arrive between two bursts of block_on.
+            if self.pushed > 0 {
+                session::drain_into(socket, &mut self.turn, true).await?;
+            }
+            session::send_audio(socket, &pcm, &mut self.turn).await
+        });
+        if result.is_err() {
+            // A caller cannot finish a failed push and accidentally use a
+            // prefix as the full transcript.
+            self.socket = None;
+        } else {
+            self.pushed += samples_16k.len();
+        }
+        result
     }
 
     fn finish(&mut self) -> Result<Transcript, SttError> {
@@ -221,14 +220,10 @@ impl crate::LiveSession for GeminiLiveSession {
             return Err(fail("the session was already finished".to_string()));
         };
         let mode = self.mode;
-        let segments = std::mem::take(&mut self.segments);
-        let text = if self.turn_complete {
-            session::collected(mode, &segments)?
-        } else {
-            self.runtime.block_on(async move {
-                session::finish(&mut socket, mode, segments, Finalize::STREAM).await
-            })?
-        };
+        let turn = std::mem::take(&mut self.turn);
+        let text =
+            self.runtime
+                .block_on(session::finish(&mut socket, mode, turn, Finalize::STREAM))?;
         let text = checked_text(mode, text)?;
         log::info!(
             "gemini live session: {} ms of audio streamed during the hold",
@@ -249,8 +244,7 @@ impl crate::LiveStt for GeminiLive {
             socket: Some(socket),
             mode: self.mode,
             pushed: 0,
-            segments: Vec::new(),
-            turn_complete: false,
+            turn: session::Turn::default(),
         }))
     }
 }

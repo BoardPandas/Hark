@@ -116,6 +116,19 @@ fn parse_server_frame(body: &str) -> Result<(ServerEvent, bool), SttError> {
             &e,
         ))
     })?;
+    if let Some(error) = v.get("error") {
+        // Keep only a recognized HTTP status and allowlisted reason. The
+        // provider's message can quote credentials or dictated text.
+        if let Some(code @ 400..=599) = error.get("code").and_then(Value::as_u64) {
+            return Err(crate::error_for_status(
+                "gemini-live",
+                code as u16,
+                None,
+                body,
+            ));
+        }
+        return Err(fail("the server reported a session error".into()));
+    }
     if v.get("setupComplete").is_some() {
         return Ok((ServerEvent::SetupComplete, false));
     }
@@ -130,6 +143,11 @@ fn parse_server_frame(body: &str) -> Result<(ServerEvent, bool), SttError> {
             return Ok((ServerEvent::Other, false));
         }
     };
+    log::debug!(
+        "gemini live frame: {:?} / {:?}",
+        top_keys(&v),
+        top_keys(content)
+    );
     // Observed against the real API: a transcription turn ends with
     // `generationComplete`. Accept the documented `turnComplete` too.
     let complete = ["generationComplete", "turnComplete"]
@@ -161,7 +179,9 @@ fn parse_server_frame(body: &str) -> Result<(ServerEvent, bool), SttError> {
 pub fn absorb(body: &str, segments: &mut Vec<String>) -> Result<ServerEvent, SttError> {
     let (event, complete) = parse_server_frame(body)?;
     if let ServerEvent::Final(text) = &event {
-        segments.push(text.clone());
+        if !text.trim().is_empty() {
+            segments.push(text.clone());
+        }
     }
     Ok(if complete {
         ServerEvent::TurnComplete

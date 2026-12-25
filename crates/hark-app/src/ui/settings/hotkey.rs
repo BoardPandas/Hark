@@ -144,7 +144,7 @@ fn paste_last_section(
             ui,
             capture,
             pipeline,
-            "Let go of everything to set it. Push-to-talk + V works here — Esc to cancel.",
+            "Let go of everything to set it. Pick a shortcut your other apps don’t use. Esc to cancel.",
             |chord| {
                 // Keep linked to push-to-talk + V when the user records the default.
                 if auto_default.as_deref() == Some(chord.as_str()) {
@@ -172,7 +172,7 @@ fn paste_last_section(
             let hint = match auto_default.as_deref() {
                 Some(_) if matches!(resolved, Ok(None)) && effective.is_some() => "Unassigned",
                 Some(raw) => raw,
-                None => "Unassigned, e.g. LCtrl+LWin+V",
+                None => "Unassigned, e.g. F13",
             };
             if ui
                 .add(
@@ -232,7 +232,7 @@ fn paste_last_section(
                     "Back to {} (push-to-talk + V)",
                     hark_hotkey::pretty_chord(def)
                 ),
-                None => "Follow push-to-talk + V".to_string(),
+                None => "Use the default (currently unassigned)".to_string(),
             };
             if ui.button("Reset").on_hover_text(hover).clicked() {
                 draft.hotkey.paste_last_key = None;
@@ -250,6 +250,9 @@ fn paste_last_section(
         Ok(Some(chord)) => match chord.paste_last_rejection() {
             Some(why) => small_warning(ui, why.message()),
             None => {
+                if chord.paste_last_passes_input() {
+                    small_warning(ui, "The focused app also receives V and may type a character or paste the clipboard. Choose a shortcut without V to avoid this.");
+                }
                 let desc = if draft.hotkey.paste_last_key.is_none() {
                     "Re-pastes your last dictation without overwriting your clipboard (follows push-to-talk + V)."
                 } else {
@@ -265,12 +268,12 @@ fn paste_last_section(
             }
         },
         Ok(None) => {
-            let desc = if draft.hotkey.paste_last_key.is_some() {
+            let desc = if auto_default.is_none() {
+                "Push-to-talk + V isn't available for this chord. Click Change to set a custom shortcut."
+            } else if draft.hotkey.paste_last_key.is_some() {
                 "Unassigned. Click Change to set a shortcut, or Reset to follow push-to-talk + V."
-            } else if auto_default.is_some() {
-                "Push-to-talk + V conflicts with the meeting shortcut. Choose a different shortcut for Paste last dictation."
             } else {
-                "Push-to-talk + V isn't available for this chord; click Change to set a custom shortcut."
+                "Push-to-talk + V conflicts with the meeting shortcut. Choose a different shortcut for Paste last dictation."
             };
             ui.label(RichText::new(desc).small().weak());
         }
@@ -374,6 +377,39 @@ fn chord_display(ui: &mut Ui, shortcut: &str, weak: bool) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn risky_paste_last_is_unassigned_by_default_and_warns_when_explicit() {
+        let mut draft = Settings::from_toml("[hotkey]\nptt_key = \"F14\"").unwrap();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut capture = HotkeyCapture::default();
+        let mut pipeline = PipelineController::with_last_text(None, None);
+        for explicit in [false, true] {
+            draft.hotkey.paste_last_key = explicit.then(|| "F14+V".to_string());
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let _ = paste_last_section(ui, &mut draft, &mut capture, &mut pipeline);
+            });
+            output.textures_delta.clear();
+            let labels = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(labels.contains(&"Unassigned"), !explicit);
+            assert_eq!(
+                labels
+                    .iter()
+                    .any(|s| s.contains("focused app also receives V")),
+                explicit
+            );
+            assert_eq!(labels.iter().any(|s| s.contains("Re-pastes")), explicit);
+        }
+    }
 
     #[test]
     fn meeting_conflict_shows_automatic_paste_last_as_unassigned() {

@@ -17,6 +17,7 @@ serde_json = "1"
 thiserror = "2"
 
 [dev-dependencies]
+hark-config = { path = "../hark-config" }
 # The cleanup spike reuses the STT crate's shared client (production wiring:
 # one client per process) and its LatencyTally/contains_term helpers.
 hark-stt = { path = "../hark-stt" }

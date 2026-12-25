@@ -150,15 +150,7 @@ impl SettingsPage {
             ui.add_enabled_ui(!local || local_available, |ui| {
                 let label = theme::icon_label_job(ui.style(), icon, title);
                 if theme::nav_button(ui, label, false).clicked() {
-                    self.get_started.step = Step::Configure;
-                    self.draft.local_stt.mode = if local {
-                        LocalMode::Primary
-                    } else {
-                        LocalMode::Off
-                    };
-                    if local {
-                        self.draft.voice.default = VoiceName::Verbatim;
-                    }
+                    self.get_started.choose_engine(&mut self.draft, local);
                 }
                 ui.label(RichText::new(detail).small().weak());
             });
@@ -211,7 +203,14 @@ impl SettingsPage {
             local::card(ui, &mut self.draft, &mut self.download);
         } else {
             ui.heading("Connect your speech provider.");
+            let voice = self.draft.voice.default;
             self.dictation_section(ui, saved, pipeline);
+            // The no-key callout can also switch to Primary and force Verbatim.
+            if self.draft.local_stt.mode == LocalMode::Primary
+                && self.draft.voice.default == VoiceName::Verbatim
+            {
+                self.get_started.remember_cloud_voice(voice);
+            }
         }
         ui.add_space(theme::SECTION_GAP);
         let ready = get_started::ready(

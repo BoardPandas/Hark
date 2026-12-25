@@ -51,6 +51,18 @@ fn check_provider_account(account: &str) -> Result<(), KeyError> {
 /// Keychain service name; the account is the provider label ("deepgram").
 const KEYRING_SERVICE: &str = "hark";
 
+// Schema 7 left the old Groq key in place (cleanup can still use it). An
+// explicit Remove must survive restarts, even without a settings Save. Keep
+// this non-secret marker outside the service selectable by provider accounts.
+fn groq_removal_marker() -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new("hark-migrations", "groq-to-openai-compatible-removed")
+}
+
+fn groq_destination(account: &str) -> bool {
+    const DESTINATION: &str = "openai-compatible";
+    account == DESTINATION || (cfg!(windows) && account.eq_ignore_ascii_case(DESTINATION))
+}
+
 /// Key-resolution failures. Variants carry account labels and backend
 /// diagnostics only (never key material), so every variant is safe to log.
 #[derive(Debug, Error)]
@@ -105,7 +117,27 @@ fn store_secret(account: &str, key: &str) -> Result<(), KeyError> {
 pub fn delete_key(account: &str) -> Result<(), KeyError> {
     check_provider_account(account)?;
     let entry = open_entry(account)?;
-    map_delete_outcome(entry.delete_credential(), account)
+    delete_with(
+        account,
+        || groq_removal_marker()?.set_password("removed"),
+        || entry.delete_credential(),
+    )
+}
+
+fn delete_with(
+    account: &str,
+    mark_removed: impl FnOnce() -> keyring::Result<()>,
+    delete: impl FnOnce() -> keyring::Result<()>,
+) -> Result<(), KeyError> {
+    if groq_destination(account) {
+        // Record intent first. A failed marker write must not leave an
+        // empty slot that the next launch will silently refill.
+        mark_removed().map_err(|e| KeyError::Backend {
+            account: account.to_string(),
+            detail: format!("could not record key removal ({e})"),
+        })?;
+    }
+    map_delete_outcome(delete(), account)
 }
 
 /// Whether a key is stored for `account`. The stored value is read and
@@ -156,7 +188,8 @@ pub enum CopyOutcome {
     /// The destination already holds a key, and a stored key is never
     /// overwritten: it may belong to a different endpoint.
     DestinationOccupied,
-    /// Nothing (or only whitespace) is stored under the source account.
+    /// No eligible source key: absent, blank, or explicitly removed from
+    /// the migrated account.
     SourceMissing,
 }
 
@@ -165,11 +198,14 @@ pub enum CopyOutcome {
 /// are not stored anywhere to copy. The source entry is left in place.
 ///
 /// For a config migration that moved a provider to a new account name. The
-/// caller decides when that happened; this only refuses to clobber.
+/// caller decides when that happened. A Groq key the user removed from its
+/// new slot is no longer eligible, even if the old slot is still populated.
 pub fn copy_key_if_empty(from: &str, to: &str) -> Result<CopyOutcome, KeyError> {
     check_provider_account(from)?;
     check_provider_account(to)?;
-    copy_with(from, to, read_keyring, store_key)
+    copy_with(from, to, read_keyring, store_key, || {
+        groq_removal_marker()?.get_password().map(drop)
+    })
 }
 
 /// Pure copy decision over an injected store, unit-testable without a real
@@ -180,6 +216,7 @@ fn copy_with(
     to: &str,
     mut read: impl FnMut(&str) -> Result<Option<String>, String>,
     write: impl FnOnce(&str, &str) -> Result<(), KeyError>,
+    removal_marker: impl FnOnce() -> keyring::Result<()>,
 ) -> Result<CopyOutcome, KeyError> {
     let backend = |account: &str, detail: String| KeyError::Backend {
         account: account.to_string(),
@@ -191,6 +228,13 @@ fn copy_with(
         }
         Ok(_) => {}
         Err(detail) => return Err(backend(to, detail)),
+    }
+    if from == "groq" && groq_destination(to) {
+        match removal_marker() {
+            Ok(()) => return Ok(CopyOutcome::SourceMissing),
+            Err(keyring::Error::NoEntry) => {}
+            Err(e) => return Err(backend(to, format!("could not check key removal ({e})"))),
+        }
     }
     let key = match read(from) {
         Ok(Some(key)) if !key.trim().is_empty() => key,
@@ -465,12 +509,13 @@ mod tests {
 
     // --- copy_key_if_empty, over a fake store ---
 
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
 
     struct FakeStore {
         keys: RefCell<HashMap<String, String>>,
         reads: RefCell<Vec<String>>,
+        removed: Cell<bool>,
     }
 
     impl FakeStore {
@@ -483,6 +528,7 @@ mod tests {
                         .collect(),
                 ),
                 reads: RefCell::new(Vec::new()),
+                removed: Cell::new(false),
             }
         }
 
@@ -500,12 +546,76 @@ mod tests {
                         .insert(account.to_string(), key.to_string());
                     Ok(())
                 },
+                || {
+                    self.removed
+                        .get()
+                        .then_some(())
+                        .ok_or(keyring::Error::NoEntry)
+                },
             )
+        }
+
+        fn remove(&self, account: &str) {
+            delete_with(
+                account,
+                || {
+                    self.removed.set(true);
+                    Ok(())
+                },
+                || {
+                    self.keys.borrow_mut().remove(account);
+                    Ok(())
+                },
+            )
+            .unwrap();
         }
 
         fn get(&self, account: &str) -> Option<String> {
             self.keys.borrow().get(account).cloned()
         }
+    }
+
+    #[test]
+    fn an_explicit_removal_prevents_reimport_without_deleting_the_cleanup_key() {
+        let store = FakeStore::with(&[("groq", SENTINEL), ("deepgram", "other")]);
+        let to = "openai-compatible";
+        store.remove("deepgram");
+        assert_eq!(store.copy("groq", to).unwrap(), CopyOutcome::Copied);
+        store.remove(to);
+        store.reads.borrow_mut().clear();
+        assert_eq!(store.copy("groq", to).unwrap(), CopyOutcome::SourceMissing);
+        assert_eq!(*store.reads.borrow(), [to]);
+        assert_eq!(store.get(to), None);
+        assert_eq!(store.get("groq").as_deref(), Some(SENTINEL));
+    }
+
+    #[test]
+    fn marker_errors_block_removal_or_reimport_but_allow_a_later_retry() {
+        let to = "openai-compatible";
+        let locked = || Err(keyring::Error::NoDefaultStore);
+        assert!(delete_with(to, locked, || panic!("unrecorded removal")).is_err());
+        let store = FakeStore::with(&[("groq", SENTINEL)]);
+        assert!(copy_with(
+            "groq",
+            to,
+            |account| Ok(store.get(account)),
+            |_, _| panic!("uncertain removal status"),
+            locked,
+        )
+        .is_err());
+        // A failed first copy is different from an explicit removal.
+        assert!(copy_with(
+            "groq",
+            to,
+            |account| Ok(store.get(account)),
+            |account, _| Err(KeyError::Backend {
+                account: account.to_string(),
+                detail: "locked".into(),
+            }),
+            || Err(keyring::Error::NoEntry),
+        )
+        .is_err());
+        assert_eq!(store.copy("groq", to).unwrap(), CopyOutcome::Copied);
     }
 
     #[test]
@@ -572,6 +682,7 @@ mod tests {
                 }
             },
             |_, _| panic!("nothing may be written after a failed read"),
+            || panic!("not a Groq migration"),
         )
         .unwrap_err();
         let text = format!("{err} {err:?}");
@@ -590,6 +701,7 @@ mod tests {
                     detail: "write refused".to_string(),
                 })
             },
+            || panic!("not a Groq migration"),
         )
         .unwrap_err();
         let text = format!("{write_failure} {write_failure:?}");

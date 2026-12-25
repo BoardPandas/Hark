@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { loadHistory } from "./docs-sync-history.mjs";
 import { isVersionOnlyDiff } from "./docs-sync-version-only.mjs";
+import { gitFixtureEnv } from "./git-fixture-env.mjs";
 
 const cargoBump = `diff --git a/Cargo.toml b/Cargo.toml
 index 1111111..2222222 100644
@@ -84,9 +85,7 @@ let baseline;
 let clock = 1_700_000_000;
 
 const env = {
-	...process.env,
-	GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
-	GIT_CONFIG_NOSYSTEM: "1",
+	...gitFixtureEnv(),
 	GIT_AUTHOR_NAME: "t",
 	GIT_AUTHOR_EMAIL: "t@example.invalid",
 	GIT_COMMITTER_NAME: "t",
@@ -94,7 +93,7 @@ const env = {
 };
 const git = (...args) => {
 	const date = `${clock} +0000`;
-	return execFileSync("git", args, {
+	return execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
 		cwd: repo,
 		encoding: "utf8",
 		env: { ...env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
@@ -143,8 +142,15 @@ before(() => {
 });
 after(() => rmSync(repo, { recursive: true, force: true }));
 
-test("a path's commits are exactly what git log reports", () => {
-	const { commitsTouching } = loadHistory(baseline, { cwd: repo });
+// loadHistory starts its own git children. Give them the same environment as
+// the fixture builder for the lifetime of this test only.
+const fixtureHistory = (t, ref) => {
+	t.mock.property(process, "env", env);
+	return loadHistory(ref, { cwd: repo });
+};
+
+test("a path's commits are exactly what git log reports", (t) => {
+	const { commitsTouching } = fixtureHistory(t, baseline);
 	for (const path of ["a", "b", "c", "d", "old", "added", "missing"]) {
 		const expected = git("log", "--format=%H", `${baseline}..HEAD`, "--", path);
 		assert.deepEqual(commitsTouching(path), expected.split("\n").filter(Boolean), path);
@@ -156,20 +162,22 @@ test("the fixture does exercise history simplification", () => {
 	assert.notEqual(log(), log("--full-history"));
 });
 
-test("ancestry is exactly what git merge-base reports", () => {
-	const { isAncestor } = loadHistory(baseline, { cwd: repo });
+test("ancestry is exactly what git merge-base reports", (t) => {
+	const { isAncestor } = fixtureHistory(t, baseline);
 	const commits = git("rev-list", `${baseline}..HEAD`).split("\n");
 	for (const older of commits) {
 		for (const newer of commits) {
 			const { status } = spawnSync("git", ["merge-base", "--is-ancestor", older, newer], {
 				cwd: repo,
+				env,
 			});
+			assert.ok(status === 0 || status === 1, `git merge-base failed (${status})`);
 			assert.equal(isAncestor(older, newer), status === 0, `${older} ${newer}`);
 		}
 	}
 });
 
-test("a baseline at HEAD has no history", () => {
-	const { commitsTouching } = loadHistory("HEAD", { cwd: repo });
+test("a baseline at HEAD has no history", (t) => {
+	const { commitsTouching } = fixtureHistory(t, "HEAD");
 	assert.deepEqual(commitsTouching("a"), []);
 });

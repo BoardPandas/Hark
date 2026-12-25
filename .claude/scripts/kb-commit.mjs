@@ -139,11 +139,23 @@ try {
 	gh([`repos/${opts.repo}/git/refs/heads/${opts.branch}`, "--method", "PATCH",
 	    "-f", `sha=${commit.sha}`, "-F", "force=false"]);
 } catch (e) {
-	die(`the ref update was refused, which means ${opts.branch} moved while you were editing.\n` +
-	    `  Your commit ${commit.sha.slice(0, 7)} exists but is not on the branch; nothing was lost and nothing was clobbered.\n` +
-	    `  Re-read the files, re-apply your change on top of the NEW content, take a fresh --base, and run this again.\n` +
-	    `  Do not retry with force: that discards whatever landed in between.\n` +
-	    `  ${String(e.stderr || e.message).trim().split("\n")[0]}`);
+	// gh can put GitHub's message in the JSON body on stdout. A 422 alone
+	// also covers validation errors, and a lost reply can follow a successful PATCH.
+	const detail = String(e.stderr || e.message).trim().split("\n")[0];
+	let message;
+	try {
+		message = JSON.parse(e.stdout)?.message;
+	} catch {
+		// A transport failure may have no response body.
+	}
+	if (/\b(?:not a |non[- ])fast[- ]forward\b/i.test(message || detail)) {
+		die(`non-fast-forward update refused for ${opts.branch} (commit ${commit.sha}).\n` +
+		    "  Re-read the files at the current tip, re-apply your changes and take a fresh --base.\n" +
+		    "  Do not retry with force.");
+	}
+	die(`could not confirm the ref update for ${opts.branch}.\n` +
+	    `  Check whether ${commit.sha} is already on the branch before retrying.\n` +
+	    `  Do not retry with force.\n  ${detail}`);
 }
 
 console.log(`kb-commit OK: https://github.com/${opts.repo}/commit/${commit.sha}`);

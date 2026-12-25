@@ -14,7 +14,7 @@ pub struct Hotkey {
     /// Optional shortcut to re-paste the last dictated transcript without
     /// overwriting the user's clipboard.
     ///
-    /// - `None` (default / omitted): follows `ptt_key + V` automatically (e.g.
+    /// - `None` (default / omitted): follows `ptt_key + V` when safe (e.g.
     ///   `LCtrl+LWin+V` for the default `LCtrl+LWin` chord).
     /// - `Some("")`: explicitly disabled (unassigned).
     /// - `Some("...")`: explicit custom chord, independent of `ptt_key`.
@@ -24,15 +24,10 @@ pub struct Hotkey {
 
 impl Hotkey {
     /// The automatic paste-last chord derived from `ptt_key` (`ptt_key + V`).
-    /// Returns `None` if `ptt_key` cannot parse, already contains `V`, already
-    /// has 4 keys, or would form bare system paste (`Ctrl+V` / `Command+V`).
+    /// Unassigned if V cannot be appended safely on this platform.
     pub fn default_paste_last_key(&self) -> Option<String> {
         let ptt = hark_hotkey::PttChord::parse(&self.ptt_key).ok()?;
-        let derived = ptt.with_key(hark_hotkey::PttKeyCode::V)?;
-        if derived.is_bare_system_paste() {
-            return None;
-        }
-        Some(derived.to_string())
+        ptt.automatic_paste_last().map(|chord| chord.to_string())
     }
 
     /// Resolved paste-last chord string, or `None` when disabled or not
@@ -81,8 +76,33 @@ mod tests {
         assert_eq!(custom_ptt.hotkey.paste_last_key, None);
         assert_eq!(
             custom_ptt.hotkey.effective_paste_last_key().as_deref(),
-            Some("LCtrl+F12+V")
+            cfg!(any(windows, target_os = "macos")).then_some("LCtrl+F12+V")
         );
+    }
+
+    #[test]
+    fn pass_through_paste_requires_an_explicit_binding() {
+        for raw in [
+            "F13",
+            "LShift+F12",
+            if cfg!(target_os = "macos") {
+                "LWin+F12"
+            } else {
+                "LCtrl+F12"
+            },
+        ] {
+            let mut hotkey = Hotkey {
+                ptt_key: raw.into(),
+                ..Hotkey::default()
+            };
+            let explicit = format!("{raw}+V");
+            assert_eq!(
+                hotkey.effective_paste_last_key(),
+                cfg!(windows).then(|| explicit.clone())
+            );
+            hotkey.paste_last_key = Some(explicit.clone());
+            assert_eq!(hotkey.effective_paste_last_key(), Some(explicit));
+        }
     }
 
     #[test]

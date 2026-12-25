@@ -9,7 +9,7 @@
 //! `is_connect()`/`is_timeout()` both false, breaking the error taxonomy. A
 //! buffered body keeps transport errors classifiable (and the assembly testable).
 
-use crate::error::{error_for_status, error_for_transport, json_error_detail, SttError};
+use crate::error::{checked_response, error_for_transport, json_error_detail, SttError};
 use crate::{request_total_ms, ProviderConfig, SttProvider, Transcript};
 use reqwest::blocking::Client;
 use std::time::{Duration, Instant};
@@ -180,21 +180,11 @@ impl SttProvider for OpenAiCompatible {
             .send()
             .map_err(|e| error_for_transport(&self.label, total_ms, &e))?;
 
-        let status = response.status();
-        let retry_after_s = retry_after_secs(response.headers());
-        let text = response
+        let text = checked_response(&self.label, response)?
             .text()
             .map_err(|e| error_for_transport(&self.label, total_ms, &e))?;
         let request_ms = started.elapsed().as_millis();
 
-        if !status.is_success() {
-            return Err(error_for_status(
-                &self.label,
-                status.as_u16(),
-                retry_after_s,
-                &text,
-            ));
-        }
         Ok(Transcript {
             text: parse_response(&self.label, &text)?,
             cleaned: None,

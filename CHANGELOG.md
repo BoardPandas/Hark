@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.68] - 2026-12-25
+
+### Changed
+
+- On Linux and macOS, Paste Last stays unassigned if adding V to a custom dictation shortcut could type a character or paste twice. Settings warns when you choose such a shortcut explicitly.
+- Hark checks older encrypted databases once for unfinished cleanup. Opening a large database can take longer and require temporary disk space. If another reader blocks cleanup, Hark retries at the next open.
+
+### Fixed
+
+- Meeting recovery preserves recordings after read failures and interrupted writes. Storage limits respect work in progress and scheduled retries. Hark waits for a replacement transcript to be saved before reporting success. Gemini keeps the original when a previously transcribed window is missing.
+- Linux meeting capture handles output switches, playback pauses and PipeWire disconnects. Browser prompts and automatic stopping follow the call across tab switches.
+- Dictation handles shortcut changes, overlapping keys, unavailable local models and incomplete live responses. Clipboard restoration respects newer copies and unsupported formats.
+- History and Meetings keep clicks attached to the original search result. Spellbook preserves pending edits and undo across navigation. Invocations and aliases recognize straight and curly apostrophes alike.
+- Settings preserves custom limits during keyboard navigation, including small recording caps. Updates wait for unfinished work. Windows upgrades and Linux launcher repairs preserve login preferences.
+
+### Security
+
+- Changing cleanup providers clears the previous provider’s connection settings and pending key. Gemini batch requests refuse redirects. Meeting refinement warns if Hark cannot remove a temporary upload.
+- Database cleanup retries interrupted migrations. The meeting chunk diagnostic skips cloud transcription in on-device Primary mode.
+
 ## [0.74.67] - 2026-12-25
 
 ### Fixed

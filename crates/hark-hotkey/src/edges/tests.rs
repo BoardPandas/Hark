@@ -359,6 +359,22 @@ fn a_key_another_program_swallows_is_reported_on_its_first_repeat() {
     );
 }
 
+#[test]
+fn a_fresh_win_press_after_a_missed_release_is_not_interception_evidence() {
+    let mut tracker = ChordTracker::new(chord("LCtrl+LWin"));
+    let t = Instant::now();
+    for now in [t, t + HELD_EVIDENCE * 2, t + HELD_EVIDENCE * 2 + ms(50)] {
+        assert_eq!(
+            tracker.on_event_verified(PttKeyCode::LWin, true, false, |_| false, now),
+            None
+        );
+    }
+    assert_eq!(
+        tracker.on_event(PttKeyCode::LCtrl, true, false),
+        Some(PttEvent::Down)
+    );
+}
+
 /// The flicker: every 250 ms tick read F12 as up and ended the hold, and
 /// the next auto-repeat started a new one. 91 of them in 76 presses.
 #[test]

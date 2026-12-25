@@ -64,9 +64,7 @@ impl Login {
     // The desktop file is editable. Only accept our generated basename in
     // the private app directory, never a path supplied by the entry.
     fn registered_link(&self, entry: &str) -> Option<PathBuf> {
-        let name = entry
-            .lines()
-            .find_map(|line| line.strip_prefix("X-Hark-Alias="))?;
+        let name = main_fields(entry).find_map(|line| line.strip_prefix("X-Hark-Alias="))?;
         let suffix = name.strip_prefix(LINK_PREFIX)?;
         if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return None;
@@ -83,7 +81,7 @@ impl Login {
         }
         // The public XDG location can already hold the user's own launcher
         // or a Hidden=true override. The filename alone doesn't imply ownership.
-        if old.is_some() && !entry.lines().any(|line| line == MANAGED) {
+        if old.is_some() && !main_fields(entry).any(|line| line == MANAGED) {
             return if exe.is_none() {
                 Ok(())
             } else {
@@ -95,7 +93,7 @@ impl Login {
         }
 
         if let Some(exe) = exe {
-            self.write(exe, old.is_some())?;
+            self.write(exe, old.as_deref())?;
         } else if old.is_some() {
             fs::remove_file(&self.entry)?;
         }
@@ -104,7 +102,7 @@ impl Login {
         if let Some(link) = self.registered_link(entry) {
             if fs::read_link(&link).is_ok_and(|target| {
                 let original = original_command(&target);
-                entry.lines().any(|line| line == original)
+                main_fields(entry).any(|line| line == original)
             }) {
                 fs::remove_file(link)?;
             }
@@ -112,7 +110,7 @@ impl Login {
         Ok(())
     }
 
-    fn write(&self, exe: &Path, replace: bool) -> io::Result<()> {
+    fn write(&self, exe: &Path, previous: Option<&str>) -> io::Result<()> {
         let dir = self
             .entry
             .parent()
@@ -133,10 +131,11 @@ impl Login {
         } else {
             exec_line(exe)
         };
-        file.write_all(desktop_entry(&command).as_bytes())?;
-        if replace {
+        if let Some(entry) = previous {
+            file.write_all(update_command(entry, &command).as_bytes())?;
             file.persist(&self.entry)
         } else {
+            file.write_all(desktop_entry(&command).as_bytes())?;
             file.persist_noclobber(&self.entry)
         }
         .map_err(|e| e.error)?;
@@ -170,12 +169,45 @@ impl Login {
     }
 }
 
-fn has_command(entry: &str, path: &Path) -> bool {
+fn main_fields(entry: &str) -> impl Iterator<Item = &str> {
     entry
         .lines()
         .map(str::trim)
-        .find(|line| line.starts_with("Exec="))
-        == Some(&exec_line(path))
+        .skip_while(|line| *line != "[Desktop Entry]")
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+}
+
+// A path repair must leave desktop policy (Hidden, GNOME's enabled flag,
+// OnlyShowIn, etc.) and any separate desktop actions intact.
+fn update_command(entry: &str, command: &str) -> String {
+    let mut updated = String::new();
+    let mut main = false;
+    for line in entry.lines() {
+        if line.trim_start().starts_with('[') {
+            main = line.trim() == "[Desktop Entry]";
+        } else if main
+            && line.split_once('=').is_some_and(|(key, _)| {
+                matches!(
+                    key.trim(),
+                    "Exec" | "X-Hark-Alias" | "X-Hark-Exec" | "X-Hark-PathBytes"
+                )
+            })
+        {
+            continue;
+        }
+        updated.push_str(line);
+        updated.push('\n');
+        if main && line.trim() == MANAGED {
+            updated.push_str(command);
+            updated.push('\n');
+        }
+    }
+    updated
+}
+
+fn has_command(entry: &str, path: &Path) -> bool {
+    main_fields(entry).find(|line| line.starts_with("Exec=")) == Some(&exec_line(path))
 }
 
 fn current_exe() -> Result<PathBuf, Error> {
@@ -410,6 +442,38 @@ mod tests {
     }
 
     #[test]
+    fn moving_hark_preserves_desktop_disable_flags_and_other_actions() {
+        let temp = tempfile::tempdir().unwrap();
+        let login = fixture(temp.path());
+        let old = Path::new("/opt/hark");
+        login.apply(Some(old)).unwrap();
+        let entry = login.read().unwrap().unwrap().replace(
+            "X-GNOME-Autostart-enabled=true",
+            "X-GNOME-Autostart-enabled=false\nHidden=true\nOnlyShowIn=KDE;",
+        );
+        let action = "[Desktop Action Help]\nExec=\"/opt/help\"\n";
+        let disabled = entry + action;
+        fs::write(&login.entry, &disabled).unwrap();
+        login.apply(Some(old)).unwrap();
+        assert_eq!(login.read().unwrap().unwrap(), disabled);
+
+        for exe in [Path::new("/opt/$IT/hark"), Path::new("/usr/bin/hark")] {
+            login.apply(Some(exe)).unwrap();
+            let entry = login.read().unwrap().unwrap();
+            assert!(login.matches(&entry, exe));
+            assert_eq!(
+                main_fields(&entry)
+                    .filter(|l| l.starts_with("Exec="))
+                    .count(),
+                1
+            );
+            assert!(entry.contains("X-GNOME-Autostart-enabled=false\nHidden=true\nOnlyShowIn=KDE;"));
+            assert!(!entry.contains("X-GNOME-Autostart-enabled=true"));
+            assert!(entry.ends_with(action));
+        }
+    }
+
+    #[test]
     fn failed_install_rolls_back_only_the_new_link() {
         let temp = tempfile::tempdir().unwrap();
         let login = fixture(temp.path());
@@ -419,7 +483,7 @@ mod tests {
         fs::create_dir_all(login.entry.parent().unwrap()).unwrap();
         fs::write(&login.entry, "user launcher").unwrap();
         assert_eq!(
-            login.write(exe, false).unwrap_err().kind(),
+            login.write(exe, None).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read_dir(&login.link_dir).unwrap().count(), 0);

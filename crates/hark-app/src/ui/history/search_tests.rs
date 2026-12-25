@@ -4,8 +4,34 @@ use crate::storage::search_tests::{dictation, wait_for, Gated};
 fn painted(page: &mut HistoryPage, storage: &StorageHandle) -> Vec<String> {
     let ctx = egui::Context::default();
     theme::apply(&ctx);
+    frame(&ctx, page, storage, vec![])
+}
+
+fn frame(
+    ctx: &egui::Context,
+    page: &mut HistoryPage,
+    storage: &StorageHandle,
+    events: Vec<egui::Event>,
+) -> Vec<String> {
+    paint_frame(ctx, page, storage, events)
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn paint_frame(
+    ctx: &egui::Context,
+    page: &mut HistoryPage,
+    storage: &StorageHandle,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
     let mut output = ctx.run_ui(
         egui::RawInput {
+            events,
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
                 egui::Vec2::new(1000.0, 760.0),
@@ -18,17 +44,174 @@ fn painted(page: &mut HistoryPage, storage: &StorageHandle) -> Vec<String> {
     );
     output.textures_delta.clear();
     output
-        .shapes
-        .iter()
-        .filter_map(|clipped| match &clipped.shape {
-            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
-            _ => None,
-        })
-        .collect()
 }
 
 fn has(texts: &[String], needle: &str) -> bool {
     texts.iter().any(|t| t.contains(needle))
+}
+
+#[test]
+fn the_search_hint_uses_the_platform_command_key() {
+    use egui::os::OperatingSystem;
+    let gated = Gated::new(|_| {});
+    let mut page = HistoryPage::new();
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    for os in [
+        OperatingSystem::Nix,
+        OperatingSystem::Windows,
+        OperatingSystem::Mac,
+    ] {
+        ctx.set_os(os);
+        let texts = frame(&ctx, &mut page, &gated.handle, vec![]);
+        if os == OperatingSystem::Mac {
+            assert!(
+                has(&texts, "Search dictations · Cmd+F") || has(&texts, "Search dictations · ⌘F")
+            );
+        } else {
+            assert!(has(&texts, "Search dictations · Ctrl+F"));
+        }
+    }
+}
+
+#[test]
+fn clear_confirmation_can_be_cancelled_even_without_visible_results() {
+    let gated = Gated::new(seed);
+    gated.gate.open();
+    let mut page = HistoryPage::new();
+    page.search = "zz".to_string();
+    settle(&mut page, &gated.handle);
+    assert_eq!((page.matching, page.total), (0, 151));
+    for error in [None, Some("read failed".to_string())] {
+        page.fetch_error = error;
+        page.confirm_clear();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        // The first pass sizes a new egui modal.
+        frame(&ctx, &mut page, &gated.handle, vec![]);
+        let texts = frame(&ctx, &mut page, &gated.handle, vec![]);
+        assert!(has(&texts, "Clear history?") && has(&texts, "Delete all history entries"));
+        let escape = egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, &mut page, &gated.handle, vec![escape]);
+        assert!(
+            page.confirm.is_none(),
+            "cannot surface later when rows arrive"
+        );
+    }
+}
+
+#[test]
+fn clear_confirmation_covers_writes_that_land_while_it_is_open() {
+    let gated = Gated::new(seed);
+    let mut page = HistoryPage::new();
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    page.refresh(&gated.handle);
+    page.confirm_clear();
+    frame(&ctx, &mut page, &gated.handle, vec![]);
+    gated.write(StorageCmd::DeleteEntry(EntryKey::from(&page.entries[0])));
+    let texts = frame(&ctx, &mut page, &gated.handle, vec![]);
+    assert_eq!(page.total, 150);
+    assert!(has(&texts, "Deletes all history entries from this device."));
+    assert!(has(&texts, "Delete all history entries"));
+    assert!(!has(&texts, "151 entries"));
+}
+
+fn first_delete(
+    ctx: &egui::Context,
+    page: &mut HistoryPage,
+    storage: &StorageHandle,
+) -> egui::Pos2 {
+    paint_frame(ctx, page, storage, vec![])
+        .shapes
+        .iter()
+        .find(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == theme::icons::TRASH),
+        )
+        .expect("visible Delete button")
+        .shape
+        .visual_bounding_rect()
+        .center()
+}
+
+fn pointer(pos: egui::Pos2, pressed: bool) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+// The writer processes this read after any Delete from the preceding frame.
+fn recent(storage: &StorageHandle) -> Vec<String> {
+    let (reply, rx) = std::sync::mpsc::channel();
+    storage.send(StorageCmd::GetRecentEntries { reply });
+    rx.recv()
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.final_text)
+        .collect()
+}
+
+#[test]
+fn a_search_result_cannot_inherit_a_delete_press() {
+    let gated = Gated::new(|store| {
+        store.record(&dictation(1_000, "alpha 0"), true).unwrap();
+        store.record(&dictation(2_000, "Budget"), true).unwrap();
+    });
+    let mut page = HistoryPage::new();
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    page.refresh(&gated.handle);
+    page.search = "alpha".to_string();
+    let pos = first_delete(&ctx, &mut page, &gated.handle);
+    assert!(page.live.searching());
+    assert_eq!(finals(&page), ["Budget", "alpha 0"]);
+    frame(&ctx, &mut page, &gated.handle, pointer(pos, true));
+    gated.gate.open();
+    settle(&mut page, &gated.handle);
+    assert_eq!(finals(&page), ["alpha 0"]);
+    frame(&ctx, &mut page, &gated.handle, pointer(pos, false));
+    assert_eq!(recent(&gated.handle), ["Budget", "alpha 0"]);
+
+    // A fresh click on the very same spot must still delete the intended row.
+    assert_eq!(first_delete(&ctx, &mut page, &gated.handle), pos);
+    frame(&ctx, &mut page, &gated.handle, pointer(pos, true));
+    frame(&ctx, &mut page, &gated.handle, pointer(pos, false));
+    assert_eq!(recent(&gated.handle), ["Budget"]);
+}
+
+#[test]
+fn a_reused_sqlite_id_never_inherits_a_delete_press_or_expanded_state() {
+    let mut gated = Gated::new(|store| {
+        store.record(&dictation(1_000, "old"), true).unwrap();
+    });
+    let mut page = HistoryPage::new();
+    let ctx = egui::Context::default();
+    theme::apply(&ctx);
+    page.refresh(&gated.handle);
+    let old = EntryKey::from(&page.entries[0]);
+    page.expanded = Some(old);
+    let pos = first_delete(&ctx, &mut page, &gated.handle);
+    frame(&ctx, &mut page, &gated.handle, pointer(pos, true));
+    gated.write(StorageCmd::ClearEntries);
+    gated.store.record(&dictation(2_000, "new"), true).unwrap();
+    frame(&ctx, &mut page, &gated.handle, pointer(pos, false));
+    assert_eq!(page.entries[0].id, old.id);
+    assert_ne!(page.entries[0].ts_ms, old.ts_ms);
+    assert_eq!(page.expanded, None);
+    assert_eq!(recent(&gated.handle), ["new"]);
 }
 
 fn settle(page: &mut HistoryPage, storage: &StorageHandle) {
@@ -128,8 +311,8 @@ fn a_deleted_row_leaves_at_once_even_while_a_search_runs() {
     let gated = Gated::new(seed);
     let mut page = HistoryPage::new();
     page.refresh(&gated.handle);
-    let newest = page.entries[0].id;
-    page.expanded = Some(newest);
+    let newest = EntryKey::from(&page.entries[0]);
+    page.expanded = Some(EntryKey::from(&page.entries[0]));
     page.search = "zz".to_string();
     page.refresh(&gated.handle);
     gated.write(StorageCmd::DeleteEntry(newest));
@@ -154,7 +337,7 @@ fn a_write_during_a_search_is_searched_too() {
         .store
         .record(&dictation(now + 5, "budget again"), true)
         .expect("record");
-    let id = gated.handle.reader().entries(None, 101, 0).expect("rows")[100].id;
+    let id = EntryKey::from(&gated.handle.reader().entries(None, 101, 0).expect("rows")[100]);
     gated.write(StorageCmd::DeleteEntry(id));
     gated.gate.open();
     settle(&mut page, &gated.handle);

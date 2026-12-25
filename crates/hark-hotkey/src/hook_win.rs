@@ -12,7 +12,8 @@
 //! - LLKHF_INJECTED events feed the tracker as `injected` so our own
 //!   synthesized Ctrl+V can never re-trigger PTT.
 //! - Keys pass through `CallNextHookEx` except eligible key-downs in an
-//!   engaged chord: a push-to-talk lock key or the paste-last trigger.
+//!   engaged chord: a push-to-talk lock key or the paste-last trigger
+//!   (including repeats of that trigger until its own release).
 //!   Ctrl+Win passes through because Windows marks Win as used in a chord
 //!   and leaves the Start menu closed on release.
 //! - A hook does NOT see every release. Releases that happen on another
@@ -24,7 +25,7 @@
 //!   held, a thread timer polls the real key state and heals the difference
 //!   (`watchdog_tick`).
 
-use crate::capture::{CaptureEvent, HeldScan};
+use crate::capture::HeldScan;
 use crate::edges::{PttChord, PttEvent};
 use crate::keycode::{PttKeyCode, ALL_KEYS};
 use crate::shortcuts::{ShortcutEvent, ShortcutTracker};
@@ -226,7 +227,7 @@ enum HookState {
         tap: Arc<std::sync::OnceLock<Arc<CaptureTap>>>,
     },
     /// Recording: forward every non-injected chord-capable key edge.
-    Capture { tx: Sender<CaptureEvent> },
+    Capture { tap: Arc<CaptureTap> },
 }
 
 enum EventSink {
@@ -340,13 +341,14 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
                                 .flatten()
                                 .any(|event| tx.disconnected_after(event))
                         }
-                        HookState::Capture { tx } => {
+                        HookState::Capture { tap } => {
                             // Injected input (our own synthesized Ctrl+V) must
                             // never land in a recorded shortcut.
-                            !injected && tx.send(CaptureEvent { key, down }).is_err()
+                            !injected && !tap.forward(key, down)
                         }
                     };
                     if disconnected {
+                        swallow = false;
                         log::warn!("keyboard hook receiver is gone; stopping the hook");
                         unsafe { PostQuitMessage(0) };
                     }
@@ -377,20 +379,21 @@ const SCAN_MS: u64 = 15;
 /// is documented as not yet reflecting the key that is currently being
 /// delivered, so polling from inside the callback would read stale state.
 ///
-/// Retires on the next tick after the tap disarms. Arming again spawns a fresh
-/// one; if that happens inside a tick the two overlap briefly, which is
-/// harmless — duplicate edges are a no-op for `CaptureBuffer`.
-pub(crate) fn spawn_scanner(tap: std::sync::Arc<crate::CaptureTap>) {
+/// The scan id retires this scanner even if the tap is re-armed in one tick.
+pub(crate) fn spawn_scanner(tap: Arc<CaptureTap>, id: u64) {
     let spawned = std::thread::Builder::new()
         .name("hark-hotkey-scan".to_string())
         .spawn(move || {
+            if !tap.scanning(id) {
+                return;
+            }
             let mut scan = HeldScan::new(physically_down);
-            while tap.armed() {
+            while tap.scanning(id) {
                 std::thread::sleep(std::time::Duration::from_millis(SCAN_MS));
-                if !tap.armed() {
+                if !tap.scanning(id) {
                     break;
                 }
-                scan.tick(physically_down, |event| tap.emit_polled(event));
+                scan.tick(physically_down, |event| tap.emit_polled(id, event));
             }
         });
     if let Err(e) = spawned {
@@ -456,17 +459,19 @@ fn spawn_routed(
     Ok(handle)
 }
 
-/// Install the hook for the record-a-shortcut flow: raw key edges arrive on
-/// `tx`. Same install/teardown as `spawn_listener`.
-pub(crate) fn spawn_capture(tx: Sender<CaptureEvent>) -> Result<ListenerHandle, HotkeyError> {
-    spawn_hook("hark-hotkey-capture", HookState::Capture { tx })
+/// Standalone recording uses the same tap and scanner as the shared hook.
+pub(crate) fn spawn_capture(tap: Arc<CaptureTap>) -> Result<ListenerHandle, HotkeyError> {
+    spawn_hook("hark-hotkey-capture", HookState::Capture { tap })
 }
 
 /// Install the hook and pump messages until WM_QUIT. Runs as the entire body
 /// of the dedicated listener thread.
 fn spawn_hook(thread_name: &str, hook_state: HookState) -> Result<ListenerHandle, HotkeyError> {
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<u32, HotkeyError>>(1);
-    let alive = Arc::new(AtomicBool::new(true));
+    let alive = match &hook_state {
+        HookState::Capture { tap } => tap.alive.clone(),
+        HookState::Ptt { .. } => Arc::new(AtomicBool::new(true)),
+    };
 
     let name = thread_name.to_string();
     let thread_alive = alive.clone();

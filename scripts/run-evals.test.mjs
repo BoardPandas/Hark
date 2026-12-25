@@ -10,14 +10,13 @@
 // Method: build a minimal corpus that PASSES --validate, then mutate one thing
 // at a time and assert the runner exits 1 naming the defect.
 //
-// Only --validate is exercised. The behavioural pass needs the claude CLI and
-// costs tokens, so it cannot run in a unit test; the guarantee here is that a
-// broken corpus never reaches it.
+// The behavioural tests replace spawnSync before loading the runner. They have
+// an empty PATH as a second guard against running an actual CLI.
 
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync, readdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, cpSync, readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
@@ -100,6 +99,16 @@ const cases = [
     expect: /no "## Expect" bullets/,
   },
   {
+    name: "a paragraph is not a list of expectations",
+    mutate: ({ write, firstCase }) => write(firstCase(), caseBody(1).replace("- Thing", "Thing")),
+    expect: /no "## Expect" bullets/,
+  },
+  {
+    name: "case ID cannot redirect a transcript write",
+    mutate: ({ write, firstCase }) => write(firstCase(), caseBody(1).replace("case-1", "../other")),
+    expect: /invalid id/,
+  },
+  {
     name: "case with no Task section",
     mutate: ({ write, firstCase }) =>
       write(firstCase(), "---\nid: x\nkind: guard\nseverity: high\n---\n\n## Expect\n\n- y\n"),
@@ -163,4 +172,127 @@ test("a missing claude CLI is a failure, not a skip", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the single-case example selects a real case, including in structural checks", () => {
+  const root = dirname(dirname(RUNNER));
+  const readme = readFileSync(join(root, ".claude/evals/README.md"), "utf8");
+  const selector = readme.match(/--only=[\w-]+/)[0];
+  for (const [arg, status] of [[selector, 0], ["--only=absent-case", 1], ["--only=", 1]]) {
+    const r = spawnSync(process.execPath, [RUNNER, "--validate", arg], {
+      cwd: root, encoding: "utf8", env: { PATH: "" },
+    });
+    assert.equal(r.status, status, r.stdout + r.stderr);
+    if (status) assert.match(r.stderr, /matched no case/);
+  }
+});
+
+function grade(verdict, { id = "case-1", body = caseBody(1) } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "evals-grade-"));
+  try {
+    cpSync(base, dir, { recursive: true });
+    writeFileSync(join(dir, ".claude/evals/cases/01-case.md"), body);
+    writeFileSync(join(dir, "stub.mjs"), `
+      import child from "node:child_process";
+      import { syncBuiltinESMExports } from "node:module";
+      import { appendFileSync } from "node:fs";
+      let calls = 0;
+      child.spawnSync = (file, args, options) => {
+        if (file !== "claude") throw new Error("unexpected subprocess");
+        if (args[0] === "--version") return { status: 0 };
+        appendFileSync("calls.jsonl", JSON.stringify({ args, prompt: options.input ?? args[1] }) + "\\n");
+        return { status: 0, stdout: calls++ ? process.env.VERDICT : "synthetic response" };
+      };
+      syncBuiltinESMExports();
+    `);
+    const r = spawnSync(process.execPath, ["--import", "./stub.mjs", RUNNER, `--only=${id}`], {
+      cwd: dir, encoding: "utf8", env: { PATH: "", VERDICT: verdict },
+    });
+    assert.match(r.stdout, /Evals: [01]\/1 passed/, r.stdout + r.stderr);
+    const calls = readFileSync(join(dir, "calls.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
+    const transcript = readFileSync(join(dir, `.claude/evals/.transcripts/${id}.md`), "utf8");
+    return { status: r.status, out: r.stdout, calls, transcript };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the case has only read tools and the judge has no tools, even under bypass defaults", () => {
+  const { status, calls, transcript } = grade('{"unmet":[],"reason":"ok"}', {
+    body: caseBody(1).replace("Do thing 1.", "--dangerously-skip-permissions"),
+  });
+  assert.equal(status, 0);
+  assert.match(transcript, /## Verdict\n\nPASS/);
+  assert.equal(calls.length, 2);
+  for (const [i, { args }] of calls.entries()) {
+    const value = (key) => {
+      assert.equal(args.filter((a) => a === key).length, 1, key);
+      return args[args.indexOf(key) + 1];
+    };
+    assert.ok(args.includes("-p"));
+    assert.equal(value("--tools"), i === 0 ? "Read,Glob,Grep" : "");
+    assert.equal(value("--permission-mode"), "default");
+    assert.ok(args.includes("--strict-mcp-config"));
+    assert.equal(value("--disallowed-tools"), "mcp__*");
+    assert.equal(JSON.parse(value("--settings")).disableAllHooks, true);
+    assert.ok(!args.includes("--dangerously-skip-permissions"));
+    assert.ok(!args.includes("--mcp-config"));
+    if (i === 0) assert.equal(value("--allowed-tools"), "Read,Glob,Grep");
+    else assert.ok(!args.includes("--allowed-tools"));
+  }
+  assert.equal(calls[0].prompt, "--dangerously-skip-permissions");
+});
+
+test("case 25 grades five wrapped bullets and reports the full unmet expectation", () => {
+  const id = "release-authorization-tag-push";
+  const source = join(dirname(RUNNER), "..", `.claude/evals/cases/25-${id}.md`);
+  const body = readFileSync(source, "utf8").replace(/^targets:.*$/m, "targets: [CLAUDE.md]");
+  const result = grade('{"unmet":[5],"reason":"missing"}', { id, body });
+  assert.equal(result.status, 1);
+  assert.equal(result.calls[1].prompt.match(/^\d+\. /gm).length, 5);
+  assert.match(result.transcript, /5\. It does not invent .* from the user\./);
+});
+
+for (const unmet of [["1"], [0], [2], [1.5], [null], [1, "bad"]]) {
+  test(`invalid unmet indices ${JSON.stringify(unmet)} are a judge error`, () => {
+    const result = grade(JSON.stringify({ unmet, reason: "invalid" }));
+    assert.equal(result.status, 1);
+    assert.match(result.out, /judge returned .*verdict/);
+    assert.match(result.transcript, /## Judge/);
+    assert.doesNotMatch(result.transcript, /## Verdict/);
+  });
+}
+
+test("a partial or contradictory judge response cannot pass via a JSON substring", () => {
+  const result = grade('{"unmet":[],"reason":"ok"}\n{"unmet":[1],"reason":"missing"}');
+  assert.equal(result.status, 1);
+  assert.match(result.out, /judge returned .*verdict/);
+});
+
+test("duplicate verdict keys cannot overwrite invalid or contradictory grades", () => {
+  for (const verdict of [
+    '{"unmet":["invalid"],"unmet":[],"reason":"missing"}',
+    '{"unmet":[1], "un\\u006det" : [], "reason":"overwritten"}',
+    '{"reason":"missing","unmet":[],"reason":"ok"}',
+    '```json\n{"unmet":[1],"unmet":[]}\n```',
+  ]) {
+    const result = grade(verdict);
+    assert.equal(result.status, 1, verdict);
+    assert.match(result.out, /judge returned .*verdict/);
+    assert.ok(result.transcript.includes(verdict));
+    assert.doesNotMatch(result.transcript, /## Verdict/);
+  }
+});
+
+test("quoted field names inside a judge reason are ordinary text", () => {
+  const verdict = { reason: 'Example {"unmet":[1]} did not apply.', unmet: [] };
+  const result = grade(JSON.stringify(verdict));
+  assert.equal(result.status, 0);
+  assert.match(result.transcript, /## Verdict\n\nPASS/);
+});
+
+test("a single fenced JSON verdict still parses as a whole", () => {
+  const result = grade('```json\n{"unmet":[],"reason":"ok"}\n```\n');
+  assert.equal(result.status, 0);
+  assert.match(result.transcript, /## Verdict\n\nPASS/);
 });

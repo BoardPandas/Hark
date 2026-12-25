@@ -2,12 +2,11 @@
 
 use std::marker::PhantomData;
 use std::rc::Rc;
-use windows::core::{factory, w, Error, Result, HSTRING, PCWSTR};
+use windows::core::{factory, Error, Result, HSTRING};
 use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
 use windows::Foundation::TypedEventHandler;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_SINGLETHREADED};
 use windows::Win32::UI::Shell::IDataTransferManagerInterop;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
 
 pub(super) struct WindowsShare {
     manager: DataTransferManager,
@@ -26,18 +25,12 @@ impl WindowsShare {
             RoInitialize(RO_INIT_SINGLETHREADED)?;
         }
         let apartment = Apartment;
-        // SAFETY: only read a top-level HWND and confirm that it is ours.
-        let hwnd = unsafe { FindWindowW(PCWSTR::null(), w!("Hark"))? };
-        let mut process = 0;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, Some(&mut process));
-        }
-        if process != std::process::id() {
-            return Err(Error::new(
+        let hwnd = super::files::main_window().ok_or_else(|| {
+            Error::new(
                 windows::core::HRESULT(0x80004005_u32 as i32),
                 "Hark's main window is unavailable.",
-            ));
-        }
+            )
+        })?;
         let interop: IDataTransferManagerInterop =
             factory::<DataTransferManager, IDataTransferManagerInterop>()?;
         // SAFETY: hwnd is our live main window; the interface is from WinRT.

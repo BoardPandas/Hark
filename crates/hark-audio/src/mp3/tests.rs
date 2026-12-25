@@ -54,6 +54,46 @@ fn meeting_dir_with(dir: &Path, me_samples: &[i16], them_samples: &[i16]) -> (Pa
 }
 
 #[test]
+fn encrypted_archive_write_reports_the_file_error_and_keeps_the_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = hark_crypto::MasterKey::generate()
+        .unwrap()
+        .audio_key(1)
+        .unwrap();
+    let me = dir.path().join(spool::ME_FILE);
+    write_spool(&me, &tone(0.2, 440.0, 0.5));
+    let before = std::fs::read(&me).unwrap();
+    // A directory blocks creation even when the test process is privileged.
+    std::fs::create_dir(dir.path().join(format!("{ARCHIVE_FILE}.tmp"))).unwrap();
+    let err = compress_meeting_dir_with_key(dir.path(), Some(&key)).unwrap_err();
+    assert!(
+        matches!(&err, EncodeError::Io(e) if e.raw_os_error().is_some()),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&me).unwrap(), before);
+    assert!(!dir.path().join(ARCHIVE_FILE).exists());
+}
+
+#[test]
+fn legacy_migration_reports_the_file_error_and_keeps_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = hark_crypto::MasterKey::generate()
+        .unwrap()
+        .audio_key(1)
+        .unwrap();
+    let me = dir.path().join(spool::ME_FILE);
+    write_spool(&me, &[1, 2, 3]);
+    let before = std::fs::read(&me).unwrap();
+    std::fs::create_dir(dir.path().join(format!("{}.enc.tmp", spool::ME_FILE))).unwrap();
+    let err = migrate_meeting_dir(dir.path(), &key).unwrap_err();
+    assert!(
+        matches!(&err, EncodeError::Io(e) if e.raw_os_error().is_some()),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&me).unwrap(), before);
+}
+
+#[test]
 fn archive_keeps_channels_independent_not_joint_stereo() {
     let dir = tempfile::tempdir().expect("tempdir");
     let loud = tone(1.0, 440.0, 0.5);

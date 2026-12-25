@@ -10,6 +10,7 @@
 //! Meeting writes (`meetings.rs`) run here too, including the audio storage
 //! cap, so database rows and meeting folders change on one thread.
 
+mod commits;
 #[cfg(test)]
 pub(crate) mod insights_tests;
 pub mod meetings;
@@ -21,7 +22,7 @@ use hark_config::Settings;
 use hark_pipeline::DictationRecord;
 use hark_store::{Entry, Insights, InsightsRequest, NewDictation, Retention, Store, StoreError};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -35,6 +36,23 @@ use std::time::Duration;
 /// sender, alive until its request returns. That dictation is being abandoned
 /// anyway, so there is nothing of it to wait for.
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(500);
+
+/// SQLite may reuse an id after deletion. Match the store's entry_exists
+/// identity from the initial pointer press through the queued deletion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EntryKey {
+    pub id: i64,
+    pub ts_ms: i64,
+}
+
+impl From<&Entry> for EntryKey {
+    fn from(entry: &Entry) -> Self {
+        Self {
+            id: entry.id,
+            ts_ms: entry.ts_ms,
+        }
+    }
+}
 
 /// What the worker executes. `Record` carries the policy that was active
 /// when its pipeline started (settings changes restart the pipeline, so the
@@ -59,7 +77,7 @@ pub enum StorageCmd {
     /// takes effect at save/startup, not at the next dictation.
     Prune(Retention),
     /// History panel: delete one entry.
-    DeleteEntry(i64),
+    DeleteEntry(EntryKey),
     /// History panel "Clear all": entries only, stats untouched.
     ClearEntries,
     /// Stats panel "Reset stats": counters and numeric events; entries untouched.
@@ -75,6 +93,11 @@ pub enum StorageCmd {
     },
     /// Meeting rows, segments, notes, and meeting audio on disk.
     Meeting(meetings::MeetingCmd),
+    /// A UI edit needs a commit receipt before an update can close its editor.
+    Edit {
+        cmd: meetings::MeetingCmd,
+        reply: Sender<Option<&'static str>>,
+    },
 }
 
 /// The dictation-record half of the policy, cloned into the event pump at
@@ -108,17 +131,31 @@ pub struct StorageHandle {
     audio_key: Option<hark_crypto::AudioKey>,
     generations: Arc<Generations>,
     worker: Option<JoinHandle<()>>,
-    /// Disconnects when the worker returns; never carries a value.
-    worker_done: Receiver<()>,
+    /// Sends once after the queue drains and the writer closes. An update
+    /// takes the receiver to await this confirmation after the UI has gone.
+    worker_done: Option<Receiver<DrainResult>>,
+    edits: commits::Receipts,
 }
+
+pub type DrainResult = Result<(), &'static str>;
 
 #[derive(Default)]
 struct Generations {
     all: AtomicU64,
     dictation: AtomicU64,
+    draining: AtomicBool,
 }
 
 impl StorageHandle {
+    pub fn take_drain_confirmation(&mut self) -> Option<Receiver<DrainResult>> {
+        self.generations.draining.store(true, Ordering::Release);
+        self.worker_done.take()
+    }
+
+    pub fn restart_blocker(&mut self) -> Option<&'static str> {
+        self.edits.poll()
+    }
+
     /// A sender clone for the event pump (`PipelineController`).
     pub fn sender(&self) -> Sender<StorageCmd> {
         self.tx.clone().expect("sender present until drop")
@@ -128,7 +165,7 @@ impl StorageHandle {
     /// only happens at shutdown; nothing useful is left to do then.
     pub fn send(&self, cmd: StorageCmd) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send(cmd);
+            let _ = tx.send(self.edits.track(cmd));
         }
     }
 
@@ -170,8 +207,8 @@ impl Drop for StorageHandle {
     /// the pipeline.
     fn drop(&mut self) {
         self.tx.take();
-        if let Some(worker) = self.worker.take() {
-            match self.worker_done.recv_timeout(SHUTDOWN_GRACE) {
+        if let (Some(worker), Some(done)) = (self.worker.take(), self.worker_done.take()) {
+            match done.recv_timeout(SHUTDOWN_GRACE) {
                 Err(mpsc::RecvTimeoutError::Timeout) => log::warn!(
                     "storage: a sender is still open after {} ms (an abandoned dictation); \
                      not waiting for it",
@@ -226,8 +263,8 @@ fn start(
     let worker = std::thread::Builder::new()
         .name("hark-storage".to_string())
         .spawn(move || {
-            let _done: Sender<()> = done_tx;
-            worker_loop(writer, rx, worker_generations, &meetings_dir, ctx)
+            let result = worker_loop(writer, rx, worker_generations, &meetings_dir, ctx);
+            let _ = done_tx.send(result);
         })
         .expect("spawning the storage thread cannot fail");
     StorageHandle {
@@ -237,7 +274,8 @@ fn start(
         audio_key,
         generations,
         worker: Some(worker),
-        worker_done,
+        worker_done: Some(worker_done),
+        edits: commits::Receipts::default(),
     }
 }
 
@@ -247,8 +285,9 @@ fn worker_loop(
     generations: Arc<Generations>,
     meetings_dir: &Path,
     ctx: egui::Context,
-) {
+) -> DrainResult {
     let mut dictation_awaits_refresh = false;
+    let mut commits = commits::Writes::default();
     while let Ok(cmd) = rx.recv() {
         let (affects_dictation, wakes_on_reply) = match &cmd {
             StorageCmd::Record { .. }
@@ -259,11 +298,19 @@ fn worker_loop(
             | StorageCmd::ResetStats => (true, false),
             StorageCmd::GetInsights { .. }
             | StorageCmd::GetRecentEntries { .. }
+            | StorageCmd::Edit { .. }
             | StorageCmd::Meeting(meetings::MeetingCmd::AssignSpeaker { .. })
+            | StorageCmd::Meeting(meetings::MeetingCmd::Recover { .. })
+            | StorageCmd::Meeting(meetings::MeetingCmd::MeasureAudio { .. })
+            | StorageCmd::Meeting(meetings::MeetingCmd::DeleteAllAudio { .. })
+            | StorageCmd::Meeting(meetings::MeetingCmd::EnforceCap { .. })
             | StorageCmd::Meeting(meetings::MeetingCmd::Delete { .. }) => (false, true),
             StorageCmd::Meeting(_) => (false, false),
         };
-        let changed = match apply(&mut store, meetings_dir, cmd) {
+        let edit = commits::Edit::from_command(&cmd);
+        let result = apply(&mut store, meetings_dir, cmd);
+        commits.observe(edit, &result, generations.draining.load(Ordering::Acquire));
+        let changed = match result {
             Ok(changed) => changed,
             // Log labels and causes only; a failed history write must never
             // disturb dictation (the hot path finished before this ran).
@@ -293,6 +340,7 @@ fn worker_loop(
             crate::app::wake_ui(&ctx);
         }
     }
+    commits.drain_result()
 }
 
 #[derive(Debug)]
@@ -332,7 +380,10 @@ fn apply(store: &mut Store, meetings_dir: &Path, cmd: StorageCmd) -> Result<bool
             Ok(true)
         }
         StorageCmd::Prune(retention) => Ok(store.prune(retention, unix_now_ms())? > 0),
-        StorageCmd::DeleteEntry(id) => Ok(store.delete_entry(id)?),
+        StorageCmd::DeleteEntry(key) => {
+            // Both calls run on the only writer, without dequeuing other commands.
+            Ok(store.entry_exists(key.id, key.ts_ms)? && store.delete_entry(key.id)?)
+        }
         StorageCmd::ClearEntries => Ok(store.clear_entries()? > 0),
         StorageCmd::ResetStats => {
             store.reset_stats(unix_now_ms())?;
@@ -348,7 +399,9 @@ fn apply(store: &mut Store, meetings_dir: &Path, cmd: StorageCmd) -> Result<bool
             let _ = reply.send(result);
             Ok(false)
         }
-        StorageCmd::Meeting(cmd) => Ok(meetings::apply(store, meetings_dir, cmd)?),
+        StorageCmd::Meeting(cmd) | StorageCmd::Edit { cmd, .. } => {
+            Ok(meetings::apply(store, meetings_dir, cmd)?)
+        }
     }
 }
 
@@ -463,7 +516,7 @@ mod tests {
         let (wake, wakes) = mpsc::channel();
         ctx.set_repaint_observer(move |info| wake.send(info.viewport_id).unwrap());
         let generations = Arc::new(Generations::default());
-        worker_loop(store, rx, generations.clone(), dir.path(), ctx);
+        worker_loop(store, rx, generations.clone(), dir.path(), ctx).unwrap();
         assert_eq!(
             wakes.try_iter().collect::<Vec<_>>(),
             [egui::ViewportId::ROOT; 2]
@@ -586,11 +639,16 @@ mod tests {
         for _ in 0..2 {
             apply(&mut store, no_meetings(), record_cmd(true, KEEP_ALL)).expect("apply");
         }
-        let id = store.entries(None, 1, 0).expect("entries")[0].id;
-
-        assert!(apply(&mut store, no_meetings(), StorageCmd::DeleteEntry(id)).expect("delete"));
+        let key = EntryKey::from(&store.entries(None, 1, 0).expect("entries")[0]);
+        let stale = EntryKey {
+            ts_ms: key.ts_ms - 1,
+            ..key
+        };
+        assert!(!apply(&mut store, no_meetings(), StorageCmd::DeleteEntry(stale)).unwrap());
+        assert_eq!(store.entry_count(None).unwrap(), 2);
+        assert!(apply(&mut store, no_meetings(), StorageCmd::DeleteEntry(key)).expect("delete"));
         assert!(
-            !apply(&mut store, no_meetings(), StorageCmd::DeleteEntry(id)).expect("re-delete"),
+            !apply(&mut store, no_meetings(), StorageCmd::DeleteEntry(key)).expect("re-delete"),
             "a missing id is not a change"
         );
         assert!(apply(&mut store, no_meetings(), StorageCmd::ClearEntries).expect("clear"));

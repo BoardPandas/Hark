@@ -15,7 +15,7 @@ use crate::ui::settings::SettingsPage;
 use crate::ui::spellbook::SpellbookPage;
 use crate::ui::stats::StatsPage;
 use crate::ui::{pages, settings, shell};
-use crate::update::Updater;
+use crate::update::{Handoff, Phase, Updater};
 use crate::{storage, theme, tray, window_behavior, window_state};
 use hark_config::{Settings, VoiceName};
 use std::sync::mpsc::{self, Receiver};
@@ -52,16 +52,20 @@ pub struct HarkApp {
     /// Update check/self-update state, shared by the startup banner and the
     /// Settings section.
     updater: Updater,
+    /// Taken once a verified restart has been handed to main. Ignore further
+    /// input while the root close command passes through the event loop.
+    handoff: Option<mpsc::Sender<Handoff>>,
     /// Declared before `activations` on purpose (same reasoning as
     /// `pipeline`/`storage`): fields drop in order, so the listener thread is
     /// stopped and joined before the channel it sends on goes away.
     _activation_listener: Option<hark_single_instance::ActivationListener>,
+    #[cfg(target_os = "macos")]
+    _reopen: crate::macos::Reopen,
     /// Activation requests from later launches (Start menu, shortcut, taskbar)
     /// that found this instance already running. The listener thread only
     /// sends and wakes the loop; showing the window happens here, on the main
-    /// thread. `None` if the listener could not start, which costs activation
-    /// and nothing else.
-    activations: Option<Receiver<()>>,
+    /// thread. LaunchServices can reopen a Mac app without a second process.
+    activations: Receiver<()>,
     /// Where the window opens: restored on the first `logic` pass, tracked
     /// from the root viewport, persisted by `save`.
     window: window_state::Memory,
@@ -71,7 +75,11 @@ pub struct HarkApp {
 }
 
 impl HarkApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        handoff: mpsc::Sender<Handoff>,
+        update_failed: bool,
+    ) -> Self {
         theme::apply(&cc.egui_ctx);
         install_gpu_diagnostics(cc);
         #[cfg(target_os = "linux")]
@@ -139,7 +147,7 @@ impl HarkApp {
         // to have. Showing waits for the first `logic` pass so the restored
         // geometry is applied first — viewport commands run in the order they
         // were queued, and made-visible-then-resized is a visible flash.
-        let show_at_startup = !pipeline.is_running();
+        let show_at_startup = !pipeline.is_running() || update_failed;
         // A hidden window is not guaranteed a natural first frame; one
         // explicit repaint makes `logic` run (creating the tray, placing and
         // showing the window) even if the window never shows.
@@ -148,14 +156,19 @@ impl HarkApp {
         // Opt-in (default on): one background check at startup surfaces a
         // banner if a newer release exists. Runs on a worker thread.
         let mut updater = Updater::new();
-        if settings.updates.check_on_startup {
+        if update_failed {
+            updater.handoff_failed("Hark reopened without updating. Check that your recent changes were saved, then check for updates to try again.".into());
+        } else if settings.updates.check_on_startup {
             updater.start_check(&cc.egui_ctx);
         }
 
         // Same shape as the tray and pipeline pumps: a thread that owns the
         // blocking wait, a channel into the UI, and one repaint per event so a
         // hidden, idle window actually wakes up to drain it.
-        let (activations, listener) = start_activation_listener(&cc.egui_ctx);
+        let (activate, activations) = mpsc::channel();
+        #[cfg(target_os = "macos")]
+        let reopen = crate::macos::Reopen::new(activate.clone(), cc.egui_ctx.clone());
+        let listener = start_activation_listener(&cc.egui_ctx, activate);
 
         HarkApp {
             meetings_applied: settings.clone(),
@@ -171,11 +184,66 @@ impl HarkApp {
             page,
             views,
             updater,
+            handoff: Some(handoff),
             _activation_listener: listener,
+            #[cfg(target_os = "macos")]
+            _reopen: reopen,
             activations,
             window: window_state::Memory::load(cc.storage),
             show_at_startup,
         }
+    }
+
+    /// Recheck immediately before accepting the prepared package. If work
+    /// started during preparation, keep the download for an explicit retry.
+    fn poll_update(&mut self, ctx: &egui::Context) -> bool {
+        if matches!(
+            self.updater.phase(),
+            Phase::Installing(_) | Phase::Ready { .. } | Phase::Restarting(_)
+        ) {
+            self.updater.restart_blocker = if self.meetings.is_recording() {
+                Some("Stop the meeting before restarting Hark.")
+            } else if !self.meetings.finishing().is_empty() {
+                Some("Wait for meeting processing to finish before restarting.")
+            } else if let Some(reason) = self.views.meetings.restart_blocker() {
+                Some(reason)
+            } else if let Some(reason) = self
+                .storage
+                .as_mut()
+                .and_then(storage::StorageHandle::restart_blocker)
+            {
+                Some(reason)
+            } else if self.views.settings.draft != self.settings {
+                Some("Save or discard Settings changes before restarting.")
+            } else if self
+                .views
+                .invocations
+                .has_unsaved_edits(&self.settings.invocations)
+            {
+                Some("Save or cancel your changes in Invocations before restarting.")
+            } else if self
+                .views
+                .spellbook
+                .has_unsaved_edits(&self.settings.spellbook.entries)
+            {
+                Some("Save or clear your changes in Spellbook before restarting.")
+            } else {
+                self.pipeline.restart_blocker()
+            };
+        }
+        let Some(staged) = self.updater.poll(|| self.pipeline.try_retire_if_idle()) else {
+            return false;
+        };
+        let drained = self
+            .storage
+            .as_mut()
+            .and_then(storage::StorageHandle::take_drain_confirmation);
+        let tx = self.handoff.take().expect("only one update handoff");
+        if tx.send(Handoff { staged, drained }).is_err() {
+            log::error!("update handoff receiver closed");
+        }
+        self.window_behavior.quit(ctx);
+        true
     }
 
     /// Create the tray once on the first `logic` pass (see the `tray` field).
@@ -256,14 +324,7 @@ impl HarkApp {
             self.settings.meeting.audio_cap_mb != self.meetings_applied.meeting.audio_cap_mb;
         self.meetings.apply_settings(&self.settings, ctx);
         if cap_changed {
-            if let Some(storage) = &self.storage {
-                storage.send(storage::StorageCmd::Meeting(
-                    storage::meetings::MeetingCmd::EnforceCap {
-                        cap_bytes: self.settings.meeting.audio_cap_bytes(),
-                        protected: self.meetings.protected_ids(),
-                    },
-                ));
-            }
+            self.meetings.enforce_cap();
         }
         self.meetings_applied = self.settings.clone();
     }
@@ -324,7 +385,7 @@ impl HarkApp {
     /// including when the window is hidden and between dictations (see
     /// [`crate::overlay::register`]). Stopping the pipeline drops the meter,
     /// ending registration and retiring the overlay window.
-    fn show_recording_overlay(&mut self, ctx: &egui::Context) {
+    fn show_recording_overlay(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let (Some(meter), Some(recording), Some(feedback)) = (
             self.pipeline.level_meter(),
             self.pipeline.recording_flag(),
@@ -332,7 +393,7 @@ impl HarkApp {
         ) else {
             return;
         };
-        let monitor = ctx.input(|i| i.viewport().monitor_size);
+        let monitor = crate::overlay::root_monitor(frame);
         crate::overlay::register(ctx, meter, recording, feedback, monitor);
 
         // A hidden overlay sleeps, so the pill's first frame of a dictation has
@@ -384,11 +445,8 @@ fn install_gpu_diagnostics(cc: &eframe::CreationContext<'_>) {
 /// so a hard error here would trade a minor annoyance for a dead app.
 fn start_activation_listener(
     ctx: &egui::Context,
-) -> (
-    Option<Receiver<()>>,
-    Option<hark_single_instance::ActivationListener>,
-) {
-    let (tx, rx) = mpsc::channel();
+    tx: mpsc::Sender<()>,
+) -> Option<hark_single_instance::ActivationListener> {
     let ctx = ctx.clone();
     match hark_single_instance::listen(move || {
         // Send first, then wake: the loop must find the event already queued
@@ -398,10 +456,10 @@ fn start_activation_listener(
             wake_ui(&ctx);
         }
     }) {
-        Ok(listener) => (Some(rx), Some(listener)),
+        Ok(listener) => Some(listener),
         Err(e) => {
             log::warn!("activation listener not started ({e}); a second launch will exit quietly");
-            (None, None)
+            None
         }
     }
 }
@@ -509,33 +567,38 @@ fn open_storage(ctx: &egui::Context) -> (Option<storage::StorageHandle>, Option<
 }
 
 impl eframe::App for HarkApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if self.handoff.is_none() {
+            return;
+        }
         // `logic` runs for the root viewport only (the recording overlay paints
         // through its own callback), so this is the one place that sees the
         // main window's geometry and nothing else's.
-        self.window.tick(ctx);
+        self.window.tick(ctx, frame);
         self.window_behavior.apply(ctx, &self.settings.general);
         if std::mem::take(&mut self.show_at_startup) {
             show_window(ctx);
         }
         self.ensure_tray(ctx);
         self.pipeline.drain_events();
-        self.meetings.drain_events();
+        self.pipeline.apply_pending_refresh(&self.settings, ctx);
         self.sync_meeting_settings(ctx);
+        self.meetings.drain_events(&self.settings, ctx);
+        self.views.meetings.poll_exports();
+        if self.poll_update(ctx) {
+            return;
+        }
         for _ in 0..self.pipeline.drain_meeting_toggles() {
             self.meetings.toggle();
         }
         self.show_meeting_prompt(ctx);
         self.views.settings.poll();
-        self.updater.poll();
         self.handle_tray_actions(ctx);
-        if let Some(rx) = &self.activations {
-            handle_activations(ctx, rx, &mut self.page, || {
-                self.views.settings.leave(&mut self.pipeline);
-            });
-        }
+        handle_activations(ctx, &self.activations, &mut self.page, || {
+            self.views.settings.leave(&mut self.pipeline);
+        });
         self.handle_close(ctx);
-        self.show_recording_overlay(ctx);
+        self.show_recording_overlay(ctx, frame);
         let meeting_tray = self.meeting_tray();
         if let Some(tray) = &mut self.tray {
             tray.apply(
@@ -563,6 +626,9 @@ impl eframe::App for HarkApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.handoff.is_none() {
+            return;
+        }
         shell::show(
             ui,
             &mut self.page,
@@ -586,6 +652,68 @@ impl eframe::App for HarkApp {
 mod tests {
     use super::*;
     use egui::{ViewportCommand, ViewportId};
+
+    #[test]
+    fn after_a_failed_deletion_an_empty_editor_can_retry_saving_without_new_edits() {
+        fn retry(mut show: impl FnMut(&mut egui::Ui) -> bool) {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut draw = |events| {
+                let mut save = false;
+                let mut frame = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        save |= show(ui);
+                    },
+                );
+                frame.textures_delta.clear();
+                (save, frame.shapes)
+            };
+            let (save, shapes) = draw(vec![]);
+            assert!(!save);
+            let pos = shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "Retry saving" => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("save retry");
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            assert!(
+                draw(vec![
+                    egui::Event::PointerMoved(pos),
+                    click(true),
+                    click(false)
+                ])
+                .0
+            );
+        }
+        let mut settings = Settings::default();
+        settings.spellbook.entries.clear();
+        settings.invocations.entries.clear();
+        let mut book = SpellbookPage::new();
+        let mut invocations = InvocationsPage::new();
+        book.set_notice(Some("Save failed".into()));
+        invocations.set_notice(Some("Save failed".into()));
+        assert!(book.has_unsaved_edits(&settings.spellbook.entries));
+        assert!(invocations.has_unsaved_edits(&settings.invocations));
+        retry(|ui| book.show(ui, &mut settings.spellbook.entries));
+        retry(|ui| invocations.show(ui, &mut settings.invocations));
+        book.set_notice(None);
+        invocations.set_notice(None);
+        assert!(!book.has_unsaved_edits(&settings.spellbook.entries));
+        assert!(!invocations.has_unsaved_edits(&settings.invocations));
+    }
 
     #[test]
     fn second_launch_leaves_settings_and_restores_the_window_before_focus() {

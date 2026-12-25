@@ -23,26 +23,23 @@ Set in Settings → Dictation → Speech to text, below the cloud provider: the 
 | Mode | Behavior | STT API key needed |
 |---|---|---|
 | `off` (default) | Never used. No download, no RAM, no behavior change. | Yes |
-| `fallback` | Cloud first. Any cloud failure — timeout, connection, 5xx, **or auth** — falls back to the local model. | Yes |
+| `fallback` | Cloud first. A ready local model can rescue any cloud error, including an expired key. | Yes |
 | `primary` | Local speech recognition only. A non-Verbatim voice can still send text to a cleanup provider ([stt_card.rs:158-172](../../crates/hark-app/src/ui/settings/stt_card.rs#L158-L172)). | **No** |
 
-Auth failures fall back deliberately: a user whose key has expired would rather
-have their words than a diagnostic. The dictation record still names which engine
-produced the text, so history never misattributes the result.
+After a Gemini or OpenAI live error, a ready Backup tries the preserved clip
+first. If local decoding fails, Hark can still replay the clip to the cloud.
+Exceeding the hold limit keeps the cloud first. Both cases spend the one
+cloud retry ([engines.rs:12-15](../../crates/hark-pipeline/src/worker/engines.rs#L12-L15),
+[local.rs:263-314](../../crates/hark-pipeline/src/local.rs#L263-L314)).
+If the pipeline stops while one engine is working, it skips the other engine
+and discards the cancelled dictation ([recovery_tests.rs:100-132](../../crates/hark-pipeline/src/worker/recovery_tests.rs#L100-L132)).
 
-One case reverses the order. With a streaming provider (Gemini Live, or OpenAI
-with Live transcribe), a stream that fails has already spent the dictation's
-first cloud attempt. In `fallback` mode with the model ready, the on-device
-engine then goes first and the cloud replay becomes the rescue: a stalled live
-turn means the provider is struggling right now, and replaying to it made a
-rescued dictation take 8 to 11 seconds
-([hark-pipeline/src/local.rs:218-263](../../crates/hark-pipeline/src/local.rs#L218-L263)).
-
-`primary` is the only mode that lets the pipeline start without a resolvable API
-key — see `PipelineController::start_worker`, which skips the keychain failure
-path when `mode.uses_cloud()` is false
-([hark-app/src/pipeline.rs:186-206](../../crates/hark-app/src/pipeline.rs#L186-L206),
-[hark-config/src/local.rs:42](../../crates/hark-config/src/local.rs#L42)).
+Only `primary` allows startup without a speech API key. If Hark cannot
+initialize the local plan, it reports an on-device error and keeps the failed
+clip in memory for retry. It never switches to cloud recognition
+([pipeline.rs:259-270](../../crates/hark-app/src/pipeline.rs#L259-L270),
+[engines.rs:23-36](../../crates/hark-pipeline/src/worker/engines.rs#L23-L36),
+[recovery_tests.rs:134-177](../../crates/hark-pipeline/src/worker/recovery_tests.rs#L134-L177)).
 
 ## The model
 
@@ -102,7 +99,7 @@ weights are actually on disk**, the pipeline limits each batch HTTP request to
 the clip is
 ([hark-config/src/local.rs:52-56](../../crates/hark-config/src/local.rs#L52-L56),
 [local.rs:105-109](../../crates/hark-config/src/local.rs#L105-L109),
-[hark-pipeline/src/plan.rs:208-232](../../crates/hark-pipeline/src/plan.rs#L208-L232)).
+[hark-pipeline/src/plan.rs:228-237](../../crates/hark-pipeline/src/plan.rs#L228-L237)).
 
 The adapter uses `build_with_total_timeout` to set the deadline on each
 request, overriding the client’s default
@@ -162,9 +159,9 @@ load is next (`LocalPlan::needs_load_wait`). A preload that has already finished
 costs the dictation nothing, so the status bar never says "loading model" for
 it. When the wait is real, the event goes out before the worker blocks, so the
 app does not look frozen
-([events.rs:87-91](../../crates/hark-pipeline/src/events.rs#L87-L91),
-[worker/engines.rs:75-82](../../crates/hark-pipeline/src/worker/engines.rs#L75-L82),
-[local.rs:154-161](../../crates/hark-pipeline/src/local.rs#L154-L161)).
+([events.rs:98-102](../../crates/hark-pipeline/src/events.rs#L98-L102),
+[worker/engines.rs:84-103](../../crates/hark-pipeline/src/worker/engines.rs#L84-L103),
+[local.rs:156-163](../../crates/hark-pipeline/src/local.rs#L156-L163)).
 
 ## Build-time cost and the `local-engine` feature
 
@@ -213,11 +210,11 @@ hark-app/
 ```
 
 The policy in `hark-pipeline/src/local.rs` is expressed over a `Transcriber`
-trait ([local.rs:199-207](../../crates/hark-pipeline/src/local.rs#L199-L207)) so it is unit-tested
+trait ([local.rs:215-225](../../crates/hark-pipeline/src/local.rs#L215-L225)) so it is unit-tested
 without a network or a 670 MB model on disk. The engine slot is generic over
 the engine type for the same reason: the wait-for-preload behaviour is tested
 with a stand-in instead of the real model
-([local.rs:545-579](../../crates/hark-pipeline/src/local.rs#L545-L579)).
+([local.rs:600-626](../../crates/hark-pipeline/src/local.rs#L600-L626)).
 
 ## Gotchas worth keeping
 
@@ -259,5 +256,5 @@ HARK_LOCAL_MODEL_DIR=<model dir> \
 
 Each of these was written for, or caught, a real bug ([what counts as a good test](../GLOSSARY.md#testing)). Fix the code before touching the test.
 
-- `a_failed_live_stream_goes_on_device_without_a_cloud_replay` ([local.rs:498-509](../../crates/hark-pipeline/src/local.rs#L498-L509)): the backup engine rescues a stall straight away.
-- `after_a_failed_live_stream_the_cloud_replay_rescues_a_local_failure` ([local.rs:512-518](../../crates/hark-pipeline/src/local.rs#L512-L518)): the cloud is still tried if the backup fails.
+- `a_failed_live_stream_goes_on_device_without_a_cloud_replay` ([local.rs:532-544](../../crates/hark-pipeline/src/local.rs#L532-L544)): the backup engine rescues a stall straight away.
+- `after_a_failed_live_stream_the_cloud_replay_rescues_a_local_failure` ([local.rs:546-553](../../crates/hark-pipeline/src/local.rs#L546-L553)): the cloud is still tried if the backup fails.

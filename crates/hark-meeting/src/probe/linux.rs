@@ -27,6 +27,7 @@ use hark_audio::loopback::roundtrip;
 use pipewire::{core::CoreRc, main_loop::MainLoopRc, registry::RegistryRc};
 use std::cell::RefCell;
 use std::io;
+use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 use x11rb::connection::Connection;
@@ -54,16 +55,12 @@ pub(super) fn snapshot() -> io::Result<Snapshot> {
     })
 }
 
-/// Bound microphone nodes with their listeners: both must outlive the
-/// snapshot's roundtrips, and they die together.
-type HeldNodes = Rc<
-    RefCell<
-        Vec<(
-            Box<dyn pipewire::proxy::ProxyT>,
-            Box<dyn pipewire::proxy::Listener>,
-        )>,
-    >,
->;
+/// Keep both alive for the snapshot. Rust drops fields in declaration order,
+/// so the listener unregisters while its native node still exists.
+struct BoundNode {
+    _listener: pipewire::node::NodeListener,
+    _node: pipewire::node::Node,
+}
 
 fn connect() -> io::Result<(MainLoopRc, CoreRc, RegistryRc)> {
     pipewire::init();
@@ -104,7 +101,7 @@ fn mic_users() -> io::Result<Vec<MicUse>> {
     // filled as they arrive during the roundtrips below.
     let users: Rc<RefCell<Vec<MicUse>>> = Rc::new(RefCell::new(Vec::new()));
     let registry_weak = registry.downgrade();
-    let held: HeldNodes = Rc::new(RefCell::new(Vec::new()));
+    let held = Rc::new(RefCell::new(Vec::new()));
 
     let sink_users = users.clone();
     let sink_held = held.clone();
@@ -158,7 +155,10 @@ fn mic_users() -> io::Result<Vec<MicUse>> {
                     }
                 })
                 .register();
-            sink_held.borrow_mut().push((Box::new(node), Box::new(l)));
+            sink_held.borrow_mut().push(BoundNode {
+                _listener: l,
+                _node: node,
+            });
         })
         .register();
     // One roundtrip drains the enumeration; a second flushes the bound
@@ -251,14 +251,29 @@ fn window_pid(conn: &x11rb::rust_connection::RustConnection, window: u32) -> Opt
 
 /// Use `comm` (15 chars, no path) when the exe is unreadable.
 fn exe_name_of(pid: u32) -> Option<String> {
-    std::fs::read_link(format!("/proc/{pid}/exe"))
-        .ok()
-        .and_then(|p| p.file_name().and_then(|n| n.to_str().map(str::to_string)))
-        .or_else(|| {
-            std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .ok()
-                .map(|s| s.trim().to_owned())
-        })
+    linked_exe_name(Path::new(&format!("/proc/{pid}/exe"))).or_else(|| {
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|s| s.trim().to_owned())
+    })
+}
+
+fn linked_exe_name(link: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+
+    let path = std::fs::read_link(link).ok()?;
+    let name = path.file_name()?.to_str()?;
+    // An upgrade unlinks the old executable. Linux decorates its link, but
+    // a literal filename can end the same way, even in the same directory.
+    if let Some(original) = name.strip_suffix(" (deleted)") {
+        let running = std::fs::metadata(link).ok()?;
+        if !std::fs::metadata(&path)
+            .is_ok_and(|m| (m.dev(), m.ino()) == (running.dev(), running.ino()))
+        {
+            return Some(original.to_owned());
+        }
+    }
+    Some(name.to_owned())
 }
 
 pub(super) fn processes() -> io::Result<Vec<Proc>> {
@@ -297,6 +312,33 @@ pub(super) fn processes() -> io::Result<Vec<Proc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_running_file_preserves_its_app_id_and_real_suffixes() {
+        use std::fs::File;
+        use std::os::fd::AsRawFd;
+
+        // The kernel decorates open file links just as it does /proc/PID/exe.
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("firefox");
+        let running = File::create(&app).unwrap();
+        let literal = File::create(dir.path().join("firefox (deleted)")).unwrap();
+        let replacement = dir.path().join("replacement");
+        File::create(&replacement).unwrap();
+        std::fs::rename(&replacement, &app).unwrap();
+        let name = |file: &File| {
+            linked_exe_name(Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd()))).unwrap()
+        };
+        assert_eq!(name(&literal), "firefox (deleted)");
+        let exe = name(&running);
+        assert_eq!(exe, MicApp::Desktop("firefox".into()).id());
+        let processes = [Proc {
+            pid: 17,
+            parent: 1,
+            exe,
+        }];
+        assert_eq!(crate::detect::root_pid(&processes, "firefox"), Some(17));
+    }
 
     #[test]
     fn the_process_list_contains_us_and_the_kernel_init() {

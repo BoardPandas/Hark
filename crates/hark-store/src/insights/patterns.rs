@@ -49,10 +49,11 @@ pub(super) fn analyze(
         let remaining = MAX_TOKENS - token_count;
         // One extra token detects truncation without tokenizing the rest of a long dictation.
         let mut tokens: Vec<String> = text
-            .split(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’')
+            .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '‘' | '’'))
+            .map(|part| part.trim_matches(['\'', '‘', '’']))
             .filter(|part| !part.is_empty())
             .take(remaining + 1)
-            .map(|part| part.to_lowercase().replace('’', "'"))
+            .map(|part| part.to_lowercase().replace(['‘', '’'], "'"))
             .collect();
         if tokens.len() > remaining {
             tokens.truncate(remaining);
@@ -98,4 +99,52 @@ fn top(values: HashMap<String, i64>, minimum: i64) -> Vec<PhraseCount> {
     values.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.text.cmp(&b.text)));
     values.truncate(8);
     values
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{NewDictation, Store};
+
+    #[test]
+    fn quoted_words_and_phrases_merge_but_contractions_stay_whole() {
+        let mut store = Store::open_in_memory().expect("store");
+        let request = InsightsRequest {
+            days: 1,
+            now_ms: 1_800_000_000_000,
+            time_zone: jiff::tz::TimeZone::UTC,
+            analyze_text: true,
+        };
+        let text = "Press 'save' then don't. Press ‘Save’ then don’t. Press '' save then don't.";
+        let entry = NewDictation {
+            ts_ms: request.now_ms,
+            raw_text: text.into(),
+            final_text: text.into(),
+            voice: "verbatim".into(),
+            stt_provider: "local".into(),
+            stt_model: "test".into(),
+            cleanup_model: None,
+            invocation: None,
+            audio_ms: 1_000,
+            stt_ms: 100,
+            cleanup_ms: None,
+            total_ms: 100,
+            spellbook_replacements: Some(0),
+            foreground_app: None,
+            delivered: true,
+        };
+        store.record(&entry, true).expect("record");
+        let patterns = store
+            .insights(&request)
+            .expect("insights")
+            .patterns
+            .expect("opt-in");
+        let counts = |items: &[PhraseCount], text: &str| {
+            items.iter().find(|p| p.text == text).map(|p| p.count)
+        };
+        assert_eq!(counts(&patterns.words, "save"), Some(3));
+        assert_eq!(counts(&patterns.words, "don't"), Some(3));
+        assert_eq!(counts(&patterns.phrases, "press save"), Some(3));
+        assert_eq!(counts(&patterns.phrases, "save then don't"), Some(3));
+    }
 }

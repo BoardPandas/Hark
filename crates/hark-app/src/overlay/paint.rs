@@ -9,12 +9,12 @@ pub(super) fn paint(
     meter: &LevelMeter,
     recording: &AtomicBool,
     feedback: &Feedback,
-    monitor: Option<egui::Vec2>,
+    monitor: Option<egui::Rect>,
     wayland: bool,
 ) {
     let ctx = ui.ctx();
     #[cfg(target_os = "linux")]
-    if wayland && super::wayland::reject_focus(ctx) {
+    if super::wayland::reject_focus(ctx) {
         return;
     }
     // Shape the persistent window while hidden, before revealing it. Preserve

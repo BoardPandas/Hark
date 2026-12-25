@@ -33,8 +33,8 @@ impl Provider {
     /// A condition on the settings, not a flag from the migrating load: the
     /// file is already v7 by the time the copy runs, so a keychain that fails
     /// at that one moment would otherwise strand the key under `groq` for
-    /// good. Asking again on a later launch is safe, because the copy only
-    /// fills an empty slot from a stored key.
+    /// good. The keychain checks both that the destination is empty and
+    /// that the user has not explicitly removed its key.
     pub fn groq_key_carry(&self) -> Option<(&'static str, &'static str)> {
         let base = self.base_url.as_deref()?.trim().trim_end_matches('/');
         (self.kind == ProviderKind::OpenaiCompatible && base.eq_ignore_ascii_case(GROQ_BASE_URL))

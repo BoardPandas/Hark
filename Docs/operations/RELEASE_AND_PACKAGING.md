@@ -58,37 +58,33 @@ The native Home/Insights design embeds static Lora Regular alongside the existin
 <!-- BEGIN:AUTOGEN hark_13_release_packaging_installer -->
 ## Windows Installer
 
-The installer is defined by an Inno Setup 7 script that CI invokes with `/DAppVersion=<x.y.z> /DSourceExe=<path to signed hark-app.exe>` (`installer/hark.iss:15-19`). It intentionally installs per-user with no elevation.
+CI passes the version and signed `hark-app.exe` to Inno Setup 7. Setup installs it as `Hark.exe` for the current user, adds Start Menu shortcuts and offers an optional desktop shortcut ([hark.iss:1-16](../../installer/hark.iss#L1-L16), [hark.iss:37-41](../../installer/hark.iss#L37-L41), [hark.iss:85-96](../../installer/hark.iss#L85-L96)).
 
 | Setting | Value | Why |
 |---|---|---|
-| `PrivilegesRequired` | `lowest` | No admin/UAC prompt; makes `{autopf}` resolve to `%LOCALAPPDATA%\Programs\Hark` instead of Program Files ([hark.iss:45-49](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/installer/hark.iss#L45-L49)) |
-| `AppId` | fixed GUID `8F2A6C31-...` | Keys upgrades and uninstall; must **never** change ([hark.iss:37-38](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/installer/hark.iss#L37-L38)) |
-| `ArchitecturesAllowed` / `ArchitecturesInstallIn64BitMode` | `x64compatible` | The exe is x64 only; refuses 32-bit Windows ([hark.iss:50-52](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/installer/hark.iss#L50-L52)) |
-| `OutputBaseFilename` | `Hark-{#AppVersion}-windows-x64-setup` | Produces `installer\Output\Hark-<ver>-windows-x64-setup.exe` ([hark.iss:53-54](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/installer/hark.iss#L53-L54)) |
-| `CloseApplications` / `RestartApplications` | `yes` / `no` | An autostarted Hark may be running during upgrade; Restart Manager closes it so the exe can be replaced, and it relaunches via `[Run]` or at next login instead of being force-restarted ([hark.iss:60-64](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/installer/hark.iss#L60-L64)) |
+| `PrivilegesRequired` | `lowest` | Installs under `%LOCALAPPDATA%\Programs\Hark` without elevation ([hark.iss:4-6](../../installer/hark.iss#L4-L6), [hark.iss:52-56](../../installer/hark.iss#L52-L56)). |
+| `AppId` | Fixed GUID `8F2A6C31-...` | Identifies the installation for upgrades and uninstall. Keep it stable ([hark.iss:43-45](../../installer/hark.iss#L43-L45)). |
+| `ArchitecturesAllowed` / `ArchitecturesInstallIn64BitMode` | `x64compatible` | Requires x64 support ([hark.iss:57-59](../../installer/hark.iss#L57-L59)). |
+| `OutputBaseFilename` | `Hark-{#AppVersion}-windows-x64-setup` | Produces the installer under `installer\Output` ([hark.iss:60-61](../../installer/hark.iss#L60-L61)). |
+| `CloseApplications` / `RestartApplications` | `yes` / `no` | Restart Manager can close Hark for replacement. Setup controls the relaunch ([hark.iss:67-71](../../installer/hark.iss#L67-L71), [hark.iss:110-133](../../installer/hark.iss#L110-L133)). |
 
-Installed files, shortcuts, and the autostart registry seed are declared in dedicated sections:
+**Upgrades preserve the launch-at-login choice.** Before copying files, Setup checks for an existing `Hark.exe`. It seeds the current user's `Run` value only if the executable, retained `%APPDATA%\hark\config.toml` and registry value are all absent. On reinstall with saved settings, launch Hark once to apply them ([hark.iss:7-10](../../installer/hark.iss#L7-L10), [hark.iss:135-150](../../installer/hark.iss#L135-L150), [hark.iss:98-108](../../installer/hark.iss#L98-L108)).
 
 ```ini
-[Files]
-Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
-; LAME (LGPL) is linked into the exe for meeting MP3s; its notice ships beside it.
-Source: "..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
-
-[Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
-Name: "{group}\Uninstall {#AppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: desktopicon
-
-[Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "{#RunValueName}"; \
     ValueData: """{app}\{#AppExeName}"" --hidden"; \
-    Flags: uninstalldeletevalue
+    Flags: createvalueifdoesntexist; Check: ShouldSeedAutostart
+; Register cleanup even when the app creates the value later.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
+    ValueType: none; ValueName: "{#RunValueName}"; Flags: uninsdeletevalue
 ```
 
-Sources: [hark.iss:91-108](../../installer/hark.iss#L91-L108)
+Uninstall removes the value even if Hark created it later. User data, including `config.toml`, `hark.db` and meeting recordings, stays in place ([hark.iss:102-108](../../installer/hark.iss#L102-L108), [hark.iss:7-10](../../installer/hark.iss#L7-L10), [hark.iss:88-91](../../installer/hark.iss#L88-L91)).
+
+An interactive installation offers a visible launch. Silent installs stay headless unless the updater passes `/relaunch=yes`, which starts Hark with `--hidden --relaunched-after-update` ([hark.iss:110-133](../../installer/hark.iss#L110-L133), [hark.iss:152-157](../../installer/hark.iss#L152-L157)).
+
+### Bundled notices
 
 Meeting mode encodes recordings to MP3 with LAME 4.0 through `mp3lame-encoder` 0.3 / `mp3lame-sys` 0.2; LAME is LGPL-2.0+ and statically linked. `mp3lame-sys` 0.2 compiles its vendored LAME with `cc` on every platform, so no build job needs autotools. The installer ships `THIRD_PARTY_NOTICES.md` beside the exe. That notice describes the LAME relink right and also reproduces the selected `aec3 0.5.0` package's complete LICENSE and PATENT files: MIT terms for its new Rust contributions, BSD terms for WebRTC-derived portions, and the accompanying Google patent grant. The package's `MIT OR BSD-3-Clause` manifest shorthand does not replace these component notices. The file also carries the SCOWL copyright notice, which must ship with the English word list compiled into the Spellbook ([installer](../../installer/hark.iss), [notices](../../THIRD_PARTY_NOTICES.md)).
 
@@ -96,7 +92,7 @@ The same notice accompanies every binary package:
 
 | Package | Notice location |
 | --- | --- |
-| Windows installer | `{app}/THIRD_PARTY_NOTICES.md`, beside `hark-app.exe` |
+| Windows installer | `{app}/THIRD_PARTY_NOTICES.md`, beside `Hark.exe` |
 | Debian / RPM | `/usr/share/doc/hark/THIRD_PARTY_NOTICES.md` |
 | Arch | `/usr/share/licenses/hark/THIRD_PARTY_NOTICES.md` |
 | Linux tarball | Archive root beside `LICENSE` and `README.md` |
@@ -107,9 +103,7 @@ keeping it only in the Git repository would not include it in those binaries'
 distribution materials ([package assets](../../crates/hark-app/Cargo.toml),
 [Arch package](../../packaging/PKGBUILD), [release checks](../../.github/workflows/release.yml)).
 
-The `[Registry]` entry seeds launch-at-login so it works immediately after a fresh install, mirroring the exact format `hark-autostart` writes at runtime (quoted path plus `--hidden`), and `uninstalldeletevalue` removes it on uninstall so the value can never point at a deleted exe (`installer/hark.iss:83-90`). The desktop shortcut is opt-in via the `desktopicon` task, unchecked by default (`installer/hark.iss:70-71`). The `[Run]` step deliberately omits `--hidden` so a fresh install's first launch shows the onboarding window (no STT key configured yet), while `skipifsilent` keeps unattended installs headless (`installer/hark.iss:92-97`). User data at `%APPDATA%\hark` (`config.toml` + `history.db`) is intentionally left in place on uninstall (`installer/hark.iss:12-13`); meeting recordings under that same directory's `meetings/` folder are left in place too, since nothing about uninstall is meeting-aware.
-
-Sources: [hark.iss:1-116](../../installer/hark.iss#L1-L116), [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)
+Sources: [hark.iss:1-157](../../installer/hark.iss#L1-L157), [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.md)
 <!-- END:AUTOGEN hark_13_release_packaging_installer -->
 
 ---
@@ -117,7 +111,7 @@ Sources: [hark.iss:1-116](../../installer/hark.iss#L1-L116), [THIRD_PARTY_NOTICE
 <!-- BEGIN:AUTOGEN hark_13_release_packaging_workflow -->
 ## Release Workflow
 
-Ordinary pushes and pull requests run the separate CI workflow: Claude wiring, documentation source-map drift, formatting, dependency audit, a dependency license check, and the multi-platform Rust matrix, plus a Linux test-coverage run that publishes an lcov artifact and a summary table without enforcing a floor yet. The documentation job fetches full history and runs `npm run check:docs`; this enforces source/page co-change, but does not claim the prose is semantically complete ([CI workflow](../../.github/workflows/ci.yml)). The Rust matrix and coverage start alongside wiring and formatting. All jobs still report their own results, so a guard failure leaves the workflow red even when the builds pass.
+Ordinary pushes and pull requests run the CI workflow. It checks Claude wiring, documentation drift, formatting, dependencies and licenses, and runs the multi-platform Rust matrix. The Linux wiring job also exercises hook translation, offline evaluation grading and installer checks. The Linux coverage job publishes an lcov artifact and a summary table without enforcing a minimum. The documentation job fetches full history and runs `npm run check:docs`; this enforces source/page co-change, but does not claim the prose is semantically complete ([CI workflow](../../.github/workflows/ci.yml)). The Rust matrix and coverage start alongside wiring and formatting. All jobs still report their own results, so a guard failure leaves the workflow red even when the builds pass.
 
 The app's cache regression tests use the existing `rusqlite` version as a dev dependency to exercise a prune failure on a temporary encrypted database. ([Test dependencies](../../crates/hark-app/Cargo.toml#L210-L215), [Regression test](../../crates/hark-app/src/storage/insights_tests.rs#L121-L163))
 
@@ -168,7 +162,13 @@ Windows CI and release jobs start on GitHub. After a hosted runner issue, only a
 
 Linux CI requests GitHub-hosted Ubuntu first. The controller can route one retry of a trusted run to a disposable Ubuntu VM with the `boardpandas-linux-backup` label after a confirmed hosting failure or ten minutes without starting. Test failures stay visible. Linux release builds keep their original hosted images. `linux-build` stays on `ubuntu-24.04` because the binary's glibc floor is the build runner's glibc, and building on 26.04 would drop Ubuntu 24.04 LTS and Debian 13. The release job checks the Ubuntu version even when a runner override is set ([release.yml:811-828](../../.github/workflows/release.yml#L811-L828), [Linux packaging](../../packaging/LINUX.md)).
 
-Every publish job also needs `version`, for its outputs, and `release`, so it never appends to a release that does not exist yet. Because `release` needs all three check jobs, a tag that fails any check publishes nothing: no empty release for the in-app updater to offer. Until 0.68.9, `version` created the release before anything was checked ([release.yml:186-218](../../.github/workflows/release.yml#L186-L218)). The checks run beside the builds, not ahead of them, and the gate still holds: a publish job cannot start until its check job passes, so a tree that fails the checks never reaches signing. Arch's `--nocheck` build is justified by `arch` needing `linux-check`. The Arch build starts with everything else, and only its upload waits for the ubuntu suite ([release.yml:924-931](../../.github/workflows/release.yml#L924-L931)).
+Every publish job also needs `version`, for its outputs, and `release`, so it never appends to a release that does not exist yet. Because `release` needs all three check jobs, a tag that fails any check publishes nothing: no empty release for the in-app updater to offer. Until 0.68.9, `version` created the release before anything was checked ([release.yml:186-218](../../.github/workflows/release.yml#L186-L218)). The checks run beside the builds, not ahead of them, and the gate still holds: a publish job cannot start until its check job passes, so a tree that fails the checks never reaches signing. Arch's `--nocheck` build is justified by `arch` needing `linux-check`. The Arch build starts with everything else, and only its upload waits for the ubuntu suite ([release.yml:1115-1134](../../.github/workflows/release.yml#L1115-L1134)).
+
+The Arch release job sets `pkgver` to the verified release version and passes the checkout as `HARK_SRCDIR`. Standalone `makepkg` instead fetches the recipe's source tag (currently `v0.74.12`, which contains the required notices) and enters `Hark-${pkgver}` relative to makepkg's source directory. Each phase stops if that directory is missing ([release.yml:1177-1189](../../.github/workflows/release.yml#L1177-L1189), [PKGBUILD:9-13](../../packaging/PKGBUILD#L9-L13), [PKGBUILD:59-106](../../packaging/PKGBUILD#L59-L106), [PKGBUILD:119-123](../../packaging/PKGBUILD#L119-L123)).
+
+Installing a downloaded Linux package adds no update feed. Quit Hark and install each new release from its local package or repeat the portable tarball steps. Debian's `postinst` attempts to load `uinput` and refresh udev on every configure, but prints the `input` group instructions only when there is no previous version ([LINUX.md:7-23](../../packaging/LINUX.md#L7-L23), [LINUX.md:98-109](../../packaging/LINUX.md#L98-L109), [postinst:8-28](../../packaging/maintainer-scripts/postinst#L8-L28)).
+
+`npm test` runs the script suite and packaging checks. These inspect the Windows registry rules, exercise Debian setup with stubbed device commands on Linux and check the Arch source tag for notices in a full checkout ([package.json:10-13](../../package.json#L10-L13), [install.test.mjs:9-51](../../packaging/install.test.mjs#L9-L51)).
 
 CI on `main` saves the Rust build caches. Pull requests can restore those caches and do not upload their own copies. Since 0.68.9 the release check jobs restore the cache ci.yml's `rust` job saves on main, through a shared `rust-checks` key, and never save one. A tag run can read main's caches but not another tag's, so before this every release job logged "No cache found." and compiled from zero. Each still saved about 4.7 GB per release, which no later run could read and which evicted main's caches. The build jobs stay cache-free on purpose: anything that runs on main can write main's cache, and the signed binaries should not depend on it. Releases used to take 28–33 minutes, with Linux then Arch as the longest path. Now the longest path is roughly one clean Windows release build plus signing ([release.yml:272-289](../../.github/workflows/release.yml#L272-L289), [ci.yml](../../.github/workflows/ci.yml)). `linux-build` installs `cargo-deb` from its upstream `.deb`, pinned by version and sha256. `cargo-generate-rpm` publishes no binaries, so it still compiles, at a pinned version ([release.yml:721-745](../../.github/workflows/release.yml#L721-L745)).
 
@@ -184,13 +184,13 @@ headers and the linked library alone do not supply it with
 exercise the timeout. This does not require starting a desktop PipeWire service
 or using audio hardware ([release dependencies](../../.github/workflows/release.yml),
 [CI dependencies](../../.github/workflows/ci.yml),
-[test fixture](../../crates/hark-audio/src/loopback/linux.rs)).
+[linux.rs:810-879](../../crates/hark-audio/src/loopback/linux.rs#L810-L879)).
 
 The Windows steps, in order, across the three Windows jobs:
 
 | Job | Step | Action |
 |---|---|---|
-| `version` | Resolve and verify version | Parses the tag against `^v\d+\.\d+\.\d+$`, then fails the run if it disagrees with `package.json` or the Cargo workspace version ([release.yml:129-158](../../.github/workflows/release.yml#L129-L158)) |
+| `version` | Resolve and verify version | Parses the tag against `^v\d+\.\d+\.\d+$`, then fails the run if it disagrees with `package.json` or the Cargo workspace version ([release.yml:142-164](../../.github/workflows/release.yml#L142-L164)) |
 | `windows-check` | Install Rust | `dtolnay/rust-toolchain`, SHA-pinned with `toolchain: stable`; relies on the workspace `rust-version = "1.100"` floor to error on an older stable ([release.yml:261-270](../../.github/workflows/release.yml#L261-L270)) |
 | `windows-check` | Restore main's CI cache | `Swatinem/rust-cache` with `shared-key: rust-checks` and `save-if: false`: warm from ci.yml's last main run, never written by a tag ([release.yml:272-289](../../.github/workflows/release.yml#L272-L289)) |
 | `windows-check` | Gate on fmt and tests | `cargo fmt --check` and `cargo test`; the signing job `needs` this job and `windows-clippy`, so nothing is signed until they pass ([release.yml](../../.github/workflows/release.yml)) |
@@ -217,18 +217,11 @@ if ($version -ne $pkg) {
 }
 ```
 
-Sources: [release.yml:143-147](../../.github/workflows/release.yml#L143-L147)
+Sources: [release.yml:152-156](../../.github/workflows/release.yml#L152-L156)
 
 The exe is signed **before** `ISCC` packages it, and the installer is signed **by** `ISCC` while it compiles. Signing the finished setup.exe afterwards is not enough: setup.exe is a loader that extracts the real setup engine to `%TEMP%\is-XXXXX.tmp\<name>.tmp` and runs it, and a post-compile signature never reaches that engine. Through 0.60.5 the engine shipped unsigned, and Smart App Control blocked it on every install and in-app update, even though the setup.exe signature check passed ([release.yml:402-577](../../.github/workflows/release.yml#L402-L577)).
 
 Sources: [CI workflow](../../.github/workflows/ci.yml), [deny.toml](../../deny.toml), [release.yml:68-1264](../../.github/workflows/release.yml#L68-L1264)
-Linux CI installs `libpipewire-0.3-modules` alongside the development package.
-The PipeWire discovery regressions load its native-protocol module against
-private Unix socket peers and temporary configuration; they do not require a
-desktop server or microphone. Installing headers alone with
-`--no-install-recommends` does not supply this runtime test dependency
-([CI dependencies](../../.github/workflows/ci.yml),
-[discovery fixture](../../crates/hark-audio/src/loopback/linux.rs#L871-L908)).
 <!-- END:AUTOGEN hark_13_release_packaging_workflow -->
 
 ---
@@ -264,36 +257,17 @@ Sources: [RELEASING.md:36-68](https://github.com/BoardPandas/Hark/blob/1c1738716
 <!-- BEGIN:AUTOGEN hark_13_release_packaging_version -->
 ## Version Lockstep
 
-`package.json`'s `version` field is the repo's release source of truth (`package.json:3`). The root `Cargo.toml` `[workspace.package]` version must be kept identical, because the compiled binary reports its version via `env!("CARGO_PKG_VERSION")`, and the in-app update checker compares that against GitHub release tags (`Cargo.toml:22-26`).
+Keep the release version in `package.json` and the root Cargo workspace in sync. The workflow checks both against the tag before building ([release.yml:142-168](../../.github/workflows/release.yml#L142-L168)).
 
-```toml
-[workspace.package]
-# Kept in lockstep with package.json (the release source of truth): the built
-# binary reports this via env!("CARGO_PKG_VERSION"), and the update checker
-# compares it against GitHub release tags. release.yml fails if they drift.
-version = "0.60.4"
-edition = "2021"
-rust-version = "1.100"
-license = "MIT"
-```
-
-The number above is the current documented snapshot, not a value to copy forward. A release change must bump `package.json` and the Cargo workspace together.
+| Source | Required value |
+|---|---|
+| `package.json` | Release version in `version` ([package.json:1-4](../../package.json#L1-L4)). |
+| `Cargo.toml` | Same `[workspace.package]` version, reported by the binary through `CARGO_PKG_VERSION` ([Cargo.toml:23-31](../../Cargo.toml#L23-L31)). |
+| Git tag | `vMAJOR.MINOR.PATCH` matching both manifests ([release.yml:148-164](../../.github/workflows/release.yml#L148-L164)). |
 
 The `[profile.dev]` and `[profile.dev.package]` blocks at the end of `Cargo.toml` trim debug info (line tables for workspace crates, none for dependencies) and optimize the six audio-math crates for faster test runs ([Cargo.toml:33-52](../../Cargo.toml#L33-L52)). There is no `[profile.release]` section, so `cargo build --release` never reads them and every shipped binary uses Cargo's release defaults.
 
-Sources: [Cargo.toml:22-32](../../Cargo.toml#L22-L32), [Cargo.toml:33-52](../../Cargo.toml#L33-L52)
-
-The release workflow enforces this at release time rather than trusting it was done at commit time: it reads `[workspace.package] version` out of `Cargo.toml` with a regex and throws if it disagrees with the tag (which must itself already match `package.json`) (`.github/workflows/release.yml:150-155`).
-
-| File | Field | Role |
-|---|---|---|
-| `package.json` | `version` | Source of truth for the release version ([package.json:3](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/package.json#L3)) |
-| `Cargo.toml` | `[workspace.package] version` | Must match `package.json`; compiled into the binary via `CARGO_PKG_VERSION` ([Cargo.toml:19-23](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/Cargo.toml#L19-L23)) |
-| Git tag | `vMAJOR.MINOR.PATCH` | Must equal both of the above or the workflow fails before building ([release.yml:59-72](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/.github/workflows/release.yml#L59-L72)) |
-
-A missed Cargo bump is therefore caught at release time rather than shipping a binary that misreports its own version, per the pre-commit changelog/version discipline in `.claude/rules/commit-changelog.md`.
-
-Sources: [package.json:1-17](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/package.json#L1-L17), [Cargo.toml:1-29](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/Cargo.toml#L1-L29), [release.yml:54-76](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/.github/workflows/release.yml#L54-L76)
+Sources: [package.json:1-4](../../package.json#L1-L4), [Cargo.toml:23-52](../../Cargo.toml#L23-L52), [release.yml:142-168](../../.github/workflows/release.yml#L142-L168)
 <!-- END:AUTOGEN hark_13_release_packaging_version -->
 
 ---

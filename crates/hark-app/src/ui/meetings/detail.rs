@@ -6,6 +6,7 @@ use super::notes;
 use super::share::{self, Sharing};
 use super::speakers::SpeakersCard;
 use super::transcript::TranscriptView;
+use crate::meeting::RerunStatus;
 use crate::storage::meetings::{roster_of, MeetingCmd};
 use crate::storage::{StorageCmd, StorageHandle};
 use crate::theme;
@@ -31,12 +32,13 @@ pub(super) struct DetailView {
     note_names: Vec<(String, String, String)>,
     error: Option<String>,
     title: String,
+    title_dirty: bool,
     speakers: SpeakersCard,
     transcript: TranscriptView,
     assignments: Assignments,
     confirm: Option<widgets::Confirm>,
     confirm_rerun: Option<widgets::Confirm>,
-    sharing: Sharing,
+    pub(super) sharing: Sharing,
     deleting: Option<(String, Receiver<Result<(), String>>)>,
     delete_error: Option<(String, String)>,
     deleted: Option<String>,
@@ -45,8 +47,16 @@ pub(super) struct DetailView {
 }
 
 impl DetailView {
+    pub(super) fn has_unsaved_edits(&self) -> bool {
+        self.detail.is_some()
+            && (self.title_dirty
+                || self
+                    .roster
+                    .as_ref()
+                    .is_some_and(|roster| self.speakers.has_unsaved_edits(roster)))
+    }
+
     pub fn poll(&mut self) {
-        self.sharing.poll();
         let stale = self.assignments.poll();
         self.refresh_due.extend(stale);
         if let Some((id, reply)) = &self.deleting {
@@ -107,6 +117,10 @@ impl DetailView {
                 "This meeting cannot be read.",
                 error,
             );
+            if back {
+                // Reopening after a failed read should retry even without a new write.
+                self.key = None;
+            }
             return back;
         }
         // Taken for the frame and put back at the end, so the helpers below can
@@ -125,12 +139,15 @@ impl DetailView {
         // Title, editable in place; saved on Enter or focus loss.
         let response = ui.add(
             TextEdit::singleline(&mut self.title)
+                .id_salt(("meeting-title", id))
                 .font(egui::TextStyle::Heading)
                 .desired_width(f32::INFINITY),
         );
-        if response.lost_focus()
-            && self.title.trim() != detail.summary.title.as_deref().unwrap_or("").trim()
-        {
+        if response.changed() || response.lost_focus() {
+            // Once queued on focus loss the storage drain owns the rename.
+            self.title_dirty = !response.lost_focus() && self.title.trim() != stored_title(detail);
+        }
+        if response.lost_focus() && self.title.trim() != stored_title(detail) {
             storage.send(StorageCmd::Meeting(MeetingCmd::Rename {
                 id: id.to_string(),
                 title: self.title.clone(),
@@ -152,19 +169,23 @@ impl DetailView {
         let running = meetings.finishing().iter().any(|i| i == id);
         let mut busy = running || detail.summary.ended_ms.is_none() || self.deleting.is_some();
         let pass = FinalPassAction::for_meeting(detail);
+        let can_retry = !busy
+            && meetings.is_available()
+            && detail.summary.audio_evicted_ms.is_none()
+            && detail.summary.audio_bytes > 0;
+        if !can_retry {
+            self.confirm_rerun = None;
+        }
         ui.horizontal(|ui| {
             action = share::menu(ui, !busy && detail.summary.audio_evicted_ms.is_none());
             if ui
-                .add_enabled(
-                    !busy
-                        && meetings.is_available()
-                        && detail.summary.audio_evicted_ms.is_none()
-                        && detail.summary.audio_bytes > 0,
-                    egui::Button::new(pass.label),
-                )
+                .add_enabled(can_retry, egui::Button::new(pass.label))
                 .clicked()
             {
-                self.confirm_rerun = Some(widgets::Confirm::new(pass.title, pass.body, pass.label));
+                self.confirm_rerun = Some(
+                    widgets::Confirm::new(pass.title, pass.body, pass.label)
+                        .for_transcription(!detail.segments.is_empty()),
+                );
             }
             if ui
                 .add_enabled(
@@ -184,26 +205,13 @@ impl DetailView {
                 ));
             }
         });
-        // In flight: this session's progress line. Otherwise what the
-        // database says, which survives a restart; this session's one-shot
-        // result (a success, or a save that failed) only when it says nothing.
         let persisted = status_line(
             detail.summary.transcript_status.as_deref(),
             jiff::Timestamp::now().as_millisecond(),
             tz,
+            can_retry.then_some(pass.label),
         );
-        match (running, meetings.rerun_status(id), persisted) {
-            (true, Some(progress), _) => {
-                ui.label(RichText::new(progress).small());
-            }
-            (_, _, Some((icon, text))) => {
-                ui.label(theme::icon_label_job(ui.style(), icon, &text));
-            }
-            (_, Some(result), None) => {
-                ui.label(RichText::new(result).small());
-            }
-            _ => {}
-        }
+        show_pass_status(ui, meetings.rerun_status(id), persisted);
         if let Some(confirm) = &mut self.confirm_rerun {
             match confirm.show(ui, "meeting-rerun") {
                 Some(true) => {
@@ -213,7 +221,7 @@ impl DetailView {
                         .unwrap_or(detail.summary.started_ms)
                         .saturating_sub(detail.summary.started_ms)
                         .max(0) as u64;
-                    meetings.rerun(id, duration);
+                    meetings.rerun(id, duration, confirm.replaces_transcript());
                     busy = true;
                     self.confirm_rerun = None;
                 }
@@ -229,7 +237,8 @@ impl DetailView {
             self.sharing
                 .run(ui.ctx(), action, id, export, storage.audio_key().cloned());
         }
-        self.sharing.show(ui.ctx(), storage.audio_key().cloned());
+        self.sharing
+            .show(ui.ctx(), id, storage.audio_key().cloned());
         ui.add_space(theme::SECTION_GAP);
 
         if let (Some(stored), Some(roster)) = (&self.notes, &self.roster) {
@@ -299,24 +308,55 @@ impl DetailView {
         if self.key.as_ref() == Some(&key) {
             return;
         }
-        let fresh_meeting = self.key.as_ref().is_none_or(|(_, old)| old != id);
-        match storage.reader().meeting(id) {
+        self.load(key, storage.reader().meeting(id));
+    }
+
+    fn load(
+        &mut self,
+        key: (u64, String),
+        result: Result<Option<MeetingDetail>, hark_store::StoreError>,
+    ) {
+        // Reset even on a failed first read. A retry for the same id must
+        // never treat the previous meeting's state as a local edit.
+        if self.key.as_ref().is_none_or(|(_, old)| old != &key.1) {
+            self.confirm = None;
+            self.confirm_rerun = None;
+            self.sharing.reset();
+            self.speakers.reset();
+            self.transcript.reset();
+            self.assignments.clear_error();
+            self.detail = None;
+            self.notes = None;
+            self.roster = None;
+            self.note_names.clear();
+            self.title.clear();
+            self.title_dirty = false;
+        }
+        match result {
             Ok(detail) => {
+                // A scheduled retry can add a transcript while the initial
+                // upload dialog is open. Replacement needs its own warning.
+                let has_transcript = |d: &MeetingDetail| !d.segments.is_empty();
+                if self.detail.as_ref().map(has_transcript) != detail.as_ref().map(has_transcript) {
+                    self.confirm_rerun = None;
+                }
+                // Follow a title generated with the notes unless the user
+                // has an edit in progress or a rename still in the queue.
+                if self
+                    .detail
+                    .as_ref()
+                    .is_none_or(|old| self.title.trim() == stored_title(old))
+                {
+                    self.title = detail
+                        .as_ref()
+                        .map(stored_title)
+                        .unwrap_or_default()
+                        .to_owned();
+                }
                 self.notes = detail
                     .as_ref()
                     .and_then(|d| d.notes_json.as_deref())
                     .and_then(|json| MeetingNotes::from_json(json).ok());
-                if fresh_meeting {
-                    self.confirm = None;
-                    self.confirm_rerun = None;
-                    self.title = detail
-                        .as_ref()
-                        .and_then(|d| d.summary.title.clone())
-                        .unwrap_or_default();
-                    self.speakers.reset();
-                    self.transcript.reset();
-                    self.assignments.clear_error();
-                }
                 self.roster = detail.as_ref().map(roster_of);
                 self.note_names = self
                     .roster
@@ -326,7 +366,10 @@ impl DetailView {
                 self.detail = detail;
                 self.error = None;
             }
-            Err(e) => self.error = Some(e.to_string()),
+            Err(e) => {
+                self.confirm_rerun = None;
+                self.error = Some(e.to_string());
+            }
         }
         self.key = Some(key);
     }
@@ -344,6 +387,10 @@ impl DetailView {
             }));
         }
     }
+}
+
+fn stored_title(detail: &MeetingDetail) -> &str {
+    detail.summary.title.as_deref().unwrap_or_default().trim()
 }
 
 /// The final-pass button: with no transcript to replace, the job is to make
@@ -366,41 +413,68 @@ impl FinalPassAction {
             FinalPassAction {
                 label: "Re-run final pass",
                 title: "Re-run the final pass with Deepgram?",
-                body: "Uploads this recording to Deepgram using your key. On success, it replaces the transcript, guesses speaker names again and rewrites the notes. Audio stays. Provider usage charges apply.",
+                body: "Uploads this recording to Deepgram using your key. On success, it replaces the transcript and resets speaker names. Your settings control speaker guesses and notes. Audio stays. Provider usage charges apply.",
             }
         }
+    }
+}
+
+fn show_pass_status(
+    ui: &mut Ui,
+    manual: Option<&RerunStatus>,
+    persisted: Option<(&'static str, String)>,
+) {
+    match manual {
+        Some(RerunStatus::Sending) => {
+            widgets::caption(ui, "Sending the recording to Deepgram…");
+            return;
+        }
+        // An unsuccessful manual save leaves the automatic schedule intact.
+        // Show both so the next retry time cannot hide the reason it failed.
+        Some(RerunStatus::Failed(error)) => widgets::inline_error(ui, error),
+        Some(RerunStatus::Complete) if persisted.is_none() => {
+            widgets::caption(ui, "Final pass complete. The transcript has been updated.");
+        }
+        _ => {}
+    }
+    if let Some((icon, text)) = persisted {
+        ui.label(theme::icon_label_job(ui.style(), icon, &text));
     }
 }
 
 /// The persisted final-pass status (`meetings.transcript_status`) as an
 /// icon and a sentence. `None` when nothing is outstanding or the text is
 /// from a newer Hark.
-fn status_line(stored: Option<&str>, now_ms: i64, tz: &TimeZone) -> Option<(&'static str, String)> {
-    use hark_pipeline::meeting::{Failure, FailureKind, TranscriptStatus};
+fn status_line(
+    stored: Option<&str>,
+    now_ms: i64,
+    tz: &TimeZone,
+    retry_label: Option<&str>,
+) -> Option<(&'static str, String)> {
+    use hark_pipeline::meeting::{Failure, TranscriptStatus};
     Some(match TranscriptStatus::parse(stored?)? {
         TranscriptStatus::Pending {
             retry_at_ms: Some(at),
         } if at > now_ms => (
             theme::icons::CLOCK,
             format!(
-                "Waiting for a connection, retrying at {}.",
+                "Transcription pending. Retrying at {}.",
                 format::clock_time(at, now_ms, tz)
             ),
         ),
         TranscriptStatus::Pending { .. } => (
             theme::icons::CLOCK,
-            "Waiting for a connection, retrying shortly.".to_string(),
+            "Transcription pending. Retrying shortly.".to_string(),
         ),
         TranscriptStatus::Failed(Failure::NoKey) => {
             (theme::icons::KEY, Failure::NoKey.message().to_string())
         }
-        TranscriptStatus::Failed(Failure::Stt(FailureKind::Network)) => (
-            theme::icons::WARNING,
-            "Deepgram could not be reached after several tries. Choose Transcribe recording to try again."
-                .to_string(),
-        ),
         TranscriptStatus::Failed(failure) => {
-            (theme::icons::WARNING, failure.message().to_string())
+            let mut message = failure.message().to_string();
+            if let Some(label) = retry_label.filter(|_| failure.retryable()) {
+                message.push_str(&format!(" Choose {label} to try again."));
+            }
+            (theme::icons::WARNING, message)
         }
     })
 }
@@ -423,87 +497,4 @@ fn meta(detail: &MeetingDetail, tz: &TimeZone) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn deletion_reply_preserves_failure_and_only_marks_confirmed_success() {
-        let (reply, receiver) = mpsc::channel();
-        let mut view = DetailView {
-            deleting: Some(("m1".to_string(), receiver)),
-            ..DetailView::default()
-        };
-        view.poll();
-        assert!(view.deleting.is_some());
-        assert!(view.deleted.is_none());
-        reply
-            .send(Err("The recording is in use. Try Delete again.".to_string()))
-            .unwrap();
-        view.poll();
-        assert!(view.deleting.is_none());
-        assert!(view.deleted.is_none());
-        assert_eq!(view.delete_error.as_ref().unwrap().0, "m1");
-        assert!(view
-            .delete_error
-            .as_ref()
-            .unwrap()
-            .1
-            .contains("Try Delete again"));
-        let (reply, receiver) = mpsc::channel();
-        view.deleting = Some(("m1".to_string(), receiver));
-        reply.send(Ok(())).unwrap();
-        view.poll();
-        assert_eq!(view.deleted.as_deref(), Some("m1"));
-    }
-
-    #[test]
-    fn the_persisted_status_reads_as_a_sentence() {
-        let tz = TimeZone::fixed(jiff::tz::offset(-5));
-        let now = jiff::civil::date(2026, 10, 14)
-            .at(16, 30, 0, 0)
-            .to_zoned_datetime(tz.clone())
-            .unwrap()
-            .timestamp()
-            .as_millisecond();
-        let line = |s: &str| status_line(Some(s), now, &tz).map(|(_, text)| text);
-        assert_eq!(
-            line(&format!("pending:{}", now + 5 * 60_000)).as_deref(),
-            Some("Waiting for a connection, retrying at 4:35 PM.")
-        );
-        assert_eq!(
-            line(&format!("pending:{}", now - 1)).as_deref(),
-            Some("Waiting for a connection, retrying shortly.")
-        );
-        assert_eq!(
-            line("failed:silent").as_deref(),
-            Some("This recording is silent; Hark captured no audio from either side.")
-        );
-        assert!(line("failed:no-key")
-            .unwrap()
-            .starts_with("No Deepgram key."));
-        assert!(line("failed:network")
-            .unwrap()
-            .contains("Transcribe recording"));
-        assert!(line("failed:auth").unwrap().contains("refused the key"));
-        assert_eq!(line("failed:from-the-future"), None);
-        assert_eq!(status_line(None, now, &tz), None);
-    }
-
-    #[test]
-    fn disconnected_deletion_reply_never_claims_success() {
-        let (reply, receiver) = mpsc::channel();
-        let mut view = DetailView {
-            deleting: Some(("m1".to_string(), receiver)),
-            ..DetailView::default()
-        };
-        drop(reply);
-        view.poll();
-        assert!(view.deleted.is_none());
-        assert!(view
-            .delete_error
-            .as_ref()
-            .unwrap()
-            .1
-            .contains("could not be confirmed"));
-    }
-}
+mod tests;

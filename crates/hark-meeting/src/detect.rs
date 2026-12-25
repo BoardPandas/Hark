@@ -3,8 +3,9 @@
 //! snapshots; everything that decides lives here and is tested on fixtures.
 //!
 //! Rules (plan §4.8): Hark itself never counts (its pre-roll stream holds the
-//! mic permanently); only `detect_apps` count, and a browser only while one of
-//! its windows carries a meeting title; the app must hold the mic for
+//! mic permanently); only `detect_apps` count, and a browser needs a meeting
+//! title through initial detection. An established call survives a tab
+//! switch until the app lets go of the mic. The app must hold the mic for
 //! [`DEBOUNCE_MS`]; one prompt per session, with "Not this meeting", a
 //! dismissal, or a stop suppressing that app until it releases the mic; a
 //! detected meeting auto-stops once its app has released the mic for
@@ -181,9 +182,33 @@ impl Detector {
         }
     }
 
-    /// Settings changed. A meeting in progress keeps its trigger.
+    /// Settings changed. A meeting in progress keeps its trigger, even when
+    /// the coordinator stops probing for new calls.
     pub fn set_config(&mut self, config: DetectConfig) {
+        let enabled = |id: &str| {
+            config.mode != DetectMode::Off
+                && config.apps.iter().any(|app| app.eq_ignore_ascii_case(id))
+        };
+        self.last_active.retain(|id| enabled(id));
+        if config.mode == DetectMode::Off {
+            // No snapshots while disabled means we cannot know whether a
+            // dismissed call is still the same call on re-enable.
+            self.suppressed.clear();
+        }
+        if self.candidate.as_ref().is_some_and(|(id, _)| !enabled(id)) {
+            self.candidate = None;
+        }
+        if let Phase::Prompting(app) = &self.phase {
+            if config.mode != DetectMode::Ask || !enabled(app) {
+                self.phase = Phase::Watching;
+            }
+        }
         self.config = config;
+    }
+
+    /// An outstanding prompt can be invalidated by a settings change.
+    pub fn is_prompting(&self) -> bool {
+        matches!(self.phase, Phase::Prompting(_))
     }
 
     /// True while a meeting is recording (either trigger).
@@ -269,7 +294,7 @@ impl Detector {
             }
             Phase::Recording { app: None, .. } => Verdict::None,
             Phase::Prompting(app) => {
-                if active.contains(app) {
+                if holding.contains(app) {
                     Verdict::None
                 } else {
                     self.phase = Phase::Watching;
@@ -349,8 +374,11 @@ impl Detector {
     /// never auto-stopped. The first real Meet call was started by hand after
     /// its prompt went unseen, and then recorded a minute past the hang-up.
     pub fn started_manually(&mut self) -> (Verdict, Option<String>) {
-        let was_prompting = matches!(self.phase, Phase::Prompting(_));
-        let adopted = self.last_active.first().cloned();
+        let was_prompting = self.is_prompting();
+        let adopted = match &self.phase {
+            Phase::Prompting(app) => Some(app.clone()),
+            _ => self.last_active.first().cloned(),
+        };
         self.phase = Phase::Recording {
             app: adopted.clone(),
             released_at: None,
@@ -369,10 +397,18 @@ impl Detector {
     /// meeting app still holding the mic is suppressed, so stopping notes on
     /// a call that carries on does not immediately re-prompt for it.
     pub fn stopped(&mut self) {
-        if !self.is_recording() {
+        let Phase::Recording {
+            app, released_at, ..
+        } = &self.phase
+        else {
             return;
-        }
-        for app in &self.last_active {
+        };
+        // The trigger is tracked independently of new-call detection. It
+        // may be absent from last_active after switching tabs or settings.
+        let trigger = app
+            .as_ref()
+            .filter(|_| self.config.mode != DetectMode::Off && released_at.is_none());
+        for app in self.last_active.iter().chain(trigger) {
             if !self.suppressed.contains(app) {
                 self.suppressed.push(app.clone());
             }
@@ -396,12 +432,22 @@ impl Detector {
         ids
     }
 
-    /// The subset of `holding` that counts as a meeting right now.
+    /// A title is needed to discover a browser call. Keep a known app
+    /// eligible for manual adoption or suppression across tab switches.
     fn meeting_apps(&self, holding: &[String], snapshot: &Snapshot) -> Vec<String> {
+        if self.config.mode == DetectMode::Off {
+            return Vec::new();
+        }
         holding
             .iter()
             .filter(|id| self.config.apps.iter().any(|a| a.eq_ignore_ascii_case(id)))
-            .filter(|id| !BROWSERS.contains(&id.as_str()) || snapshot.meeting_windows.contains(id))
+            .filter(|id| {
+                !BROWSERS.contains(&id.as_str())
+                    || snapshot.meeting_windows.contains(id)
+                    || matches!(&self.phase, Phase::Prompting(app) if app == *id)
+                    || self.suppressed.contains(id)
+                    || (self.is_recording() && self.last_active.contains(id))
+            })
             .cloned()
             .collect()
     }

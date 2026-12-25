@@ -1,7 +1,7 @@
 use thiserror::Error;
 
-/// Errors surfaced by the cleanup adapter. Every variant is safe to log: no
-/// variant ever carries an API key, an Authorization header, a prompt, or
+/// Errors shared by cleanup, notes and speaker naming. Every variant is safe
+/// to log: none carries an API key, an Authorization header, a prompt, or
 /// transcript text. Mirrors `SttError`'s taxonomy deliberately; a shared error
 /// crate between hark-stt and hark-voice is conscious non-work (two small
 /// parallel enums beat a premature abstraction).
@@ -16,8 +16,8 @@ pub enum CleanupError {
     /// 401/403 from the provider. The message never echoes the key.
     ///
     /// Only 401 suggests checking the key. A 403 usually indicates quota or
-    /// project access. The "cleanup" prefix distinguishes this from STT in the UI.
-    #[error("cleanup authentication rejected by {provider} (HTTP {status}){}", detail_suffix(.status, .detail))]
+    /// project access. The caller identifies the operation in the UI.
+    #[error("authentication rejected by {provider} (HTTP {status}){}", detail_suffix(.status, .detail))]
     Auth {
         provider: String,
         status: u16,
@@ -26,7 +26,7 @@ pub enum CleanupError {
 
     /// 429 from the provider. `retry_after_s` comes from the Retry-After
     /// header when present.
-    #[error("rate limited by {provider} (retry-after: {retry_after_s:?} s)")]
+    #[error("rate limited by {provider}{}", retry_hint(*.retry_after_s))]
     RateLimited {
         provider: String,
         retry_after_s: Option<u64>,
@@ -68,20 +68,28 @@ fn detail_suffix(status: &u16, detail: &str) -> String {
     String::new()
 }
 
+fn retry_hint(seconds: Option<u64>) -> String {
+    match seconds {
+        Some(1) => ". Try again in 1 second".into(),
+        Some(n) => format!(". Try again in {n} seconds"),
+        None => String::new(),
+    }
+}
+
 /// The provider's own machine-readable reason for a 401/403, and nothing else.
 ///
 /// Deliberately NOT the response body. A provider's auth error frequently
 /// quotes the key back ("Incorrect API key provided: sk-..."), so echoing the
 /// body would put the secret in a log line via the one error guaranteed to be
-/// shown to the user. OpenAI-shaped errors carry `error.code` and `error.type`
-/// -- only known slugs like `invalid_api_key`, `insufficient_quota`, and
-/// `model_not_found` are accepted. Unknown values can also carry secrets.
+/// shown to the user. OpenAI-shaped errors carry `error.code` and `error.type`.
+/// Google can pair a numeric code with `error.status`. Only known slugs like
+/// `invalid_api_key` are accepted. Unknown values can also carry secrets.
 fn auth_reason(body: &str) -> String {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
         return String::new();
     };
     let err = v.get("error").unwrap_or(&v);
-    for field in ["code", "type"] {
+    for field in ["code", "type", "status"] {
         if let Some(slug) = err.get(field).and_then(|s| s.as_str()) {
             let slug = slug.trim();
             if matches!(
@@ -196,6 +204,51 @@ pub fn error_for_transport(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_chat_errors_do_not_identify_a_notes_failure_as_cleanup() {
+        let auth = error_for_chat_status("test", "model", 401, None, "{}").to_string();
+        assert!(auth.contains("HTTP 401") && auth.contains("API key"));
+        assert!(!auth.contains("cleanup"));
+        let body = r#"{"choices":[{"message":{"content":"PRIVATE"},"finish_reason":"length"}]}"#;
+        let incomplete = crate::openai_compatible::parse_response("test", body)
+            .unwrap_err()
+            .to_string();
+        assert!(incomplete.contains("length"));
+        assert!(!incomplete.contains("cleanup") && !incomplete.contains("PRIVATE"));
+    }
+
+    #[test]
+    fn rate_limit_notice_only_gives_a_delay_when_available() {
+        for (delay, expected) in [
+            (None, "rate limited by test"),
+            (Some(1), "rate limited by test. Try again in 1 second"),
+            (Some(7), "rate limited by test. Try again in 7 seconds"),
+        ] {
+            assert_eq!(
+                error_for_status("test", 429, delay, "{}").to_string(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn google_status_is_an_allowlisted_fallback_only() {
+        for (code, status) in [(401, "UNAUTHENTICATED"), (403, "PERMISSION_DENIED")] {
+            let body = serde_json::json!({"error":{
+                "code": code, "status": status, "message": "PRIVATE"
+            }});
+            let error = error_for_status("gemini", code, None, &body.to_string());
+            assert!(error.to_string().contains(status));
+            assert!(!format!("{error} {error:?}").contains("PRIVATE"));
+        }
+        let bad = r#"{"error":{"code":403,"status":"PERMISSION_DENIED_PRIVATE"}}"#;
+        let error = error_for_status("gemini", 403, None, bad);
+        assert!(!format!("{error} {error:?}").contains("PRIVATE"));
+        let both = r#"{"error":{"code":"invalid_api_key","status":"UNAUTHENTICATED"}}"#;
+        let error = error_for_status("test", 401, None, both);
+        assert!(matches!(error, CleanupError::Auth { detail, .. } if detail == "invalid_api_key"));
+    }
 
     #[test]
     fn model_hint_only_for_invalid_requests_with_no_model() {

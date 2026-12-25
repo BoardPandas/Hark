@@ -145,7 +145,7 @@ pub(super) fn export_of(
 /// The outcome of the last share action, and any still running.
 #[derive(Default)]
 pub(super) struct Sharing {
-    rx: Option<Receiver<String>>,
+    rx: Option<(String, Receiver<String>)>,
     status: Option<String>,
     excerpt: Option<excerpt::ExcerptDialog>,
     #[cfg(windows)]
@@ -153,37 +153,62 @@ pub(super) struct Sharing {
 }
 
 impl Sharing {
-    pub fn poll(&mut self) {
-        if let Some(rx) = &self.rx {
-            match rx.try_recv() {
-                Ok(status) => {
-                    self.status = Some(status);
-                    self.rx = None;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.status = Some("The save worker stopped before completing.".into());
-                    self.rx = None;
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
+    pub(super) fn is_running(&self) -> bool {
+        self.rx.is_some()
+    }
+
+    pub(super) fn editing_excerpt(&self) -> bool {
+        self.excerpt.is_some()
+    }
+
+    /// A save already requested can finish, but the next meeting must never
+    /// show the previous meeting's excerpt, share source or saved path.
+    pub fn reset(&mut self) {
+        self.status = None;
+        self.excerpt = None;
+        #[cfg(windows)]
+        {
+            self.native = None;
         }
+    }
+
+    pub fn poll(&mut self, selected: Option<&str>) {
+        let Some((owner, rx)) = &self.rx else {
+            return;
+        };
+        let status = match rx.try_recv() {
+            Ok(status) => status,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                "The save worker stopped before completing.".into()
+            }
+            Err(mpsc::TryRecvError::Empty) => return,
+        };
+        self.status = (selected == Some(owner.as_str())).then_some(status);
+        self.rx = None;
     }
 
     pub fn status(&self) -> Option<&str> {
         self.status.as_deref()
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, audio_key: Option<hark_crypto::AudioKey>) {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        audio_key: Option<hark_crypto::AudioKey>,
+    ) {
         if self.rx.is_some() {
             return;
         }
         let Some(mut dialog) = self.excerpt.take() else {
             return;
         };
-        match dialog.show(ctx) {
+        match dialog.show(ctx, id) {
             excerpt::DialogAction::Keep => self.excerpt = Some(dialog),
             excerpt::DialogAction::Cancel => {}
-            excerpt::DialogAction::Save => self.spawn(ctx, move || dialog.save(audio_key.as_ref())),
+            excerpt::DialogAction::Save => {
+                self.spawn(ctx, id, move || dialog.save(audio_key.as_ref()))
+            }
         }
     }
 
@@ -212,12 +237,12 @@ impl Sharing {
             ShareAction::SaveMarkdown => {
                 let name = export::safe_file_name(&export.title, "md");
                 let body = export::to_markdown(&export, opts);
-                self.spawn(ctx, move || save_text(name, body, "Markdown", "md"));
+                self.spawn(ctx, id, move || save_text(name, body, "Markdown", "md"));
             }
             ShareAction::SaveText => {
                 let name = export::safe_file_name(&export.title, "txt");
                 let body = export::to_text(&export, opts);
-                self.spawn(ctx, move || save_text(name, body, "Text", "txt"));
+                self.spawn(ctx, id, move || save_text(name, body, "Text", "txt"));
             }
             ShareAction::SaveSrt | ShareAction::SaveVtt => {
                 let vtt = action == ShareAction::SaveVtt;
@@ -232,9 +257,9 @@ impl Sharing {
                 } else {
                     export::to_srt(&export)
                 };
-                self.spawn(ctx, move || save_text(name, body, filter, ext));
+                self.spawn(ctx, id, move || save_text(name, body, filter, ext));
             }
-            ShareAction::SaveDocx => self.spawn(ctx, move || word::save(export)),
+            ShareAction::SaveDocx => self.spawn(ctx, id, move || word::save(export)),
             #[cfg(windows)]
             ShareAction::WindowsShare => {
                 self.native = None;
@@ -264,20 +289,27 @@ impl Sharing {
                 let dir = meeting_dir(id);
                 let mp3 = action == ShareAction::SaveMp3;
                 let name = export::safe_file_name(&export.title, if mp3 { "mp3" } else { "wav" });
-                self.spawn(ctx, move || save_audio(dir, name, mp3, audio_key.as_ref()));
+                self.spawn(ctx, id, move || {
+                    save_audio(dir, name, mp3, audio_key.as_ref())
+                });
             }
             ShareAction::ShowFolder => {
                 let dir = meeting_dir(id);
-                self.spawn(ctx, move || show_in_folder(dir));
+                self.spawn(ctx, id, move || show_in_folder(dir));
             }
         }
     }
 
-    fn spawn(&mut self, ctx: &egui::Context, job: impl FnOnce() -> String + Send + 'static) {
+    fn spawn(
+        &mut self,
+        ctx: &egui::Context,
+        id: &str,
+        job: impl FnOnce() -> String + Send + 'static,
+    ) {
         let (tx, rx) = mpsc::channel();
         let ctx = ctx.clone();
         self.status = Some("Working…".to_string());
-        self.rx = Some(rx);
+        self.rx = Some((id.to_owned(), rx));
         let spawned = std::thread::Builder::new()
             .name("hark-meeting-share".to_string())
             .spawn(move || {
@@ -295,6 +327,101 @@ impl Sharing {
 mod tests {
     use super::*;
     use hark_store::{NameSource, SpeakerName};
+
+    #[test]
+    fn leaving_a_meeting_discards_its_excerpt_and_late_save_result() {
+        let ctx = egui::Context::default();
+        let detail = super::super::transcript::tests::detail();
+        let export = export_of(&detail, None, "First", &TimeZone::UTC);
+        let mut sharing = Sharing::default();
+        sharing.run(&ctx, ShareAction::SaveExcerpt, "m", export, None);
+        assert!(sharing.excerpt.is_some());
+        sharing.show(&ctx, "other", None);
+        assert!(sharing.excerpt.is_none());
+        let export = export_of(&detail, None, "First", &TimeZone::UTC);
+        sharing.run(&ctx, ShareAction::SaveExcerpt, "m", export, None);
+        sharing.reset();
+        assert!(sharing.excerpt.is_none());
+
+        let (reply, rx) = mpsc::channel();
+        sharing.rx = Some(("m".into(), rx));
+        sharing.reset();
+        assert!(sharing.rx.is_some(), "a pending save still owns its dialog");
+        reply.send("Saved to first.txt.".into()).unwrap();
+        sharing.poll(Some("other"));
+        assert!(sharing.status().is_none());
+        assert!(sharing.rx.is_none());
+    }
+
+    #[test]
+    fn a_closed_meeting_editor_cannot_leave_restart_blocked() {
+        let mut page = super::super::MeetingsPage::new();
+        let detail = super::super::transcript::tests::detail();
+        let export = export_of(&detail, None, "First", &TimeZone::UTC);
+        page.selected = Some("m".into());
+        page.detail.sharing.run(
+            &egui::Context::default(),
+            ShareAction::SaveExcerpt,
+            "m",
+            export,
+            None,
+        );
+        assert!(page.restart_blocker().is_some());
+        page.selected = None;
+        assert!(page.restart_blocker().is_none());
+    }
+
+    #[test]
+    fn a_detached_export_blocks_restart_until_the_app_polls_completion() {
+        let mut page = super::super::MeetingsPage::new();
+        let (release, wait) = mpsc::channel();
+        page.detail
+            .sharing
+            .spawn(&egui::Context::default(), "m", move || {
+                wait.recv().unwrap();
+                "Saved".into()
+            });
+        page.detail.sharing.reset();
+        assert!(
+            page.restart_blocker().is_some(),
+            "even with no selected meeting"
+        );
+        page.selected = Some("other".into());
+        page.poll_exports();
+        assert!(page.restart_blocker().is_some());
+
+        release.send(()).unwrap();
+        crate::storage::search_tests::wait_for(|| {
+            page.poll_exports();
+            page.restart_blocker().is_none().then_some(())
+        });
+        assert!(page.detail.sharing.status().is_none());
+
+        let (tx, rx) = mpsc::channel();
+        page.detail.sharing.rx = Some(("other".into(), rx));
+        drop(tx);
+        page.poll_exports();
+        assert!(
+            page.restart_blocker().is_none(),
+            "a stopped worker cannot block forever"
+        );
+        assert!(page.detail.sharing.status().unwrap().contains("stopped"));
+    }
+
+    #[test]
+    fn a_share_worker_runs_off_the_ui_thread_and_reports_to_its_meeting() {
+        let mut sharing = Sharing::default();
+        let ui = std::thread::current().id();
+        sharing.spawn(&egui::Context::default(), "m", move || {
+            assert_ne!(std::thread::current().id(), ui);
+            "Done".into()
+        });
+        crate::storage::search_tests::wait_for(|| {
+            sharing.poll(Some("m"));
+            sharing.rx.is_none().then_some(())
+        });
+        assert_eq!(sharing.status(), Some("Done"));
+    }
 
     fn named(key: &str, name: &str) -> SpeakerName {
         SpeakerName {

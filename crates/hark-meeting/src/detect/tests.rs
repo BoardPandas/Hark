@@ -48,6 +48,14 @@ fn quiet() -> Snapshot {
     snap(vec![hark(), packaged("MSTeams_8wekyb3d8bbwe", false)])
 }
 
+fn chrome(meeting_tab: bool) -> Snapshot {
+    let mut snapshot = snap(vec![desktop("chrome.exe", true)]);
+    if meeting_tab {
+        snapshot.meeting_windows.push("chrome.exe".into());
+    }
+    snapshot
+}
+
 /// Poll `snapshot` every 2 s over [from, to], returning non-None verdicts.
 fn poll(d: &mut Detector, s: &Snapshot, from: u64, to: u64) -> Vec<(u64, Verdict)> {
     (from..=to)
@@ -135,11 +143,62 @@ fn disabled_detection_and_auto_stop_do_not_schedule_deadlines() {
     cfg.mode = DetectMode::Off;
     d.set_config(cfg);
     assert_eq!(d.next_observation_in_ms(1_000), None);
-    d.started_manually();
-    assert_eq!(d.next_observation_in_ms(1_000), Some(0));
+    assert_eq!(d.started_manually(), (Verdict::None, None));
+    assert_eq!(d.next_observation_in_ms(1_000), None);
     d.observe(&teams_call(), 1_000);
     d.observe(&quiet(), 2_000);
     assert_eq!(d.next_observation_in_ms(2_000), None);
+}
+
+#[test]
+fn disabling_detection_discards_the_prompt_and_skipped_observations() {
+    let mut d = Detector::new(config(DetectMode::Ask));
+    poll(&mut d, &teams_call(), 0, 6_000);
+    d.set_config(config(DetectMode::Off));
+    d.answer(Answer::Start);
+    assert!(!d.is_recording());
+    assert_eq!(d.started_manually(), (Verdict::None, None));
+    d.stopped();
+    d.set_config(config(DetectMode::Ask));
+    assert_eq!(d.observe(&teams_call(), 60_000), Verdict::None);
+    assert_eq!(
+        d.observe(&teams_call(), 65_000),
+        Verdict::Prompt(TEAMS.into())
+    );
+}
+
+#[test]
+fn re_enabling_detection_restarts_debounce_and_forgets_old_dismissals() {
+    let mut d = Detector::new(config(DetectMode::Ask));
+    d.observe(&teams_call(), 0);
+    d.set_config(config(DetectMode::Off));
+    d.set_config(config(DetectMode::Ask));
+    assert_eq!(d.observe(&teams_call(), 30_000), Verdict::None);
+    assert_eq!(
+        d.observe(&teams_call(), 35_000),
+        Verdict::Prompt(TEAMS.into())
+    );
+    d.answer(Answer::Dismissed);
+    d.set_config(config(DetectMode::Off));
+    d.set_config(config(DetectMode::Ask));
+    assert_eq!(d.observe(&teams_call(), 60_000), Verdict::None);
+    assert_eq!(
+        d.observe(&teams_call(), 65_000),
+        Verdict::Prompt(TEAMS.into())
+    );
+}
+
+#[test]
+fn disabling_detection_keeps_auto_stop_for_the_current_call_only() {
+    let mut d = Detector::new(config(DetectMode::Auto));
+    poll(&mut d, &teams_call(), 0, 6_000);
+    d.set_config(config(DetectMode::Off));
+    assert_eq!(d.observe(&teams_call(), 10_000), Verdict::None);
+    let zoom = snap(vec![desktop("zoom.exe", true)]);
+    assert_eq!(d.observe(&zoom, 12_000), Verdict::None);
+    assert_eq!(d.next_observation_in_ms(12_000), Some(60_000));
+    assert_eq!(d.observe(&zoom, 72_000), Verdict::Stop);
+    assert_eq!(d.started_manually(), (Verdict::None, None));
 }
 
 #[test]
@@ -235,6 +294,73 @@ fn a_browser_counts_only_with_a_meeting_window() {
         poll(&mut d, &chrome, 32_000, 40_000),
         vec![(38_000, Verdict::Prompt("chrome.exe".to_string()))]
     );
+}
+
+#[test]
+fn switching_tabs_during_a_prompt_preserves_it_until_mic_release() {
+    let mut d = Detector::new(config(DetectMode::Ask));
+    assert_eq!(d.observe(&chrome(true), 0), Verdict::None);
+    assert_eq!(d.observe(&chrome(false), 5_000), Verdict::None);
+    assert_eq!(d.observe(&chrome(true), 6_000), Verdict::None);
+    assert_eq!(
+        d.observe(&chrome(true), 11_000),
+        Verdict::Prompt("chrome.exe".into())
+    );
+    assert_eq!(d.observe(&chrome(false), 12_000), Verdict::None);
+    assert!(poll(&mut d, &chrome(true), 14_000, 30_000).is_empty());
+    assert_eq!(d.observe(&quiet(), 32_000), Verdict::Retract);
+}
+
+#[test]
+fn manual_start_immediately_after_dismissing_a_background_tab_adopts_the_call() {
+    let mut d = Detector::new(config(DetectMode::Ask));
+    assert_eq!(d.observe(&chrome(true), 0), Verdict::None);
+    assert_eq!(
+        d.observe(&chrome(true), 5_000),
+        Verdict::Prompt("chrome.exe".into())
+    );
+    assert_eq!(d.observe(&chrome(false), 6_000), Verdict::None);
+    d.answer(Answer::Dismissed);
+    // No intervening poll to refresh the list of active calls.
+    assert_eq!(
+        d.started_manually(),
+        (Verdict::None, Some("chrome.exe".into()))
+    );
+    assert_eq!(d.next_observation_in_ms(6_000), Some(0));
+    assert_eq!(d.observe(&chrome(false), 6_000), Verdict::None);
+    assert_eq!(d.observe(&quiet(), 8_000), Verdict::None);
+    assert_eq!(d.stop_pending_ms(8_000), Some(60_000));
+    assert_eq!(d.observe(&quiet(), 68_000), Verdict::Stop);
+}
+
+#[test]
+fn stopping_a_browser_recording_in_another_tab_suppresses_the_same_call() {
+    let mut d = Detector::new(config(DetectMode::Auto));
+    assert_eq!(d.observe(&chrome(true), 0), Verdict::None);
+    assert_eq!(
+        d.observe(&chrome(true), 5_000),
+        Verdict::Start("chrome.exe".into())
+    );
+    assert_eq!(d.observe(&chrome(false), 6_000), Verdict::None);
+    d.stopped();
+    assert!(poll(&mut d, &chrome(true), 8_000, 60_000).is_empty());
+    assert_eq!(d.observe(&quiet(), 62_000), Verdict::None);
+    assert_eq!(d.observe(&chrome(true), 64_000), Verdict::None);
+    assert_eq!(
+        d.observe(&chrome(true), 69_000),
+        Verdict::Start("chrome.exe".into())
+    );
+}
+
+#[test]
+fn stopping_just_after_re_enabling_detection_still_suppresses_a_tracked_call() {
+    let mut d = Detector::new(config(DetectMode::Auto));
+    poll(&mut d, &chrome(true), 0, 6_000);
+    d.set_config(config(DetectMode::Off));
+    assert_eq!(d.observe(&chrome(false), 8_000), Verdict::None);
+    d.set_config(config(DetectMode::Auto));
+    d.stopped();
+    assert!(poll(&mut d, &chrome(true), 10_000, 30_000).is_empty());
 }
 
 #[test]

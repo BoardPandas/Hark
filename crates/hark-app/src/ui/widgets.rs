@@ -1,4 +1,4 @@
-//! Shared widgets: the destructive-confirm modal (spec §3.11) and the
+//! Shared widgets: the confirmation modal (spec §3.11) and the
 //! centered empty/error state every panel ships (state coverage rule: a
 //! blank region is a bug). Destructive actions never fire on first click;
 //! the confirm button carries the verb, and Cancel is the focused default.
@@ -47,12 +47,19 @@ pub fn empty_state(ui: &mut Ui, icon: &str, title: &str, caption: &str) {
     });
 }
 
-/// A pending destructive confirmation. Callers hold at most one in state
+enum ConfirmKind {
+    Destructive,
+    Transcribe,
+    ReplaceTranscript,
+}
+
+/// A pending confirmation. Callers hold at most one in state
 /// and render it every frame until it resolves.
 pub struct Confirm {
+    kind: ConfirmKind,
     title: String,
     body: String,
-    /// The destructive verb ("Remove key", "Delete 214 entries").
+    /// The action verb ("Remove key", "Transcribe recording").
     action: String,
     /// Focus lands on Cancel the first frame (safe default under Enter).
     focus_cancel: bool,
@@ -65,11 +72,27 @@ impl Confirm {
         action: impl Into<String>,
     ) -> Self {
         Confirm {
+            kind: ConfirmKind::Destructive,
             title: title.into(),
             body: body.into(),
             action: action.into(),
             focus_cancel: true,
         }
+    }
+
+    /// Initial transcription uploads audio. Only a rerun risks replacing text.
+    pub fn for_transcription(mut self, replaces_transcript: bool) -> Self {
+        self.kind = if replaces_transcript {
+            ConfirmKind::ReplaceTranscript
+        } else {
+            ConfirmKind::Transcribe
+        };
+        self
+    }
+
+    /// Only the replacement warning asks permission to overwrite saved text.
+    pub fn replaces_transcript(&self) -> bool {
+        matches!(self.kind, ConfirmKind::ReplaceTranscript)
     }
 
     /// Render the modal. `Some(true)` = confirmed, `Some(false)` = declined
@@ -80,10 +103,28 @@ impl Confirm {
             .frame(theme::dialog_frame(ui.visuals()))
             .show(ui.ctx(), |ui| {
                 ui.set_max_width(theme::DIALOG_WIDTH);
+                let visuals = ui.visuals();
+                let (icon, color, button) = match self.kind {
+                    ConfirmKind::Destructive => (
+                        theme::icons::TRASH,
+                        theme::danger(visuals),
+                        theme::danger_button(visuals, &self.action),
+                    ),
+                    ConfirmKind::Transcribe => (
+                        theme::icons::WAVEFORM,
+                        theme::accent(visuals),
+                        theme::primary_button(visuals, &self.action),
+                    ),
+                    ConfirmKind::ReplaceTranscript => (
+                        theme::icons::WARNING,
+                        theme::warning(visuals),
+                        theme::danger_button(visuals, &self.action),
+                    ),
+                };
                 ui.label(
-                    theme::icon_text(theme::icons::TRASH)
+                    theme::icon_text(icon)
                         .size(theme::DIALOG_TITLE_SIZE)
-                        .color(theme::danger(ui.visuals())),
+                        .color(color),
                 );
                 ui.add_space(theme::GAP);
                 ui.label(
@@ -97,10 +138,7 @@ impl Confirm {
                 ui.label(RichText::new(&self.body).weak());
                 ui.add_space(theme::SECTION_GAP);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(theme::danger_button(ui.visuals(), &self.action))
-                        .clicked()
-                    {
+                    if ui.add(button).clicked() {
                         outcome = Some(true);
                     }
                     let cancel = ui.button("Cancel");
@@ -122,5 +160,36 @@ impl Confirm {
             outcome = Some(false);
         }
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn confirmations_distinguish_upload_replacement_and_deletion() {
+        let confirm = || Confirm::new("Continue?", "Details", "Continue");
+        for (mut dialog, expected) in [
+            (confirm().for_transcription(false), theme::icons::WAVEFORM),
+            (confirm().for_transcription(true), theme::icons::WARNING),
+            (confirm(), theme::icons::TRASH),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut frame = || {
+                ctx.run_ui(Default::default(), |ui| {
+                    assert_eq!(dialog.show(ui, "test"), None);
+                })
+            };
+            frame().drop_without_applying_deltas();
+            let output = frame();
+            let visible = output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == expected));
+            output.drop_without_applying_deltas();
+            assert!(visible);
+        }
     }
 }

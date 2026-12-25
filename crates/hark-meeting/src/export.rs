@@ -199,13 +199,11 @@ fn text_transcript_line(l: &ExportLine, timestamps: bool) -> String {
     }
 }
 
-/// Escapes the Markdown-significant characters in one block of user text, so
-/// it can only ever render as a plain paragraph: a leading `#`/`-`/`+`/`>`,
-/// or an ordered-list `N.`, would otherwise turn a transcript line into a
-/// heading, list item or blockquote, and a bare `*`/`_`/`` ` ``/`[`/`]`
-/// anywhere would turn it into emphasis, code or (with both brackets) a link.
+/// Escape markup in each line, including lone CR line breaks. A literal
+/// backslash must be escaped too or it can cancel the next escape.
 fn escape_markdown(text: &str) -> String {
     text.lines()
+        .flat_map(|line| line.split('\r'))
         .map(escape_markdown_line)
         .collect::<Vec<_>>()
         .join("\n")
@@ -215,25 +213,40 @@ fn escape_markdown_line(line: &str) -> String {
     let ws_len = line.len() - line.trim_start_matches([' ', '\t']).len();
     let (ws, mut rest) = line.split_at(ws_len);
     let mut out = String::with_capacity(line.len() + 2);
-    out.push_str(ws);
+    // Four spaces or a tab can start a code block, where the escapes below
+    // would show literally. Encode just the first character so the line
+    // starts as inline text. Leave whitespace-only paragraph breaks blank.
+    if !rest.is_empty() && (ws.len() >= 4 || ws.contains('\t')) {
+        out.push_str(if ws.starts_with('\t') {
+            "&#9;"
+        } else {
+            "&#32;"
+        });
+        out.push_str(&ws[1..]);
+    } else {
+        out.push_str(ws);
+    }
 
     match rest.chars().next() {
-        Some('#' | '-' | '+' | '>') => out.push('\\'),
+        Some('#' | '-' | '+' | '=') => out.push('\\'),
         Some(c) if c.is_ascii_digit() => {
             let digit_len = rest
                 .find(|c: char| !c.is_ascii_digit())
                 .unwrap_or(rest.len());
-            if rest[digit_len..].starts_with('.') {
+            if rest[digit_len..].starts_with(['.', ')']) {
                 out.push_str(&rest[..digit_len]);
-                out.push_str("\\.");
-                rest = &rest[digit_len + 1..];
+                out.push('\\');
+                rest = &rest[digit_len..];
             }
         }
         _ => {}
     }
 
     for c in rest.chars() {
-        if matches!(c, '*' | '_' | '[' | ']' | '`') {
+        if matches!(
+            c,
+            '*' | '_' | '[' | ']' | '`' | '\\' | '<' | '>' | '&' | '~'
+        ) {
             out.push('\\');
         }
         out.push(c);
@@ -275,21 +288,17 @@ pub fn format_duration(ms: u64) -> String {
 
 /// Windows device names reserved regardless of extension (`CON.txt` collides
 /// just like `CON`, since Windows matches everything before the first dot).
-const RESERVED_DEVICE_NAMES: [&str; 22] = [
+const RESERVED_DEVICE_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM¹", "COM²",
+    "COM³", "LPT¹", "LPT²", "LPT³", "CONIN$", "CONOUT$",
 ];
-
-fn is_reserved_device_name(stem: &str) -> bool {
-    let name = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
-    RESERVED_DEVICE_NAMES.contains(&name.as_str())
-}
 
 /// A Windows-safe `"<title>.<ext>"`: strips `<>:"/\|?*` and control
 /// characters, collapses whitespace, trims dots and spaces at both ends,
 /// caps the stem at 80 characters (re-trimming any dot/space the
-/// cut exposes), falls back to `"Meeting"` when nothing is left, and appends
-/// `"_"` if the result collides with a reserved device name.
+/// cut exposes), falls back to `"Meeting"` when nothing is left, and inserts
+/// `"_"` immediately after a reserved device name, before any extension.
 pub fn safe_file_name(title: &str, ext: &str) -> String {
     const ILLEGAL: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
@@ -302,14 +311,15 @@ pub fn safe_file_name(title: &str, ext: &str) -> String {
     let trimmed = collapsed.trim_matches(['.', ' ']);
 
     let mut stem: String = trimmed.chars().take(80).collect();
-    stem = stem.trim_end_matches(['.', ' ']).to_string();
-
-    if stem.is_empty() {
-        stem = "Meeting".to_string();
+    let first = stem.split('.').next().unwrap_or_default().trim_end();
+    if RESERVED_DEVICE_NAMES.contains(&first.to_ascii_uppercase().as_str()) {
+        stem.insert(first.len(), '_');
+        if stem.chars().count() > 80 {
+            stem.pop();
+        }
     }
-    if is_reserved_device_name(&stem) {
-        stem.push('_');
-    }
+    let stem = stem.trim_end_matches(['.', ' ']);
+    let stem = if stem.is_empty() { "Meeting" } else { stem };
 
     format!("{stem}.{ext}")
 }
@@ -603,6 +613,31 @@ mod tests {
     }
 
     #[test]
+    fn markdown_escapes_numbered_lists_tags_entities_and_literal_backslashes() {
+        let mut m = fixture();
+        m.notes.as_mut().unwrap().summary =
+            "1) Type <Enter>\n  2) Keep \\* and &amp; literally\n~~~\n===".into();
+        let md = to_markdown(&m, ExportOptions::default());
+        assert!(md.contains(
+            "1\\) Type \\<Enter\\>\n  2\\) Keep \\\\\\* and \\&amp; literally\n\\~\\~\\~\n\\==="
+        ));
+        assert!(to_text(&m, ExportOptions::default()).contains("1) Type <Enter>\n  2) Keep \\*"));
+    }
+
+    #[test]
+    fn markdown_indented_paragraphs_keep_inline_escapes_out_of_code_blocks() {
+        let mut m = fixture();
+        let summary = "Intro\n\n    R&D\n\n\t<Enter>\n\n  \t1) Keep \\*";
+        m.notes.as_mut().unwrap().summary = summary.into();
+        let md = to_markdown(&m, ExportOptions::default());
+        assert!(
+            md.contains("Intro\n\n&#32;   R\\&D\n\n&#9;\\<Enter\\>\n\n&#32; \t1\\) Keep \\\\\\*")
+        );
+        assert!(to_text(&m, ExportOptions::default()).contains(summary));
+        assert_eq!(escape_markdown("    \n\t\nend"), "    \n\t\nend");
+    }
+
+    #[test]
     fn format_timestamp_boundaries() {
         assert_eq!(format_timestamp(0), "00:00");
         assert_eq!(format_timestamp(303_000), "05:03");
@@ -644,7 +679,17 @@ mod tests {
     fn safe_file_name_avoids_reserved_device_names() {
         assert_eq!(safe_file_name("con", "md"), "con_.md");
         assert_eq!(safe_file_name("CON", "md"), "CON_.md");
-        assert_eq!(safe_file_name("CON.txt", "md"), "CON.txt_.md");
+        assert_eq!(safe_file_name("CON.txt", "md"), "CON_.txt.md");
+        assert_eq!(
+            safe_file_name("Aux. input test", "md"),
+            "Aux_. input test.md"
+        );
+        assert_eq!(safe_file_name("PRN .one.two", "txt"), "PRN_ .one.two.txt");
+        assert_eq!(safe_file_name("COM¹.notes", "srt"), "COM¹_.notes.srt");
+        let title = format!("LPT9.{}", "a".repeat(100));
+        let file = safe_file_name(&title, "txt");
+        assert!(file.starts_with("LPT9_."));
+        assert_eq!(file.strip_suffix(".txt").unwrap().chars().count(), 80);
         assert_eq!(safe_file_name("lpt9", "txt"), "lpt9_.txt");
         // A name that merely starts with a reserved word is not reserved.
         assert_eq!(safe_file_name("Console Notes", "md"), "Console Notes.md");

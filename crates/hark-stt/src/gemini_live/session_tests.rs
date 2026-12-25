@@ -68,8 +68,7 @@ fn streamed_session(
         socket: Some(socket),
         mode: TranscribeMode::Verbatim,
         pushed: 0,
-        segments: Vec::new(),
-        turn_complete: false,
+        turn: session::Turn::default(),
     };
     (session, peer)
 }
@@ -91,7 +90,7 @@ fn a_drain_sees_frames_that_landed_outside_the_runtime() {
     let (mut session, peer) =
         streamed_session(vec![transcription("First."), transcription("Second.")]);
     session.push(&vec![0.01; CHUNK_SAMPLES]).unwrap();
-    assert_eq!(session.segments, ["First.", "Second."]);
+    assert_eq!(session.turn.segments, ["First.", "Second."]);
     drop(session);
     peer.join().unwrap();
 }
@@ -122,7 +121,151 @@ fn request_ms_is_the_wait_after_release_not_the_hold() {
 #[test]
 fn an_empty_drain_never_waits_on_a_timer() {
     let (runtime, mut socket, _peer) = crate::live_transport::idle_socket_without_timer();
-    let mut segments = Vec::new();
-    assert!(!runtime.block_on(session::drain_into(&mut socket, &mut segments)));
-    assert!(segments.is_empty());
+    let mut turn = session::Turn::default();
+    runtime
+        .block_on(session::drain_into(&mut socket, &mut turn, true))
+        .unwrap();
+    assert!(turn.segments.is_empty());
+}
+
+#[test]
+fn a_completion_cannot_cover_a_later_chunk_or_push() {
+    for marker in ["generationComplete", "turnComplete"] {
+        for separate_push in [false, true] {
+            let (mut session, peer) = streamed_session(vec![Message::Text(
+                json!({"serverContent": {marker: true, "inputTranscription": {"text": "prefix"}}})
+                    .to_string()
+                    .into(),
+            )]);
+            let audio = vec![0.01; CHUNK_SAMPLES * 2];
+            let error = if separate_push {
+                session.push(&audio[..CHUNK_SAMPLES]).unwrap();
+                session.push(&[]).unwrap();
+                session.push(&audio[CHUNK_SAMPLES..]).unwrap_err()
+            } else {
+                session.push(&audio).unwrap_err()
+            };
+            assert!(matches!(error, SttError::Provider { .. }));
+            assert!(!error.to_string().contains("prefix"));
+            assert!(session.finish().is_err());
+            drop(session);
+            assert_eq!(peer.join().unwrap(), [CHUNK_SAMPLES]);
+        }
+    }
+}
+
+#[test]
+fn a_completion_queued_behind_the_drain_limit_cannot_cover_more_audio() {
+    for (metadata_count, separate_push) in [(64, false), (128, true)] {
+        let mut frames = vec![Message::Text(r#"{"usageMetadata":{}}"#.into()); metadata_count];
+        frames.push(transcription("private prefix"));
+        frames.push(Message::Text(
+            r#"{"serverContent":{"turnComplete":true}}"#.into(),
+        ));
+        let (mut session, peer) = streamed_session(frames);
+        let audio = vec![0.01; 2 * CHUNK_SAMPLES];
+        let result = if separate_push {
+            session.push(&audio[..CHUNK_SAMPLES]).unwrap();
+            session.push(&audio[CHUNK_SAMPLES..])
+        } else {
+            session.push(&audio)
+        };
+        let finished = session.finish();
+        drop(session);
+        assert_eq!(peer.join().unwrap(), [CHUNK_SAMPLES]);
+        let error = result.unwrap_err();
+        assert!(matches!(error, SttError::Provider { .. }));
+        assert!(!format!("{error:?} {error}").contains("private prefix"));
+        assert!(finished.is_err());
+    }
+}
+
+#[test]
+fn a_full_drain_with_no_backlog_still_allows_the_next_chunk() {
+    let (mut session, peer) =
+        streamed_session(vec![Message::Text(r#"{"usageMetadata":{}}"#.into()); 64]);
+    session.push(&vec![0.01; 2 * CHUNK_SAMPLES]).unwrap();
+    drop(session);
+    assert_eq!(peer.join().unwrap(), [CHUNK_SAMPLES; 2]);
+}
+
+#[test]
+fn a_completion_beyond_the_drain_limit_can_finish_the_last_chunk() {
+    let mut frames = vec![Message::Text(r#"{"usageMetadata":{}}"#.into()); 64];
+    frames.push(transcription("Whole turn."));
+    frames.push(Message::Text(
+        r#"{"serverContent":{"generationComplete":true}}"#.into(),
+    ));
+    let (mut session, peer) = streamed_session(frames);
+    session.push(&vec![0.01; CHUNK_SAMPLES]).unwrap();
+    assert_eq!(session.finish().unwrap().text, "Whole turn.");
+    drop(session);
+    assert_eq!(peer.join().unwrap(), [CHUNK_SAMPLES]);
+}
+
+#[test]
+fn interims_during_upload_prevent_a_stalled_meeting_from_becoming_silence() {
+    let (mut session, peer) = streamed_session(vec![Message::Binary(
+        br#"{"serverContent":{"interimInputTranscription":{"text":"partial"}}}"#
+            .to_vec()
+            .into(),
+    )]);
+    session.push(&vec![0.01; CHUNK_SAMPLES]).unwrap();
+    let result = session.runtime.block_on(session::finish(
+        session.socket.as_mut().unwrap(),
+        session.mode,
+        std::mem::take(&mut session.turn),
+        Finalize {
+            per_frame_ms: 20,
+            total_ms: 100,
+            quiet_is_empty: true,
+        },
+    ));
+    assert!(matches!(
+        result,
+        Err(SttError::Stalled { waited_ms: 20, .. })
+    ));
+    drop(session);
+    assert_eq!(peer.join().unwrap(), [CHUNK_SAMPLES]);
+}
+
+#[test]
+fn the_upload_drain_propagates_server_and_frame_errors_without_remote_content() {
+    for frame in [
+        Message::Text(r#"{"error":{"message":"private","code":401}}"#.into()),
+        Message::Text("private invalid JSON".into()),
+        Message::Binary(vec![0xff].into()),
+        Message::Close(None),
+    ] {
+        let (mut session, peer) = streamed_session(vec![transcription("private"), frame]);
+        let error = session.push(&vec![0.01; CHUNK_SAMPLES]).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains("private"));
+        assert!(session.finish().is_err());
+        drop(session);
+        peer.join().unwrap();
+    }
+}
+
+#[test]
+fn a_stall_reports_the_bound_that_cut_the_wait_short() {
+    for (per_frame_ms, total_ms, expected) in [(100, 20, 20), (20, 100, 20)] {
+        let budget = Finalize {
+            per_frame_ms,
+            total_ms,
+            quiet_is_empty: false,
+        };
+        let (mut session, peer) = streamed_session(vec![]);
+        let error = session
+            .runtime
+            .block_on(session::finish(
+                session.socket.as_mut().unwrap(),
+                session.mode,
+                session::Turn::default(),
+                budget,
+            ))
+            .unwrap_err();
+        drop(session);
+        peer.join().unwrap();
+        assert!(matches!(error, SttError::Stalled { waited_ms, .. } if waited_ms == expected));
+    }
 }

@@ -231,7 +231,7 @@ int32_t hark_mac_tap_refresh(void *opaque) {
 
 typedef void (*HarkProcess)(void *, uint32_t, uint32_t, const char *, bool);
 typedef void (*HarkWindow)(void *, const char *, const char *);
-int32_t hark_mac_audio_snapshot(void *context, HarkProcess process, HarkWindow window) {
+int32_t hark_mac_audio_snapshot(void *context, HarkProcess process) {
     @autoreleasepool {
         OSStatus error = 0;
         NSArray *objects = audio_processes(&error);
@@ -256,6 +256,12 @@ int32_t hark_mac_audio_snapshot(void *context, HarkProcess process, HarkWindow w
                 process(context, (uint32_t)root, (uint32_t)parent_pid(root), identifier.UTF8String, input != 0);
             }
         }
+        return noErr;
+    }
+}
+
+void hark_mac_window_titles(void *context, HarkWindow window) {
+    @autoreleasepool {
         // Window titles are privacy-sensitive: examine only in memory and
         // never emit them to logs. Without OS permission titles are omitted.
         CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID);
@@ -266,6 +272,5 @@ int32_t hark_mac_audio_snapshot(void *context, HarkProcess process, HarkWindow w
             if (identifier) window(context, identifier.UTF8String, title.UTF8String);
         }
         if (list) CFRelease(list);
-        return noErr;
     }
 }

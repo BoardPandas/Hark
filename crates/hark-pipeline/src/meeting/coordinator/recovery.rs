@@ -3,122 +3,112 @@
 
 use super::Coordinator;
 use crate::meeting::finish::{self, FinishJob, FINISHING_MARKER};
-use crate::meeting::pending;
+use crate::meeting::recorder::Recorded;
+use crate::meeting::{pending, MeetingEvent, TranscriptStatus};
 use hark_meeting::{SessionState, Transcript};
 use std::sync::{Arc, Mutex};
 
 impl Coordinator {
     /// Startup: repair spools a crash left open, finish or undo an
     /// interrupted compression, then let the storage cap run.
-    pub(super) fn recover(&self) {
+    pub(super) fn recover(&mut self) {
+        let entries = match std::fs::read_dir(&self.meetings_dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                log::warn!("meeting recovery skipped ({e})");
+                return;
+            }
+        };
+        // Reserve every folder before starting a single finisher. A quick
+        // one can otherwise request a cap check before we see a later retry.
+        let mut meetings = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                log::warn!("meeting recovery could not enumerate a folder");
+                continue;
+            };
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if self.protected.begin(&id) {
+                    meetings.push((id, entry.path()));
+                }
+            }
+        }
+        for (id, dir) in meetings {
+            if let Err(e) = self.recover_one(&dir, &id) {
+                // Only another recovery pass can decide which copy is
+                // complete. Leave both markers and the protection in place.
+                log::warn!("meeting {id}: recovery incomplete ({e})");
+            }
+        }
+        self.protected.enforce_cap(&self.events);
+    }
+
+    fn recover_one(&mut self, dir: &std::path::Path, id: &str) -> std::io::Result<()> {
         let key = self.audio_key.as_ref();
-        let mut failed = std::collections::HashSet::new();
-        match hark_audio::spool::recover_all_with_key(&self.meetings_dir, key) {
-            Ok(results) => {
-                for (path, outcome) in results {
-                    match outcome {
-                        Ok(hark_audio::spool::Recovery::Repaired { samples }) => {
-                            log::info!(
-                                "meeting spool repaired: {} ({samples} samples)",
-                                path.display()
-                            )
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            log::warn!("meeting spool {} not checked: {e}", path.display());
-                            failed.insert(path.parent().unwrap().to_path_buf());
-                        }
-                    }
-                }
-            }
-            Err(e) => log::warn!("meeting spool recovery skipped: {e}"),
+        let mut recorded = Recorded::recover(dir, key)?;
+        let action =
+            hark_audio::recover_meeting_dir_with_key(dir, key).map_err(std::io::Error::other)?;
+        if action != hark_audio::RecoverAction::None {
+            log::info!("meeting {id}: archive recovery: {}", recover_label(&action));
         }
-        if let Ok(entries) = std::fs::read_dir(&self.meetings_dir) {
-            for entry in entries.flatten() {
-                if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    continue;
-                }
-                let dir = entry.path();
-                let name = entry.file_name();
-                let id = name.to_string_lossy();
-                if failed.contains(&dir) {
-                    self.protect_unrecovered(&id);
-                    continue;
-                }
-                match hark_audio::recover_meeting_dir_with_key(&dir, key) {
-                    Ok(hark_audio::RecoverAction::None) => {}
-                    Ok(action) => log::info!(
-                        "meeting archive recovery in {}: {}",
-                        dir.display(),
-                        recover_label(&action)
-                    ),
-                    Err(e) => {
-                        log::warn!("meeting archive recovery failed in {}: {e}", dir.display());
-                        self.protect_unrecovered(&id);
-                        continue;
-                    }
-                }
-                if let Some(audio_key) = key {
-                    match hark_audio::migrate_meeting_dir(&dir, audio_key) {
-                        Ok(0) => {}
-                        Ok(n) => {
-                            log::info!("meeting {id}: encrypted {n} legacy audio file(s) at rest")
-                        }
-                        Err(e) => {
-                            log::warn!("meeting {id}: legacy audio encryption failed ({e})");
-                            self.protect_unrecovered(&id);
-                            continue;
-                        }
-                    }
-                }
-                self.refinish(&dir, &id);
-                if dir.join(pending::MARKER).exists() {
-                    self.retries.resume(&id);
-                }
+        if let Some(audio_key) = key {
+            let n =
+                hark_audio::migrate_meeting_dir(dir, audio_key).map_err(std::io::Error::other)?;
+            if n > 0 {
+                log::info!("meeting {id}: encrypted {n} legacy audio file(s) at rest");
             }
         }
-        finish::enforce_audio_cap(&self.protected, &self.events, None);
-    }
-
-    // Only another recovery pass can decide which copy is complete. Leave
-    // both markers in place and keep automatic eviction away from this ID.
-    fn protect_unrecovered(&self, id: &str) {
-        if let Ok(mut ids) = self.protected.lock() {
-            ids.push(id.to_owned());
+        let finishing = dir.join(FINISHING_MARKER).try_exists()?;
+        if let Some(schedule) = pending::read(dir)? {
+            // A crash between writing the schedule and removing .finishing
+            // has already completed the first pass. Resume only the retry.
+            self.protected.wait(id);
+            let _ = self.events.send(MeetingEvent::TranscriptStatus {
+                id: id.into(),
+                status: Some(TranscriptStatus::Pending {
+                    retry_at_ms: Some(schedule.startup_time(pending::unix_now_ms())),
+                }),
+            });
+            if finishing {
+                finish::report_finished(id, dir, &self.events);
+                finish::clear_marker(id, dir);
+            }
+            self.protected.release(id);
+            self.retries.resume(id);
+            return Ok(());
         }
-    }
-
-    /// Finish again a meeting whose finishing was cut short (its folder still
-    /// has the marker). The live transcript is not available here, so notes
-    /// are written only when the final pass produces a transcript; the
-    /// recording, the archive and the storage cap are handled either way.
-    fn refinish(&self, dir: &std::path::Path, id: &str) {
-        if !dir.join(FINISHING_MARKER).exists() {
-            return;
+        if !finishing {
+            if dir
+                .join(crate::meeting::rerun::UNSAVED_MARKER)
+                .try_exists()?
+            {
+                self.protected.wait(id);
+            }
+            self.protected.release(id);
+            return Ok(());
         }
         log::info!("meeting {id}: finishing was interrupted; finishing it now");
-        if let Ok(mut p) = self.protected.lock() {
-            p.push(id.to_owned());
+        // The archive may already have replaced the spools.
+        recorded.me_samples = recorded.me_samples.max(finish::marked_samples(dir));
+        self.refinish(id, recorded);
+        Ok(())
+    }
+
+    pub(super) fn refinish(&mut self, id: &str, recorded: Recorded) {
+        let settings = self.current.get();
+        if !settings.meeting.enabled {
+            self.deferred.push((id.into(), recorded));
+            return;
         }
         finish::spawn(FinishJob {
-            recorded: super::super::recorder::Recorded {
-                // The archive may already have replaced the spools: the
-                // finisher recorded the length in the marker for that case.
-                me_samples: super::super::recorder::spool_samples(
-                    &dir.join(hark_audio::spool::ME_FILE),
-                    self.audio_key.as_ref(),
-                )
-                .max(finish::marked_samples(dir)),
-                them_samples: super::super::recorder::spool_samples(
-                    &dir.join(hark_audio::spool::THEM_FILE),
-                    self.audio_key.as_ref(),
-                ),
-                id: id.to_owned(),
-                dir: dir.to_path_buf(),
-            },
+            id: id.into(),
+            dir: self.meetings_dir.join(id),
+            recorded: Some(recorded),
             live: None,
             transcript: Arc::new(Mutex::new(Transcript::new())),
-            settings: Box::new(self.settings.clone()),
+            settings: Box::new((*settings).clone()),
             events: self.events.clone(),
             protected: self.protected.clone(),
             session: SessionState::Finalizing,

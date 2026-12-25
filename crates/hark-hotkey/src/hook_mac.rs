@@ -4,8 +4,8 @@ use crate::mac_ffi::*;
 use crate::mac_keycode::{from_code, modifier_down, to_code};
 use crate::shortcuts::ShortcutTracker;
 use crate::{
-    AliveGuard, CaptureEvent, CaptureTap, HotkeyError, ListenerHandle, PttChord, PttEvent,
-    PttKeyCode, ShortcutEvent,
+    AliveGuard, CaptureTap, HotkeyError, ListenerHandle, PttChord, PttEvent, PttKeyCode,
+    ShortcutEvent,
 };
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +32,7 @@ fn physically_down(key: PttKeyCode) -> bool {
 enum Sink {
     Dictation(mpsc::Sender<PttEvent>),
     Shared(mpsc::Sender<ShortcutEvent>),
-    Capture(mpsc::Sender<CaptureEvent>),
+    Capture(Arc<CaptureTap>),
 }
 
 impl Sink {
@@ -78,8 +78,8 @@ impl State {
         if self.tap.as_ref().is_some_and(|tap| tap.forward(key, down)) {
             return;
         }
-        if let Sink::Capture(tx) = &self.sink {
-            self.disconnected |= tx.send(CaptureEvent { key, down }).is_err();
+        if let Sink::Capture(tap) = &self.sink {
+            self.disconnected |= !tap.forward(key, down);
         } else if let Some(tracker) = &mut self.tracker {
             for event in tracker
                 .on_event(key, down, false, physically_down, Instant::now())
@@ -139,10 +139,8 @@ unsafe extern "C" fn callback(_proxy: Ref, kind: u32, event: Ref, info: Ref) -> 
 }
 
 fn validate_chord(chord: &PttChord) -> Result<(), HotkeyError> {
-    if let Some(key) = chord.keys().iter().find(|key| to_code(**key).is_none()) {
-        return Err(HotkeyError::Install(format!(
-            "{} cannot be used as a held shortcut on macOS. Choose Control + Command, or a supported function key (F1–F20). Caps Lock exposes a toggle rather than reliable press/release edges; Windows-only keys have no Quartz mapping.", key.label()
-        )));
+    if let Some(reason) = chord.platform_rejection() {
+        return Err(HotkeyError::Install(reason.message()));
     }
     Ok(())
 }
@@ -196,13 +194,9 @@ fn spawn_routed(
     Ok(handle)
 }
 
-pub(crate) fn spawn_capture(tx: mpsc::Sender<CaptureEvent>) -> Result<ListenerHandle, HotkeyError> {
-    spawn_hook(
-        None,
-        Sink::Capture(tx),
-        None,
-        Arc::new(AtomicBool::new(true)),
-    )
+pub(crate) fn spawn_capture(tap: Arc<CaptureTap>) -> Result<ListenerHandle, HotkeyError> {
+    let alive = tap.alive.clone();
+    spawn_hook(None, Sink::Capture(tap), None, alive)
 }
 
 /// The run loop and native resources never cross a thread boundary. The only
@@ -333,6 +327,7 @@ fn run_hook(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CaptureEvent;
     #[test]
     fn rejects_unsupported_chords_before_requesting_permissions() {
         assert!(validate_chord(&PttChord::parse("LCtrl+LWin").unwrap()).is_ok());

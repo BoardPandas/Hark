@@ -65,17 +65,28 @@ impl Memory {
 
     /// Call once per `App::logic` pass — that is, from the root viewport only,
     /// the one viewport whose geometry is the main window's.
-    pub fn tick(&mut self, ctx: &egui::Context) {
+    pub fn tick(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if !self.applied {
             self.applied = true;
-            apply(ctx, self.last);
+            apply(ctx, frame, self.last);
             // The command reaches the window after this pass, so the rect we
             // could read now is the one eframe created, not the one we want.
             return;
         }
-        if let Some(geometry) = capture(ctx) {
-            self.last = Some(geometry);
+        let Some(geometry) = capture(ctx) else {
+            return;
+        };
+        // egui-winit only samples macOS zoom at creation. Check the standard
+        // titled, resizable root outside egui's input lock: winit may mutate
+        // styles to query zoom on borderless or fixed-size windows.
+        #[cfg(target_os = "macos")]
+        if frame.winit_window().is_some_and(|window| {
+            window.is_minimized() == Some(true)
+                || (window.is_decorated() && window.is_resizable() && window.is_maximized())
+        }) {
+            return;
         }
+        self.last = Some(geometry);
     }
 
     pub fn save(&self, storage: &mut dyn Storage) {
@@ -85,94 +96,97 @@ impl Memory {
     }
 }
 
-/// Place and size the freshly created window. With nothing remembered — or a
-/// remembered spot no longer on any monitor — it opens at the default size,
-/// centred: the window eframe created may sit wherever a stale key put it (for
-/// upgrading users, that is the recording pill's spot near the bottom edge,
-/// where a full-size window would hang off the screen).
-fn apply(ctx: &egui::Context, remembered: Option<Geometry>) {
+/// Keep the saved size even if we have to centre on an attached display.
+/// A stale eframe key may have placed the root near the bottom of the screen.
+fn apply(ctx: &egui::Context, frame: &eframe::Frame, remembered: Option<Geometry>) {
     let size = remembered.map_or(DEFAULT_SIZE, |g| g.size);
     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
-    let pos = remembered
-        .and_then(|g| g.pos)
-        .filter(|pos| on_a_monitor(ctx, *pos))
-        .or_else(|| centered(ctx, size));
-    if let Some(pos) = pos {
+    let Some(window) = frame.winit_window() else {
+        return;
+    };
+    // Native Wayland leaves placement to the compositor.
+    #[cfg(target_os = "linux")]
+    if window.outer_position().is_err() {
+        return;
+    }
+
+    let current = window.current_monitor();
+    let zoom = ctx.zoom_factor();
+    let monitors = window.available_monitors().map(|monitor| {
+        let origin = monitor.position();
+        let extent = monitor.size();
+        let pixels = egui::Rect::from_min_size(
+            egui::pos2(origin.x as f32, origin.y as f32),
+            egui::vec2(extent.width as f32, extent.height as f32),
+        );
+        // OuterPosition uses the root window's scale. On macOS winit
+        // expresses each monitor's desktop origin in its own backing scale,
+        // so compare in AppKit points (adjusted for egui zoom) there.
+        let scale = if cfg!(target_os = "macos") {
+            monitor.scale_factor()
+        } else {
+            window.scale_factor()
+        };
+        (
+            current.as_ref() == Some(&monitor),
+            pixels / (zoom * scale as f32),
+        )
+    });
+    if let Some(pos) = restore_position(remembered.and_then(|g| g.pos), size, monitors) {
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
     }
 }
 
-/// Would a window placed here be reachable? The remembered position can name a
-/// monitor that is no longer attached (an undocked laptop, a screen unplugged),
-/// and Hark lives in the tray: a window restored into the void has no visible
-/// way back. eframe clamps its own restored positions for the same reason;
-/// with its persistence off, the check has to live here.
-#[cfg(windows)]
-fn on_a_monitor(ctx: &egui::Context, pos: egui::Pos2) -> bool {
-    use windows::Win32::Foundation::POINT;
-    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL};
-
-    // `OuterPosition` is applied as `pixels_per_point * pos`, so ask about the
-    // physical pixel the window will actually land on. A few points in from
-    // the corner keeps rounding from deciding the answer.
-    let ppp = ctx.pixels_per_point();
-    let point = POINT {
-        x: ((pos.x + 8.0) * ppp) as i32,
-        y: ((pos.y + 8.0) * ppp) as i32,
-    };
-    // SAFETY: a pure getter over a local POINT. A null return is the
-    // documented MONITOR_DEFAULTTONULL answer for "no monitor covers this".
-    !unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) }.is_invalid()
-}
-
-/// Unchecked off Windows because egui exposes a monitor size without its
-/// origin (LL-G `egui-viewport-position-monitor-size`).
-#[cfg(not(windows))]
-fn on_a_monitor(_ctx: &egui::Context, _pos: egui::Pos2) -> bool {
-    true
+/// Test actual display rectangles: a gap between two monitors is off screen
+/// too. Prefer the current monitor for the fallback only if still attached.
+fn restore_position(
+    saved: Option<egui::Pos2>,
+    size: egui::Vec2,
+    monitors: impl IntoIterator<Item = (bool, egui::Rect)>,
+) -> Option<egui::Pos2> {
+    let mut fallback = None;
+    for (current, bounds) in monitors {
+        if !bounds.is_finite() || bounds.width() <= 1.0 || bounds.height() <= 1.0 {
+            continue;
+        }
+        // Allow the invisible resize border to extend just past the edge.
+        if saved.is_some_and(|pos| bounds.contains(pos + egui::vec2(8.0, 8.0))) {
+            return saved;
+        }
+        if current || fallback.is_none() {
+            fallback = Some(bounds.min + ((bounds.size() - size) * 0.5).max(egui::Vec2::ZERO));
+        }
+    }
+    fallback
 }
 
 /// Read the live root-viewport geometry, or `None` when it is not a placement
 /// worth remembering (see [`MIN_SIZE`]).
 fn capture(ctx: &egui::Context) -> Option<Geometry> {
-    let (inner, outer, minimized) = ctx.input(|i| {
+    ctx.input(|i| {
         let v = i.viewport();
-        (v.inner_rect, v.outer_rect, v.minimized)
-    });
-    // A minimized window's geometry is the taskbar's, not the user's.
-    if minimized == Some(true) {
-        return None;
-    }
-    let size = inner?.size();
-    if !size.x.is_finite() || !size.y.is_finite() {
-        return None;
-    }
-    // A one-point tolerance: the OS rounds a restored size to whole pixels,
-    // and a window sitting exactly at the minimum must still be remembered.
-    if size.x + 1.0 < MIN_SIZE.x || size.y + 1.0 < MIN_SIZE.y {
-        return None;
-    }
-    let pos = outer
-        .map(|r| r.min)
-        .filter(|p| p.x.is_finite() && p.y.is_finite());
-    Some(Geometry { size, pos })
+        if v.minimized == Some(true) || v.maximized == Some(true) || v.fullscreen == Some(true) {
+            return None;
+        }
+        // On Wayland the client has a size but no desktop position, so
+        // egui-winit supplies screen_rect alone. Its origin is window-local.
+        // An occluded logic-only pass can still carry the previous UI input.
+        let inner = v
+            .inner_rect
+            .or(i.raw.screen_rect.filter(|_| v.occluded != Some(true)))?;
+        let size = normal_size(inner.size())?;
+        let pos = v.outer_rect.map(|r| r.min).filter(|p| p.is_finite());
+        Some(Geometry { size, pos })
+    })
 }
 
-/// Centre a window of `size` on the current monitor. `monitor_size` is all
-/// egui exposes — no origin, no per-monitor DPI (LL-G
-/// `egui-viewport-position-monitor-size`) — so on a multi-monitor desktop this
-/// can centre on the primary rather than the monitor Hark was last on. That is
-/// the accepted trade for a first launch: visible and roughly centred beats
-/// precisely placed at coordinates inherited from something else.
-fn centered(ctx: &egui::Context, size: egui::Vec2) -> Option<egui::Pos2> {
-    let monitor = ctx.input(|i| i.viewport().monitor_size)?;
-    if monitor.x <= 1.0 || monitor.y <= 1.0 {
+/// Round up the one-point allowance for whole-pixel rounding at fractional
+/// scale. Accept the same values from earlier releases' storage.
+fn normal_size(size: egui::Vec2) -> Option<egui::Vec2> {
+    if !size.is_finite() || size.x + 1.0 < MIN_SIZE.x || size.y + 1.0 < MIN_SIZE.y {
         return None;
     }
-    Some(egui::pos2(
-        ((monitor.x - size.x) / 2.0).max(0.0),
-        ((monitor.y - size.y) / 2.0).max(0.0),
-    ))
+    Some(size.max(MIN_SIZE))
 }
 
 /// `"width height"` plus `" x y"` when a position is known. Plain text on
@@ -196,10 +210,7 @@ fn parse(text: &str) -> Option<Geometry> {
         [w, h, x, y] => (egui::vec2(w, h), Some(egui::pos2(x, y))),
         _ => return None,
     };
-    if !size.x.is_finite() || !size.y.is_finite() || size.x < MIN_SIZE.x || size.y < MIN_SIZE.y {
-        // This could be hand-edited or belong to a smaller viewport.
-        return None;
-    }
+    let size = normal_size(size)?;
     if pos.is_some_and(|p| !p.x.is_finite() || !p.y.is_finite()) {
         return None;
     }
@@ -209,6 +220,109 @@ fn parse(text: &str) -> Option<Geometry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{pos2, vec2, Pos2, RawInput, Rect, ViewportId, ViewportInfo};
+
+    fn capture_input(viewport: ViewportInfo, screen_rect: Option<Rect>) -> Option<Geometry> {
+        let mut input = RawInput {
+            screen_rect,
+            ..Default::default()
+        };
+        input.viewports.insert(ViewportId::ROOT, viewport);
+        let ctx = egui::Context::default();
+        let mut geometry = None;
+        let mut output = ctx.run_ui(input, |ui| geometry = capture(ui.ctx()));
+        output.textures_delta.clear();
+        geometry
+    }
+
+    #[test]
+    fn wayland_remembers_the_resized_client_without_inventing_a_desktop_position() {
+        let size = vec2(1140.0, 760.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, size);
+        let g = capture_input(ViewportInfo::default(), Some(rect)).unwrap();
+        assert_eq!(parse(&format(g)), Some(Geometry { size, pos: None }));
+        assert_eq!(capture_input(ViewportInfo::default(), None), None);
+        let occluded = ViewportInfo {
+            occluded: Some(true),
+            ..Default::default()
+        };
+        assert_eq!(capture_input(occluded, Some(rect)), None);
+    }
+
+    #[test]
+    fn maximized_fullscreen_and_minimized_frames_do_not_replace_the_normal_geometry() {
+        let ctx = egui::Context::default();
+        let frame = eframe::Frame::_new_kittest();
+        let mut memory = Memory::load(None);
+        let mut input = RawInput::default();
+        let tick = |memory: &mut Memory, input: &RawInput| {
+            let _ = ctx.run_logic(input, |ctx| memory.tick(ctx, &frame));
+        };
+        tick(&mut memory, &input);
+        let normal = Rect::from_min_size(pos2(45.0, 80.0), vec2(1010.0, 720.0));
+        let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+        viewport.inner_rect = Some(normal);
+        viewport.outer_rect = Some(normal);
+        tick(&mut memory, &input);
+        let expected = memory.last.unwrap();
+        for (minimized, maximized, fullscreen) in [
+            (false, true, false),
+            (false, false, true),
+            (true, false, false),
+        ] {
+            let viewport = input.viewports.entry(ViewportId::ROOT).or_default();
+            viewport.minimized = Some(minimized);
+            viewport.maximized = Some(maximized);
+            viewport.fullscreen = Some(fullscreen);
+            viewport.inner_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0)));
+            viewport.outer_rect = viewport.inner_rect;
+            tick(&mut memory, &input);
+            assert_eq!(memory.last, Some(expected));
+        }
+    }
+
+    #[test]
+    fn fractional_scale_rounding_preserves_the_minimum_and_position_across_launches() {
+        // egui-winit scales the endpoints separately.
+        let inner = Rect::from_min_size(pos2(769.0, 0.0), vec2(1080.0, 720.0)) / 1.5;
+        assert!(inner.width() < MIN_SIZE.x);
+        let viewport = ViewportInfo {
+            inner_rect: Some(inner),
+            outer_rect: Some(inner),
+            ..Default::default()
+        };
+        let expected = Geometry {
+            size: MIN_SIZE,
+            pos: Some(inner.min),
+        };
+        let captured = capture_input(viewport, None).unwrap();
+        assert_eq!(captured, expected);
+        assert_eq!(parse(&format(captured)), Some(expected));
+        let old = Geometry {
+            size: inner.size(),
+            ..expected
+        };
+        assert_eq!(parse(&format(old)), Some(expected));
+        assert_eq!(parse("718 480 25 10"), None);
+    }
+
+    #[test]
+    fn undocking_or_a_gap_between_displays_centres_on_an_attached_monitor() {
+        let left = Rect::from_min_size(pos2(-1600.0, 200.0), vec2(1600.0, 900.0));
+        let right = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1080.0));
+        let both = [(false, right), (true, left)];
+        let saved = Some(pos2(-1440.0, 250.0));
+        assert_eq!(restore_position(saved, DEFAULT_SIZE, both), saved);
+        assert_eq!(
+            restore_position(saved, DEFAULT_SIZE, [(false, right)]),
+            Some(pos2(480.0, 220.0))
+        );
+        assert_eq!(
+            restore_position(Some(pos2(-1440.0, 50.0)), DEFAULT_SIZE, both),
+            Some(pos2(-1280.0, 330.0))
+        );
+        assert_eq!(restore_position(saved, DEFAULT_SIZE, []), None);
+    }
 
     #[test]
     fn geometry_round_trips_through_storage_text() {

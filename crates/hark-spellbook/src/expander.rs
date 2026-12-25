@@ -57,6 +57,23 @@ struct Entry {
     scope: Scope,
 }
 
+#[derive(Clone, Copy)]
+enum Pass {
+    Exact,
+    Phonetic,
+}
+
+impl Pass {
+    fn matches(self, term: &TermEntry, tokens: &[tokenize::Token], codes: &[Codes]) -> bool {
+        match self {
+            Self::Exact => term
+                .word_texts()
+                .eq(tokens.iter().map(|t| t.lower.as_str())),
+            Self::Phonetic => matcher::window_matches(term, tokens, codes, INVOCATION_JW_THRESHOLD),
+        }
+    }
+}
+
 /// Expands user-authored trigger phrases into canned text.
 ///
 /// Construction precomputes per-trigger phonetic data once; `expand` is
@@ -180,6 +197,22 @@ impl Expander {
         self.skipped_aliases
     }
 
+    /// Within each length, offer every exact spelling before a fuzzy match
+    /// can claim the same words. The stable alias and configuration order
+    /// still breaks ties, and a shorter rule cannot preempt a longer one.
+    fn candidates(&self, scope: Scope) -> impl Iterator<Item = (&Entry, Pass)> {
+        self.entries
+            .chunk_by(|a, b| a.term.word_count() == b.term.word_count())
+            .flat_map(move |group| {
+                let entries = group.iter().filter(move |e| e.scope == scope);
+                let exact = entries.clone().map(|e| (e, Pass::Exact));
+                let phonetic = entries
+                    .filter(|e| !e.term.alias)
+                    .map(|e| (e, Pass::Phonetic));
+                exact.chain(phonetic)
+            })
+    }
+
     /// Run the invocation pass over one transcript.
     ///
     /// Never fails: no armed invocations, no tokens, or no match all return
@@ -205,11 +238,11 @@ impl Expander {
         // every spoken word, so a hit *is* the entire result and nothing
         // else can apply. Punctuation and casing around the words sit
         // outside token spans and are therefore irrelevant.
-        for entry in &self.entries {
-            if entry.scope != Scope::Utterance || entry.term.word_count() != tokens.len() {
+        for (entry, pass) in self.candidates(Scope::Utterance) {
+            if entry.term.word_count() != tokens.len() {
                 continue;
             }
-            if matcher::window_matches(&entry.term, &tokens, &codes, INVOCATION_JW_THRESHOLD) {
+            if pass.matches(&entry.term, &tokens, &codes) {
                 return Expansion {
                     text: entry.expansion.clone(),
                     fired: Some(entry.term.canonical.clone()),
@@ -223,10 +256,7 @@ impl Expander {
         let mut consumed = vec![false; tokens.len()];
         let mut splices: Vec<(usize, usize, &str)> = Vec::new();
         let mut fired: Option<&str> = None;
-        for entry in &self.entries {
-            if entry.scope != Scope::Anywhere {
-                continue;
-            }
+        for (entry, pass) in self.candidates(Scope::Anywhere) {
             let n = entry.term.word_count();
             if n == 0 || n > tokens.len() {
                 continue;
@@ -235,12 +265,7 @@ impl Expander {
                 if consumed[i..i + n].iter().any(|&c| c) {
                     continue;
                 }
-                if !matcher::window_matches(
-                    &entry.term,
-                    &tokens[i..i + n],
-                    &codes[i..i + n],
-                    INVOCATION_JW_THRESHOLD,
-                ) {
+                if !pass.matches(&entry.term, &tokens[i..i + n], &codes[i..i + n]) {
                     continue;
                 }
                 consumed[i..i + n].fill(true);
@@ -297,9 +322,9 @@ pub fn phrase_word_count(phrase: &str) -> usize {
     tokenize::tokenize(phrase).len()
 }
 
-/// A trigger's identity for duplicate detection: its lowercased token
-/// sequence, so "Access Granted", "access  granted!" and "Access-Granted"
-/// are all the same trigger.
+/// A trigger's identity for duplicate detection uses the same lowercased
+/// tokens and normalized apostrophes as matching. "Access Granted",
+/// "access  granted!" and "Access-Granted" are all the same trigger.
 pub fn normalized_phrase(phrase: &str) -> String {
     tokenize::tokenize(phrase)
         .into_iter()
@@ -399,6 +424,7 @@ mod tests {
                 "access granted,thanks",
                 "access granted's",
                 "access granted.example",
+                "access granted日",
             ] {
                 let out = e.expand(text);
                 assert_eq!(out.fired, None, "{text}");
@@ -499,6 +525,13 @@ mod tests {
         assert_eq!(out.text, "access grantor", "0.90 must reject it");
         assert_eq!(out.fired, None);
 
+        // Accent restoration is a spelling correction. A trigger by itself
+        // still requires the stricter score on what was actually heard.
+        let e = expander(&[("call Dvořák", "snippet", Scope::Utterance)]);
+        assert!(strsim::jaro_winkler("dvořák", "dvorak") < INVOCATION_JW_THRESHOLD);
+        assert_eq!(e.expand("call dvorak").fired, None);
+        assert_eq!(e.expand("call Dvořák").text, "snippet");
+
         // The same pair at the spellbook's 0.85 still matches, which is what
         // makes this a threshold test and not a spelling test.
         let term = matcher::build_entries(&dm, &["granted".to_string()]);
@@ -585,6 +618,52 @@ mod tests {
     }
 
     // --- overlap and ordering
+
+    #[test]
+    fn exact_trigger_beats_an_earlier_fuzzy_match_in_each_scope() {
+        let expansion = "  Jon’s note.\nSecond line.\n";
+        for scope in [Scope::Utterance, Scope::Anywhere] {
+            let e = expander(&[("call john", "John", scope), ("call jon", expansion, scope)]);
+            let out = e.expand("CALL JON");
+            assert_eq!(out.text, expansion);
+            assert_eq!(out.fired.as_deref(), Some("call jon"));
+            assert_eq!(e.expand("call john").text, "John");
+            if scope == Scope::Anywhere {
+                let out = e.expand("Please (call jon), then call john.");
+                assert_eq!(out.text, format!("Please ({expansion}), then John."));
+            }
+        }
+        // A shorter exact rule must not displace a longer or whole-dictation rule.
+        for scope in [Scope::Anywhere, Scope::Utterance] {
+            let e = expander(&[
+                ("call jon", "short", Scope::Anywhere),
+                ("call john today", "long", scope),
+            ]);
+            assert_eq!(e.expand("call jon today").text, "long");
+        }
+    }
+
+    #[test]
+    fn apostrophe_variants_share_trigger_and_alias_identity() {
+        let expansion = "  It’s O'Reilly.\n";
+        let e = expander_with_aliases(&[
+            (
+                "ask O'Reilly",
+                &["don't ask", "don’t ask"],
+                expansion,
+                Scope::Anywhere,
+            ),
+            ("ask O’Reilly", &[], "duplicate", Scope::Utterance),
+        ]);
+        assert_eq!((e.armed(), e.skipped(), e.skipped_aliases()), (1, 1, 1));
+        assert_eq!(normalized_phrase("ASK O’REILLY"), "ask o'reilly");
+        for spoken in ["ask o’reilly", "don’t ask"] {
+            let out = e.expand(&format!("«{spoken}»!"));
+            assert_eq!(out.text, format!("«{expansion}»!"));
+            assert_eq!(out.fired.as_deref(), Some("ask O'Reilly"));
+        }
+        assert_eq!(e.expand("dont ask").fired, None);
+    }
 
     #[test]
     fn longer_trigger_wins_an_overlap() {

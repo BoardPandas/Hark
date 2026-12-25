@@ -62,6 +62,8 @@ pub enum FailStage {
     Audio,
     /// The STT request failed (after the single eligible retry).
     Transcribe,
+    /// The provider rejected the credential. Only this failure links to key settings.
+    TranscribeKey,
     /// The provider returned an empty transcript; nothing to inject.
     /// Informational, not an error.
     EmptyTranscript,
@@ -75,6 +77,15 @@ pub enum FailStage {
     /// The dictation panicked due to a bug in Hark. Reporting it keeps the
     /// UI from staying on "Processing…" until the user force-quits.
     Internal,
+}
+
+impl FailStage {
+    pub(crate) fn transcription(error: &hark_stt::SttError) -> Self {
+        match error {
+            hark_stt::SttError::Auth { status: 401, .. } => Self::TranscribeKey,
+            _ => Self::Transcribe,
+        }
+    }
 }
 
 /// What the pipeline tells the UI.

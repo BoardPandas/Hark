@@ -4,12 +4,9 @@
 ;   - Per-user install to %LOCALAPPDATA%\Programs\Hark, NO admin / NO UAC.
 ;     PrivilegesRequired=lowest makes {autopf} resolve there instead of
 ;     Program Files.
-;   - Autostart is app-managed at runtime (hark-autostart writes the same HKCU
-;     Run value). The installer seeds that value so launch-at-login works
-;     immediately after a fresh install, and clears it on uninstall so it can
-;     never point at a deleted exe. The app reconciles the value on every
-;     launch and Save, so the two always agree.
-;   - User data (%APPDATA%\hark: config.toml + history.db) is intentionally
+;   - Seed HKCU Run on first install only. Hark reconciles it on startup and
+;     Save. An upgrade need not launch Hark, so preserve the user's choice.
+;   - User data (%APPDATA%\hark: config.toml + hark.db) is intentionally
 ;     left in place on uninstall.
 ;
 ; CI (release.yml) invokes:
@@ -101,11 +98,14 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 [Registry]
 ; Seed launch-at-login (default on). Data mirrors hark-autostart's format
 ; exactly: "<exe>" --hidden, path quoted so a space in the dir cannot split
-; the command at login. uninsdeletevalue removes it on uninstall.
+; the command at login.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
     ValueType: string; ValueName: "{#RunValueName}"; \
     ValueData: """{app}\{#AppExeName}"" --hidden"; \
-    Flags: uninsdeletevalue
+    Flags: createvalueifdoesntexist; Check: ShouldSeedAutostart
+; Register cleanup even when the app creates the value later.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; \
+    ValueType: none; ValueName: "{#RunValueName}"; Flags: uninsdeletevalue
 
 [Run]
 ; No --hidden here: a fresh install's first launch should show the window
@@ -133,6 +133,22 @@ Filename: "{app}\{#AppExeName}"; Parameters: "--hidden --relaunched-after-update
     Flags: nowait; Check: RelaunchRequested
 
 [Code]
+var
+  FreshInstall: Boolean;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  // By the time [Registry] runs, Setup has already copied Hark.exe.
+  if CurStep = ssInstall then
+    FreshInstall := not FileExists(ExpandConstant('{app}\{#AppExeName}'));
+end;
+
+function ShouldSeedAutostart: Boolean;
+begin
+  // An uninstall keeps the config. Only Hark should interpret it on reinstall.
+  Result := FreshInstall and not FileExists(ExpandConstant('{userappdata}\hark\config.toml'));
+end;
+
 // True when Hark's own updater invoked this installer and wants the app
 // started again afterwards (see [Run] above).
 function RelaunchRequested: Boolean;

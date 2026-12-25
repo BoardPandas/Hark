@@ -27,8 +27,10 @@ pub enum Phase {
     Checking,
     UpToDate,
     Available(ReleaseInfo),
-    /// Downloading and verifying the release, or preparing it for restart.
+    /// Downloading and verifying the release.
     Installing(ReleaseInfo),
+    /// Preparing the verified package and checking that it can replace Hark.
+    Restarting(ReleaseInfo),
     /// Verified and staged; a restart will finish the update.
     Ready {
         release: ReleaseInfo,
@@ -44,17 +46,18 @@ enum Msg {
         release: Result<Option<ReleaseInfo>, String>,
         install_supported: bool,
     },
-    Restarted(Result<(), String>),
+    Restarted(Result<StagedUpdate, String>),
     /// download + verify finished; Ok carries the staged path.
     Installed(Result<StagedUpdate, String>),
 }
 
 /// Own the download through verification, UI cancellation and worker delivery.
-/// Windows Setup takes ownership once launched; the Mac helper has already
-/// copied the verified bundle before install returns, so its DMG can be removed.
+/// Pass the prepared launch to main only after a successful preparation.
+/// Windows Setup needs the file until the new app can clean it up.
 pub struct StagedUpdate {
     path: PathBuf,
     remove_on_drop: bool,
+    launch: Option<Box<dyn FnOnce() -> Result<(), hark_update::UpdateError> + Send>>,
 }
 
 impl StagedUpdate {
@@ -62,7 +65,42 @@ impl StagedUpdate {
         Self {
             path,
             remove_on_drop: true,
+            launch: None,
         }
+    }
+
+    fn prepare(mut self) -> Result<Self, String> {
+        if self.launch.is_none() {
+            let launch = hark_update::prepare_install(&self.path).map_err(|e| e.to_string())?;
+            self.launch = Some(Box::new(launch));
+        }
+        Ok(self)
+    }
+
+    fn launch(mut self) -> Result<(), String> {
+        let launch = self.launch.take().ok_or("Missing installer preparation")?;
+        launch().map_err(|e| format!("Could not start the installer: {e}"))?;
+        self.remove_on_drop = !cfg!(windows);
+        Ok(())
+    }
+}
+
+/// Received by main after eframe returns. A slow write may exceed the usual
+/// bounded quit grace. Do not start the installer until storage confirms it
+/// drained the queue, even if the storage worker was detached.
+pub struct Handoff {
+    pub staged: StagedUpdate,
+    pub drained: Option<Receiver<crate::storage::DrainResult>>,
+}
+
+impl Handoff {
+    pub fn launch(self) -> Result<(), String> {
+        if let Some(drained) = self.drained {
+            drained
+                .recv_timeout(std::time::Duration::from_secs(15))
+                .map_err(|_| "Could not confirm that Hark finished saving. Update cancelled.")??;
+        }
+        self.staged.launch()
     }
 }
 
@@ -85,6 +123,7 @@ pub struct Updater {
     /// failures unless dismissed. Check failures belong in Settings alone.
     banner_visible: bool,
     install_supported: bool,
+    pub restart_blocker: Option<&'static str>,
 }
 
 impl Updater {
@@ -94,6 +133,7 @@ impl Updater {
             rx: None,
             banner_visible: false,
             install_supported: false,
+            restart_blocker: None,
         }
     }
 
@@ -104,7 +144,10 @@ impl Updater {
     /// The release under consideration, if any stage carries one.
     pub fn release(&self) -> Option<&ReleaseInfo> {
         match &self.phase {
-            Phase::Available(r) | Phase::Installing(r) | Phase::Ready { release: r, .. } => Some(r),
+            Phase::Available(r)
+            | Phase::Installing(r)
+            | Phase::Restarting(r)
+            | Phase::Ready { release: r, .. } => Some(r),
             _ => None,
         }
     }
@@ -112,7 +155,15 @@ impl Updater {
     /// True while a background check or install is running (drives spinners and
     /// disables the buttons).
     pub fn is_busy(&self) -> bool {
-        matches!(self.phase, Phase::Checking | Phase::Installing(_))
+        matches!(
+            self.phase,
+            Phase::Checking | Phase::Installing(_) | Phase::Restarting(_)
+        )
+    }
+
+    pub fn handoff_failed(&mut self, message: String) {
+        self.phase = Phase::Failed(message);
+        self.banner_visible = true;
     }
 
     /// Whether a matching asset can be installed here. Capability is checked
@@ -180,37 +231,18 @@ impl Updater {
         );
     }
 
-    /// Prepare installation on a worker. Once it is ready to replace this
-    /// process, the UI exits on the completion message; failures stay visible.
-    ///
-    /// Exiting immediately is not tidiness, it is the contract: Setup replaces
-    /// `Hark.exe`, and Windows will not overwrite a running image. `hark.iss`
-    /// sets `CloseApplications=yes` so the Restart Manager would close us
-    /// anyway, but waiting to be killed turns a two-second update into a stall.
-    /// Setup starts Hark again itself (`/relaunch=yes`), so nothing here needs
-    /// to survive to do it.
+    /// Mount, copy and verify on a worker. Starting the installer waits
+    /// until the app exits normally, including the meeting and storage pumps.
     pub fn restart(&mut self, ctx: &egui::Context) {
-        if !matches!(self.phase, Phase::Ready { .. }) {
+        if self.restart_blocker.is_some() || !matches!(self.phase, Phase::Ready { .. }) {
             return;
         }
         let Phase::Ready { staged, release } = std::mem::replace(&mut self.phase, Phase::Idle)
         else {
             unreachable!()
         };
-        self.spawn(ctx, "restart", Phase::Installing(release), move || {
-            // Mac staging mounts/copies/verifies a complete app bundle.
-            // Keep that work off the UI thread, including on retry.
-            let result = hark_update::install(&staged.path).map_err(|e| e.to_string());
-            #[cfg(windows)]
-            let staged = {
-                let mut staged = staged;
-                if result.is_ok() {
-                    staged.remove_on_drop = false;
-                }
-                staged
-            };
-            drop(staged);
-            Msg::Restarted(result)
+        self.spawn(ctx, "restart", Phase::Restarting(release), move || {
+            Msg::Restarted(staged.prepare())
         });
     }
 
@@ -239,15 +271,10 @@ impl Updater {
         }
     }
 
-    /// Drain any finished background work. Called every frame from `App::logic`.
-    pub fn poll(&mut self) {
-        let Some(rx) = &self.rx else {
-            return;
-        };
-        let msg = match rx.try_recv() {
-            Ok(msg) => msg,
-            Err(_) => return,
-        };
+    /// Reserve idle input only after preparation and all other checks.
+    /// A successful reservation cancels the run, so it must lead to exit.
+    pub fn poll(&mut self, try_retire: impl FnOnce() -> bool) -> Option<StagedUpdate> {
+        let msg = self.rx.as_ref()?.try_recv().ok()?;
         self.rx = None;
         if let Msg::Checked {
             install_supported, ..
@@ -256,7 +283,18 @@ impl Updater {
             self.install_supported = *install_supported;
         }
         match msg {
-            Msg::Restarted(Ok(())) => std::process::exit(0),
+            Msg::Restarted(Ok(staged)) => {
+                if self.restart_blocker.is_none() {
+                    if try_retire() {
+                        return Some(staged);
+                    }
+                    self.restart_blocker = Some("Wait for dictation to finish before restarting.");
+                }
+                if let Phase::Restarting(release) = std::mem::replace(&mut self.phase, Phase::Idle)
+                {
+                    self.phase = Phase::Ready { release, staged };
+                }
+            }
             Msg::Restarted(Err(error)) => {
                 self.phase = Phase::Failed(format!("Could not install update: {error}"))
             }
@@ -282,6 +320,7 @@ impl Updater {
             }
             Msg::Installed(Err(e)) => self.phase = Phase::Failed(e),
         }
+        None
     }
 }
 
@@ -306,7 +345,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(msg).unwrap();
         updater.rx = Some(rx);
-        updater.poll();
+        assert!(updater.poll(|| panic!("must not retire input")).is_none());
     }
 
     #[test]
@@ -349,6 +388,156 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (_, path) = file.keep().unwrap();
         (StagedUpdate::new(path.clone()), path)
+    }
+
+    #[test]
+    fn meeting_starting_during_preparation_keeps_the_update_for_manual_retry() {
+        let (mut staged, path) = download();
+        staged.launch = Some(Box::new(|| {
+            panic!("installer must not run during a meeting")
+        }));
+        let mut updater = Updater::new();
+        updater.phase = Phase::Ready {
+            release: release(),
+            staged,
+        };
+        updater.restart(&egui::Context::default());
+        assert!(matches!(updater.phase(), Phase::Restarting(_)));
+        assert!(updater.is_busy());
+        updater.restart_blocker = Some("Meeting in progress");
+        let prepared = updater.rx.take().unwrap().recv().unwrap();
+        deliver(&mut updater, prepared);
+        updater.restart(&egui::Context::default());
+        assert!(matches!(updater.phase(), Phase::Ready { .. }));
+        updater.restart_blocker = None;
+        assert!(updater.poll(|| panic!("must wait for a retry")).is_none());
+        assert!(path.exists());
+        drop(updater);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_admitted_hold_wins_the_last_restart_check_and_keeps_the_package() {
+        let (mut staged, path) = download();
+        staged.launch = Some(Box::new(|| panic!("only the handoff may launch Setup")));
+        let mut updater = Updater::new();
+        updater.phase = Phase::Restarting(release());
+        let (tx, rx) = mpsc::channel();
+        tx.send(Msg::Restarted(Ok(staged))).unwrap();
+        updater.rx = Some(rx);
+        assert!(updater.restart_blocker.is_none());
+        // The input thread admitted a hold after the UI sampled its state.
+        assert!(updater.poll(|| false).is_none());
+        assert!(matches!(updater.phase(), Phase::Ready { .. }));
+        assert!(updater.restart_blocker.is_some());
+        assert!(path.exists());
+
+        // Finishing the hold alone must not trigger a delayed restart.
+        updater.restart_blocker = None;
+        assert!(updater
+            .poll(|| panic!("must wait for an explicit retry"))
+            .is_none());
+        updater.restart(&egui::Context::default());
+        let prepared = updater.rx.take().unwrap().recv().unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(prepared).unwrap();
+        updater.rx = Some(rx);
+        let staged = updater.poll(|| true).expect("retry after dictation");
+        assert_eq!(staged.path, path);
+    }
+
+    #[test]
+    fn update_handoff_waits_for_the_last_meeting_and_dictation_writes() {
+        use crate::storage::{self, insights_tests, meetings::MeetingCmd, StorageCmd};
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("hark.db");
+        let keys = hark_crypto::StorageKeys::from_master(
+            &hark_crypto::MasterKey::generate().unwrap(),
+            &[],
+        )
+        .unwrap();
+        let mut storage = storage::spawn(&db, &keys, egui::Context::default()).unwrap();
+        let pump = storage.sender();
+        let (mut staged, path) = download();
+        staged.launch = Some(Box::new(move || {
+            let store = hark_store::Store::open_encrypted(&db, keys.store()).unwrap();
+            let meeting = store.meeting("test-meeting").unwrap().unwrap();
+            assert_eq!(meeting.segments.len(), 1);
+            assert_eq!(meeting.summary.ended_ms, Some(2_000));
+            assert_eq!(store.entries(None, 1, 0).unwrap().len(), 1);
+            Ok(())
+        }));
+        let (tx, rx) = mpsc::channel();
+        tx.send(Msg::Restarted(Ok(staged))).unwrap();
+        let mut updater = Updater::new();
+        updater.phase = Phase::Restarting(release());
+        updater.rx = Some(rx);
+        let handoff = Handoff {
+            staged: updater.poll(|| true).expect("request normal exit"),
+            drained: storage.take_drain_confirmation(),
+        };
+        assert!(updater.poll(|| panic!("handoff is single-use")).is_none());
+        storage.send(insights_tests::start_meeting());
+        drop(storage);
+        assert!(matches!(
+            handoff.drained.as_ref().unwrap().try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        pump.send(insights_tests::meeting_segment()).unwrap();
+        pump.send(StorageCmd::Meeting(MeetingCmd::Stopped {
+            id: "test-meeting".into(),
+            ended_ms: 2_000,
+        }))
+        .unwrap();
+        pump.send(insights_tests::record_command(1, 100)).unwrap();
+        drop(pump);
+        handoff.launch().unwrap();
+        if cfg!(windows) {
+            std::fs::remove_file(path).unwrap();
+        } else {
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn a_failed_final_write_cancels_setup_even_if_a_later_write_succeeds() {
+        use crate::storage::insights_tests;
+        let (dir, mut storage) = insights_tests::encrypted_worker(egui::Context::default());
+        rusqlite::Connection::open(dir.path().join("hark.db"))
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER fail_record BEFORE INSERT ON entries
+                BEGIN SELECT RAISE(ABORT, 'test record failure'); END;",
+            )
+            .unwrap();
+        let (mut staged, path) = download();
+        staged.launch = Some(Box::new(|| panic!("failed write must cancel installation")));
+        let handoff = Handoff {
+            staged,
+            drained: storage.take_drain_confirmation(),
+        };
+        let pump = storage.sender();
+        drop(storage);
+        pump.send(insights_tests::record_command(0, 100)).unwrap();
+        pump.send(insights_tests::start_meeting()).unwrap();
+        drop(pump);
+        assert!(handoff.launch().unwrap_err().contains("could not save"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn missing_storage_confirmation_cancels_the_handoff() {
+        let (mut staged, path) = download();
+        staged.launch = Some(Box::new(|| panic!("missing storage confirmation")));
+        let (tx, rx) = mpsc::channel();
+        drop(tx);
+        assert!(Handoff {
+            staged,
+            drained: Some(rx)
+        }
+        .launch()
+        .is_err());
+        assert!(!path.exists());
     }
 
     #[test]

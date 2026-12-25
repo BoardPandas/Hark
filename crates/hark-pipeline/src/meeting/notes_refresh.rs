@@ -28,10 +28,16 @@ pub struct NotesRequest {
     pub requested_ms: i64,
 }
 
+/// Coalesce a request and the provider settings authorized for it together.
+struct Refresh {
+    request: NotesRequest,
+    settings: Box<Settings>,
+}
+
 #[derive(Default)]
 struct Slot {
     running: bool,
-    queued: Option<NotesRequest>,
+    queued: Option<Refresh>,
     /// A re-run started while this one ran: its result means nothing now.
     discard: bool,
 }
@@ -41,7 +47,7 @@ enum Done {
     Write,
     Drop,
     /// A newer request was waiting: drop this result and run that one.
-    Next(NotesRequest),
+    Next(Refresh),
 }
 
 /// Per-meeting refresh state, pure so the coalescing is testable.
@@ -51,14 +57,14 @@ struct Slots(HashMap<String, Slot>);
 impl Slots {
     /// `Some` when the request should start now; otherwise it is queued,
     /// replacing any request already waiting.
-    fn request(&mut self, request: NotesRequest) -> Option<NotesRequest> {
-        let slot = self.0.entry(request.id.clone()).or_default();
+    fn request(&mut self, job: Refresh) -> Option<Refresh> {
+        let slot = self.0.entry(job.request.id.clone()).or_default();
         if slot.running {
-            slot.queued = Some(request);
+            slot.queued = Some(job);
             None
         } else {
             slot.running = true;
-            Some(request)
+            Some(job)
         }
     }
 
@@ -100,14 +106,18 @@ impl Refreshes {
         settings: &Settings,
         events: &Sender<MeetingEvent>,
     ) {
-        let Some(start) = self.lock(|s| s.request(request)).flatten() else {
+        let job = Refresh {
+            request,
+            settings: Box::new(settings.clone()),
+        };
+        let Some(start) = self.lock(|s| s.request(job)).flatten() else {
             return;
         };
-        let (refreshes, settings, events) = (self.clone(), settings.clone(), events.clone());
-        let id = start.id.clone();
+        let (refreshes, events) = (self.clone(), events.clone());
+        let id = start.request.id.clone();
         let spawned = std::thread::Builder::new()
             .name("hark-meeting-notes".into())
-            .spawn(move || refreshes.run(start, &settings, &events));
+            .spawn(move || refreshes.run(start, &events));
         if let Err(e) = spawned {
             log::warn!("meeting {id}: notes refresh not started ({e})");
             self.lock(|s| s.0.remove(&id));
@@ -122,11 +132,12 @@ impl Refreshes {
         self.0.lock().ok().map(|mut s| f(&mut s))
     }
 
-    fn run(&self, mut request: NotesRequest, settings: &Settings, events: &Sender<MeetingEvent>) {
+    fn run(&self, mut job: Refresh, events: &Sender<MeetingEvent>) {
         loop {
+            let request = job.request;
             let id = request.id.clone();
             let _ = events.send(MeetingEvent::NotesRefreshStarted { id: id.clone() });
-            let result = summarize(settings, &request);
+            let result = summarize(&job.settings, &request);
             match self.lock(|s| s.finished(&id)).unwrap_or(Done::Drop) {
                 Done::Write => {
                     let _ = events.send(match result {
@@ -146,7 +157,7 @@ impl Refreshes {
                     log::info!("meeting {id}: superseded notes refresh discarded");
                     return;
                 }
-                Done::Next(next) => request = next,
+                Done::Next(next) => job = next,
             }
         }
     }
@@ -178,11 +189,14 @@ fn summarize(settings: &Settings, request: &NotesRequest) -> Result<String, &'st
 mod tests {
     use super::*;
 
-    fn req(id: &str, n: i64) -> NotesRequest {
-        NotesRequest {
-            id: id.into(),
-            lines: Vec::new(),
-            requested_ms: n,
+    fn req(id: &str, n: i64) -> Refresh {
+        Refresh {
+            request: NotesRequest {
+                id: id.into(),
+                lines: Vec::new(),
+                requested_ms: n,
+            },
+            settings: Box::default(),
         }
     }
 
@@ -192,7 +206,7 @@ mod tests {
         let mut started = Vec::new();
         for n in 1..=5 {
             if let Some(r) = slots.request(req("m", n)) {
-                started.push(r.requested_ms);
+                started.push(r.request.requested_ms);
             }
         }
         assert_eq!(started, [1], "the rest wait behind the first");
@@ -200,10 +214,38 @@ mod tests {
         let Done::Next(next) = slots.finished("m") else {
             panic!("the queued request must run next");
         };
-        assert_eq!(next.requested_ms, 5);
+        assert_eq!(next.request.requested_ms, 5);
         assert!(matches!(slots.finished("m"), Done::Write));
         assert!(slots.0.is_empty(), "nothing left once written");
-        assert_eq!(slots.request(req("m", 6)).map(|r| r.requested_ms), Some(6));
+        assert_eq!(
+            slots.request(req("m", 6)).map(|r| r.request.requested_ms),
+            Some(6)
+        );
+    }
+
+    #[test]
+    fn queued_refresh_honors_the_new_settings_without_contacting_the_old_provider() {
+        let refreshes = Refreshes::default();
+        let mut first = req("m", 1);
+        *first.settings =
+            Settings::from_toml("[provider]\nkind = \"deepgram\"\n[meeting]\nsummary = true")
+                .unwrap();
+        let first = refreshes
+            .lock(|slots| slots.request(first))
+            .unwrap()
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut latest = Settings::default();
+        latest.meeting.summary = false;
+        refreshes.request(req("m", 2).request, &latest, &tx);
+        refreshes.run(first, &tx);
+        assert!(matches!(
+            rx.try_iter().last(),
+            Some(MeetingEvent::NotesRefreshFailed {
+                reason: "notes-off",
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -224,7 +266,7 @@ mod tests {
         slots.request(req("m", 1));
         slots.cancel("m");
         assert!(slots.request(req("m", 2)).is_none(), "one job per meeting");
-        assert!(matches!(slots.finished("m"), Done::Next(r) if r.requested_ms == 2));
+        assert!(matches!(slots.finished("m"), Done::Next(r) if r.request.requested_ms == 2));
         assert!(matches!(slots.finished("m"), Done::Write));
     }
 

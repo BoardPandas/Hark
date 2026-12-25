@@ -32,6 +32,12 @@ FILE_PATH=$(json_field "$HOOK_INPUT" tool_input.file_path)
 
 # The hard guard. Everything below this line may pass "$FILE_PATH" to a tool.
 [ -n "$FILE_PATH" ] || exit 0
+case "$FILE_PATH" in
+  /*|[A-Za-z]:/*|[A-Za-z]:\\*) ;;
+  *)
+    session_dir=$(json_field "$HOOK_INPUT" cwd)
+    FILE_PATH="${session_dir:-$PWD}/$FILE_PATH" ;;
+esac
 [ -f "$FILE_PATH" ] || exit 0
 
 # Never format outside the repo, whatever the payload claims. A path that escapes
@@ -50,21 +56,43 @@ FILE_PATH=$(json_field "$HOOK_INPUT" tool_input.file_path)
 # several-ways-so-path-compares-silently-never-match).
 canon_path() { cygpath -m -- "$1" 2>/dev/null || printf '%s' "$1"; }
 
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-REPO_ROOT=$(cd "$REPO_ROOT" 2>/dev/null && pwd -P) || exit 0
-REPO_ROOT=$(canon_path "$REPO_ROOT")
-
-# readlink -f resolves every symlink component; the cd/pwd -P fallback covers
-# platforms whose readlink lacks -f (older BSD/macOS userlands).
-RESOLVED=$(readlink -f "$FILE_PATH" 2>/dev/null) \
-  || RESOLVED="$(cd "$(dirname "$FILE_PATH")" 2>/dev/null && pwd -P)/$(basename "$FILE_PATH")"
+# On older BSD/macOS without readlink -f, pwd -P can resolve the parent
+# but cannot validate a final symlink. Leave that edit alone.
+if ! RESOLVED=$(readlink -f "$FILE_PATH" 2>/dev/null); then
+  [ ! -L "$FILE_PATH" ] || exit 0
+  parent=$(cd "$(dirname "$FILE_PATH")" 2>/dev/null && pwd -P) || exit 0
+  RESOLVED="$parent/$(basename "$FILE_PATH")"
+fi
 [ -n "$RESOLVED" ] || exit 0
 RESOLVED=$(canon_path "$RESOLVED")
 
-case "$RESOLVED" in
-  "$REPO_ROOT"/*) ;;
-  *) exit 0 ;;
-esac
+# Hooks may start in the main checkout for an edit in a linked tree.
+# Trust only roots listed by the invoking project. A worktree can be
+# nested inside another, so use the most specific matching root.
+checkout_roots() {
+  local current
+  git worktree list --porcelain -z 2>/dev/null && return
+  # Older Git without NUL-delimited listings can still verify its own checkout.
+  current=$(git rev-parse --show-toplevel 2>/dev/null) || return
+  printf 'worktree %s\0' "$current"
+}
+
+REPO_ROOT=''
+while IFS= read -r -d '' entry; do
+  case "$entry" in "worktree "*) root=$(canon_path "${entry#worktree }") ;; *) continue ;; esac
+  case "$RESOLVED" in
+    "$root"/*) if [ "${#root}" -gt "${#REPO_ROOT}" ]; then REPO_ROOT=$root; fi ;;
+  esac
+done < <(checkout_roots)
+[ -n "$REPO_ROOT" ] || exit 0
+
+# A stale registration can point to a directory since reused by another project.
+project=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+project=$(cd "$project" 2>/dev/null && pwd -P) || exit 0
+cd "$(dirname "$RESOLVED")" 2>/dev/null || exit 0
+target=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+[ "$project" -ef "$target" ] || exit 0
+cd "$REPO_ROOT" || exit 0
 
 # Format the resolved path from here on, so nothing downstream re-follows a link.
 FILE_PATH="$RESOLVED"

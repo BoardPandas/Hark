@@ -32,41 +32,62 @@ pub(super) fn ask_path(file_name: &str, filter: &str, ext: &str) -> Option<PathB
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
-        let suggested = std::env::temp_dir().join(file_name);
-        for (program, arguments) in [
-            (
-                "zenity",
-                vec![
-                    "--file-selection".to_string(),
-                    "--save".to_string(),
-                    "--confirm-overwrite".to_string(),
-                    format!("--filename={}", suggested.display()),
-                    format!("--file-filter={filter}|*.{ext}"),
-                ],
-            ),
-            (
-                "kdialog",
-                vec![
-                    "--getsavefilename".to_string(),
-                    suggested.display().to_string(),
-                    format!("{filter} (*.{ext})"),
-                ],
-            ),
-        ] {
+        use std::os::unix::ffi::OsStringExt;
+        for (program, arguments) in save_helpers(std::env::home_dir(), file_name, filter, ext) {
             let Ok(which) = which(program) else {
                 continue;
             };
             let output = std::process::Command::new(which).args(arguments).output();
             match output {
-                Ok(output) if output.status.success() => {
-                    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    return (!path.is_empty()).then(|| PathBuf::from(path));
+                Ok(mut output) if output.status.success() => {
+                    if output.stdout.last() == Some(&b'\n') {
+                        output.stdout.pop();
+                    }
+                    return (!output.stdout.is_empty())
+                        .then(|| PathBuf::from(std::ffi::OsString::from_vec(output.stdout)));
                 }
                 _ => return None, // cancelled, or the helper itself failed
             }
         }
         None
     }
+}
+
+/// A user export belongs in a durable folder. Without an absolute home,
+/// leave the initial directory to the helper and keep the name option-safe.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn save_helpers(
+    home: Option<PathBuf>,
+    file_name: &str,
+    filter: &str,
+    ext: &str,
+) -> [(&'static str, Vec<std::ffi::OsString>); 2] {
+    let suggested = home
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(file_name);
+    let mut filename = std::ffi::OsString::from("--filename=");
+    filename.push(&suggested);
+    [
+        (
+            "zenity",
+            vec![
+                "--file-selection".into(),
+                "--save".into(),
+                "--confirm-overwrite".into(),
+                filename,
+                format!("--file-filter={filter}|*.{ext}").into(),
+            ],
+        ),
+        (
+            "kdialog",
+            vec![
+                "--getsavefilename".into(),
+                suggested.into_os_string(),
+                format!("{filter} (*.{ext})").into(),
+            ],
+        ),
+    ]
 }
 
 /// The first of these programs that exists on `PATH`.
@@ -250,8 +271,7 @@ fn open_folder(dir: &Path, target: Option<&Path>) -> Result<&'static str, String
     {
         // Ask the file manager to show the file, the xdg way; opening the
         // folder is the fallback when no manager owns the interface.
-        if let Some(file) = target {
-            let url = format!("file://{}", file.display());
+        if let Some(url) = target.and_then(file_uri) {
             let shown = std::process::Command::new("dbus-send")
                 .args([
                     "--session",
@@ -280,11 +300,53 @@ fn open_folder(dir: &Path, target: Option<&Path>) -> Result<&'static str, String
     }
 }
 
-/// Hark's main window as a dialog parent, found by title on the worker
-/// thread: a window handle cannot cross threads, but its value can be looked
-/// up again. The main window is the only top-level window titled exactly
-/// "Hark" (the pill and the prompt have their own titles), and
-/// single-instance guarantees one Hark process.
+/// Keep only separators and unreserved bytes. In particular, dbus-send
+/// would split a literal comma into a second item in its string array.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn file_uri(path: &Path) -> Option<String> {
+    use std::fmt::Write;
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut uri = String::from("file://");
+    for &byte in path.as_os_str().as_encoded_bytes() {
+        if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            write!(uri, "%{byte:02X}").expect("writing to a string");
+        }
+    }
+    Some(uri)
+}
+
+/// Only the main window has this title within our process. Other processes
+/// may have an identically titled window ahead of it in the Z order.
+#[cfg(windows)]
+pub(super) fn main_window() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+    owned_window(|previous| {
+        // SAFETY: only enumerate top-level handles and read their owner PIDs.
+        let hwnd = unsafe { FindWindowExW(None, previous, PCWSTR::null(), w!("Hark")) }.ok()?;
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        Some((hwnd, pid))
+    })
+}
+
+#[cfg(any(windows, test))]
+fn owned_window<T: Copy>(mut next: impl FnMut(Option<T>) -> Option<(T, u32)>) -> Option<T> {
+    let mut previous = None;
+    while let Some((window, pid)) = next(previous) {
+        if pid == std::process::id() {
+            return Some(window);
+        }
+        previous = Some(window);
+    }
+    None
+}
+
+/// Look up the dialog parent on the worker thread so no handle crosses threads.
 #[cfg(windows)]
 mod parent {
     use raw_window_handle::{
@@ -297,10 +359,7 @@ mod parent {
 
     impl MainWindow {
         pub fn find() -> Option<MainWindow> {
-            use windows::core::{w, PCWSTR};
-            use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-            // SAFETY: a plain lookup by exact window title.
-            let hwnd = unsafe { FindWindowW(PCWSTR::null(), w!("Hark")) }.ok()?;
+            let hwnd = super::main_window()?;
             NonZeroIsize::new(hwnd.0 as isize).map(MainWindow)
         }
     }
@@ -322,3 +381,6 @@ mod parent {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

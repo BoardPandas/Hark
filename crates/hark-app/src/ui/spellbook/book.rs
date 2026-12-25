@@ -21,7 +21,7 @@ pub(super) struct SpellbookEntries<'a> {
 impl SpellbookEntries<'_> {
     fn is_open(&self, index: usize) -> bool {
         self.page.edit.as_ref().is_some_and(|(i, _)| *i == index)
-            || self.page.expanded == Some(index)
+            || self.page.expanded() == Some(index)
     }
 
     fn is_new(&self, index: usize) -> bool {
@@ -34,7 +34,7 @@ impl SpellbookPage {
     /// from under the cursor.
     pub(super) fn book_view(&mut self, ui: &mut Ui, entries: &mut Vec<SpellbookEntry>) -> bool {
         let mut book = std::mem::take(&mut self.book);
-        if let Some(open) = self.edit.as_ref().map(|(i, _)| *i).or(self.expanded) {
+        if let Some(open) = self.edit.as_ref().map(|(i, _)| *i).or(self.expanded()) {
             book.anchor = open;
         }
         let mut pages = SpellbookEntries {
@@ -47,9 +47,7 @@ impl SpellbookPage {
         let (mut changed, delete) = (pages.changed, pages.delete);
         self.book = book;
         if let Some(index) = delete {
-            entries.remove(index);
-            self.edit = None;
-            self.expanded = None;
+            self.remove_entry(entries, index);
             changed = true;
         }
         changed
@@ -74,7 +72,7 @@ impl Entries for SpellbookEntries<'_> {
         if !entry.aliases.is_empty() {
             height += theme::GAP + aliases_line(ui, &entry.aliases, width).size().y;
         }
-        if self.page.expanded == Some(index) {
+        if self.page.expanded() == Some(index) {
             // One row per alias plus the add row; the painted height corrects
             // this guess on the next pass.
             height += (entry.aliases.len() + 1) as f32 * (theme::CONTROL_HEIGHT + theme::GAP);
@@ -102,9 +100,7 @@ impl Entries for SpellbookEntries<'_> {
             let galley = aliases_line(ui, &self.entries[index].aliases, width);
             ui.add(egui::Label::new(galley).selectable(false));
         }
-        if self.page.expanded == Some(index) {
-            self.changed |= self.page.alias_editor(ui, self.entries, index);
-        }
+        self.changed |= self.page.alias_editor(ui, self.entries, index);
         let open = self.is_open(index);
         ui.horizontal(|ui| {
             let (glyph, label) = if open {
@@ -116,15 +112,11 @@ impl Entries for SpellbookEntries<'_> {
                 if open {
                     // Done commits a pending term edit the way leaving the
                     // field would, then closes the entry.
-                    if let Some((i, buffer)) = self.page.edit.take() {
-                        self.changed |= commit_edit(self.entries, i, &buffer);
-                    }
-                    self.page.expanded = None;
+                    self.changed |= self.page.finish_edit(self.entries);
+                    self.page.expand_aliases(None);
                 } else {
-                    self.page.edit = Some((index, self.entries[index].term.clone()));
-                    self.page.edit_needs_focus = true;
-                    self.page.expanded = Some(index);
-                    self.page.new_alias.clear();
+                    self.changed |= self.page.begin_edit(self.entries, index);
+                    self.page.expand_aliases(Some(index));
                 }
             }
             if widgets::icon_button(ui, theme::icons::TRASH, "Delete").clicked() {

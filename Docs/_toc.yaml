@@ -22,6 +22,7 @@ pages:
       - "crates/hark-single-instance/src/lib.rs"
       - "crates/hark-crypto/Cargo.toml"
       - "crates/hark-crypto/src/*.rs"
+      - "crates/hark-crypto/src/stream/*.rs"
       - "crates/hark-crypto/src/bin/*.rs"
     sections:
       - id: hark_01_overview_introduction
@@ -226,6 +227,10 @@ pages:
       - "config/default-config.toml"
       - "crates/hark-app/src/ui/settings/preferences.rs"
       - "crates/hark-app/src/theme/appearance.rs"
+      - "crates/hark-app/src/ui/settings/cleanup.rs"
+      - "crates/hark-app/src/ui/settings/get_started.rs"
+      - "crates/hark-app/src/ui/settings/keys.rs"
+      - "crates/hark-app/src/ui/settings/onboarding.rs"
     sections:
       - id: hark_04_configuration_layers
         title: "Configuration Layers"
@@ -307,6 +312,7 @@ pages:
       - "crates/hark-store/tests/meeting_speakers.rs"
       - "crates/hark-store/src/meetings.rs"
       - "crates/hark-app/src/storage/mod.rs"
+      - "crates/hark-app/src/storage/commits.rs"
       - "crates/hark-app/src/storage/meetings.rs"
       - "crates/hark-app/src/app.rs"
       - "crates/hark-app/src/pipeline.rs"
@@ -404,6 +410,7 @@ pages:
       - "crates/hark-audio/src/loopback/win.rs"
       - "crates/hark-audio/src/loopback/linux.rs"
       - "crates/hark-audio/src/loopback/linux_mix.rs"
+      - "crates/hark-audio/src/loopback/linux_route.rs"
       - "crates/hark-audio/src/core_audio_mac.rs"
       - "crates/hark-audio/src/core_audio_mac.m"
       - "crates/hark-audio/build.rs"
@@ -485,6 +492,7 @@ pages:
           - "crates/hark-audio/src/loopback/win.rs"
           - "crates/hark-audio/src/loopback/linux.rs"
           - "crates/hark-audio/src/loopback/linux_mix.rs"
+          - "crates/hark-audio/src/loopback/linux_route.rs"
           - "crates/hark-audio/src/core_audio_mac.rs"
           - "crates/hark-audio/src/core_audio_mac.m"
           - "crates/hark-audio/build.rs"
@@ -528,9 +536,15 @@ pages:
       - "crates/hark-stt/src/openai_live/session/*.rs"
       - "crates/hark-stt/src/live_transport.rs"
       - "crates/hark-stt/examples/openai_live_probe.rs"
+      - "crates/hark-stt/examples/gemini_live_probe.rs"
+      - "crates/hark-stt/examples/support/*.rs"
       - "crates/hark-stt/src/wav.rs"
       - "crates/hark-stt/src/error.rs"
       - "crates/hark-stt/src/metrics.rs"
+      - "crates/hark-stt/Cargo.toml"
+      - "crates/hark-stt/examples/long_clip_probe.rs"
+      - "crates/hark-stt/examples/transcribe_spike.rs"
+      - "crates/hark-stt/tests/adapter_pure.rs"
     sections:
       - id: hark_07_transcription_trait
         title: "Batch and Live Provider Traits"
@@ -569,6 +583,8 @@ pages:
           - "crates/hark-stt/src/openai_live/session/*.rs"
           - "crates/hark-stt/src/live_transport.rs"
           - "crates/hark-stt/examples/openai_live_probe.rs"
+          - "crates/hark-stt/examples/gemini_live_probe.rs"
+          - "crates/hark-stt/examples/support/*.rs"
         diagrams_needed: false
         diagram_types: []
       - id: hark_07_transcription_wav
@@ -763,6 +779,7 @@ pages:
       - "crates/hark-stt/src/gemini_live/mode.rs"
       - "crates/hark-app/src/ui/invocations/mod.rs"
       - "crates/hark-app/src/ui/invocations/editor.rs"
+      - "crates/hark-app/src/ui/invocations/aliases.rs"
     sections:
       - id: hark_08b_invocations_overview
         title: "Overview"
@@ -832,6 +849,8 @@ pages:
       - "crates/hark-stt/src/lib.rs"
       - "crates/hark-stt/src/gemini_live.rs"
       - "crates/hark-stt/src/gemini_live/mode.rs"
+      - "crates/hark-voice/Cargo.toml"
+      - "crates/hark-voice/examples/cleanup_spike.rs"
     sections:
       - id: hark_09_voice_cleanup_overview
         title: "Overview"
@@ -903,8 +922,10 @@ pages:
       - "crates/hark-inject/src/clipboard_mac.rs"
       - "crates/hark-inject/src/clipboard_arboard.rs"
       - "crates/hark-inject/src/clipboard_arboard/offer.rs"
+      - "crates/hark-inject/src/clipboard_arboard/wayland.rs"
       - "crates/hark-inject/src/uinput_linux.rs"
       - "crates/hark-inject/src/keys.rs"
+      - "crates/hark-inject/Cargo.toml"
     sections:
       - id: hark_10_text_injection_overview
         title: "Overview"
@@ -920,6 +941,7 @@ pages:
           - "crates/hark-inject/src/clipboard_mac.rs"
           - "crates/hark-inject/src/clipboard_arboard.rs"
           - "crates/hark-inject/src/clipboard_arboard/offer.rs"
+          - "crates/hark-inject/src/clipboard_arboard/wayland.rs"
         diagrams_needed: false
         diagram_types: []
       - id: hark_10_text_injection_keys
@@ -955,6 +977,7 @@ pages:
     category: feature
     source_files:
       - "crates/hark-update/src/lib.rs"
+      - "crates/hark-update/src/cleanup.rs"
       - "crates/hark-update/src/verify.rs"
       - "crates/hark-update/src/pq.rs"
       - "crates/hark-update/src/macos.rs"
@@ -964,6 +987,7 @@ pages:
       - "crates/hark-autostart/src/linux.rs"
       - "crates/hark-autostart/src/macos.rs"
       - "crates/hark-app/src/update.rs"
+      - "crates/hark-app/src/ui/settings/updates.rs"
     sections:
       - id: hark_11_updates_autostart_overview
         title: "Overview"
@@ -975,6 +999,7 @@ pages:
         autogen: true
         source_files:
           - "crates/hark-update/src/lib.rs"
+          - "crates/hark-update/src/cleanup.rs"
         diagrams_needed: false
         diagram_types: []
       - id: hark_11_updates_autostart_verify
@@ -1042,6 +1067,8 @@ pages:
       - "crates/hark-app/src/ui/insights_cache.rs"
       - "crates/hark-app/src/ui/stats/*.rs"
       - "crates/hark-app/src/ui/settings/preferences.rs"
+      - "crates/hark-app/src/ui/widgets.rs"
+      - "crates/hark-app/src/window_state.rs"
     sections:
       - id: hark_12_desktop_ui_overview
         title: "Overview"
@@ -1111,6 +1138,9 @@ pages:
       - "THIRD_PARTY_NOTICES.md"
       - "crates/hark-app/Cargo.toml"
       - "packaging/PKGBUILD"
+      - "packaging/LINUX.md"
+      - "packaging/maintainer-scripts/postinst"
+      - "packaging/install.test.mjs"
       - "packaging/macos/Info.plist"
       - "packaging/macos/entitlements.plist"
       - "packaging/macos/README.md"
@@ -1140,6 +1170,9 @@ pages:
           - "THIRD_PARTY_NOTICES.md"
           - "crates/hark-app/Cargo.toml"
           - "packaging/PKGBUILD"
+          - "packaging/LINUX.md"
+          - "packaging/maintainer-scripts/postinst"
+          - "packaging/install.test.mjs"
         diagrams_needed: false
         diagram_types: []
       - id: hark_13_release_packaging_workflow
@@ -1252,6 +1285,7 @@ pages:
       - "crates/hark-audio/src/meeting_aec.rs"
       - "crates/hark-pipeline/src/meeting/live.rs"
       - "crates/hark-pipeline/src/meeting/finish.rs"
+      - "crates/hark-pipeline/src/meeting/protection.rs"
       - "crates/hark-pipeline/src/meeting/gemini_final.rs"
       - "crates/hark-pipeline/src/meeting/rerun.rs"
       - "crates/hark-config/src/meeting.rs"
@@ -1261,16 +1295,20 @@ pages:
       - "crates/hark-stt/src/meeting_gemini.rs"
       - "crates/hark-voice/src/summary.rs"
       - "crates/hark-app/src/meeting.rs"
+      - "crates/hark-app/src/meeting/*.rs"
       - "crates/hark-app/src/meeting_prompt.rs"
       - "crates/hark-app/src/storage/meetings.rs"
       - "crates/hark-app/src/ui/meetings/mod.rs"
       - "crates/hark-app/src/ui/meetings/detail.rs"
+      - "crates/hark-app/src/ui/meetings/detail/*.rs"
       - "crates/hark-app/src/ui/meetings/share.rs"
       - "crates/hark-app/src/ui/meetings/share/excerpt.rs"
       - "crates/hark-app/src/ui/meetings/share/files.rs"
+      - "crates/hark-app/src/ui/meetings/share/files/*.rs"
       - "crates/hark-app/src/ui/meetings/share/native.rs"
       - "crates/hark-app/src/ui/meetings/share/word.rs"
       - "crates/hark-app/src/ui/settings/meetings.rs"
+      - "crates/hark-app/src/ui/settings/meetings/*.rs"
       - "tools/meeting-aec-bakeoff/README.md"
       - "tools/meeting-aec-bakeoff/RESULTS.md"
       - "tools/meeting-aec-bakeoff/Cargo.toml"
@@ -1281,6 +1319,12 @@ pages:
       - "tools/meeting-aec-bakeoff/src/main.rs"
       - "tools/meeting-aec-bakeoff/evidence/2026-09-28-wsl-results.json"
       - "tools/meeting-aec-bakeoff/evidence/2026-09-28-wsl-results.csv"
+      - "crates/hark-pipeline/examples/meeting_chunk_probe.rs"
+      - "crates/hark-app/src/ui/meetings/search_tests.rs"
+      - "crates/hark-stt/tests/meeting_upload.rs"
+      - "crates/hark-pipeline/src/meeting/pending.rs"
+      - "crates/hark-pipeline/src/meeting/silence.rs"
+      - "crates/hark-pipeline/src/meeting/status.rs"
     sections:
       - id: hark_15_meetings_overview
         title: "Overview"
@@ -1295,6 +1339,7 @@ pages:
           - "crates/hark-audio/src/loopback/win.rs"
           - "crates/hark-audio/src/loopback/linux.rs"
           - "crates/hark-audio/src/loopback/linux_mix.rs"
+          - "crates/hark-audio/src/loopback/linux_route.rs"
           - "crates/hark-audio/src/core_audio_mac.rs"
           - "crates/hark-audio/src/core_audio_mac.m"
           - "crates/hark-audio/build.rs"
@@ -1337,6 +1382,7 @@ pages:
         source_files:
           - "crates/hark-stt/src/meeting.rs"
           - "crates/hark-pipeline/src/meeting/finish.rs"
+          - "crates/hark-pipeline/src/meeting/protection.rs"
           - "crates/hark-pipeline/src/meeting/gemini_final.rs"
           - "crates/hark-stt/src/meeting_gemini.rs"
           - "crates/hark-pipeline/src/meeting/rerun.rs"
@@ -1363,6 +1409,7 @@ pages:
           - "crates/hark-voice/src/summary.rs"
           - "crates/hark-voice/src/speaker_refs.rs"
           - "crates/hark-pipeline/src/meeting/finish.rs"
+          - "crates/hark-pipeline/src/meeting/protection.rs"
           - "crates/hark-pipeline/src/meeting/notes_refresh.rs"
           - "crates/hark-app/src/ui/meetings/notes.rs"
         diagrams_needed: false
@@ -1388,6 +1435,7 @@ pages:
           - "crates/hark-app/src/ui/meetings/share.rs"
           - "crates/hark-app/src/ui/meetings/share/excerpt.rs"
           - "crates/hark-app/src/ui/meetings/share/files.rs"
+          - "crates/hark-app/src/ui/meetings/share/files/*.rs"
           - "crates/hark-app/src/ui/meetings/share/native.rs"
           - "crates/hark-app/src/ui/meetings/share/word.rs"
           - "crates/hark-audio/src/mp3.rs"

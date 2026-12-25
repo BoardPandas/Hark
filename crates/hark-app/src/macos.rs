@@ -2,6 +2,7 @@
 use std::ffi::{c_char, CString};
 
 unsafe extern "C" {
+    fn hark_listen_for_reopen(callback: Option<extern "C" fn()>);
     fn hark_microphone_status() -> i32;
     fn hark_request_microphone();
     fn hark_accessibility_status() -> bool;
@@ -13,6 +14,42 @@ unsafe extern "C" {
     fn hark_share_text(text: *const c_char) -> bool;
     fn hark_save_file(name: *const c_char, extension: *const c_char) -> *mut c_char;
     fn hark_free_path(path: *mut c_char);
+}
+
+thread_local! {
+    static REOPEN: std::cell::RefCell<Option<(std::sync::mpsc::Sender<()>, egui::Context)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// LaunchServices sends a reopen Apple event to a running bundle. Reuse
+/// the second-launch UI path without touching winit's application delegate.
+pub struct Reopen;
+
+impl Reopen {
+    pub fn new(tx: std::sync::mpsc::Sender<()>, ctx: egui::Context) -> Self {
+        extern "C" fn reopen() {
+            REOPEN.with_borrow(|slot| {
+                if let Some((tx, ctx)) = slot {
+                    if tx.send(()).is_ok() {
+                        crate::app::wake_ui(ctx);
+                    }
+                }
+            });
+        }
+        REOPEN.set(Some((tx, ctx)));
+        // SAFETY: called on the main thread after AppKit initialization.
+        // Only a static function pointer crosses this boundary.
+        unsafe { hark_listen_for_reopen(Some(reopen)) };
+        Self
+    }
+}
+
+impl Drop for Reopen {
+    fn drop(&mut self) {
+        // SAFETY: eframe drops the app on the same main thread.
+        unsafe { hark_listen_for_reopen(None) };
+        REOPEN.set(None);
+    }
 }
 
 pub fn microphone_ready() -> bool {

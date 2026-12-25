@@ -13,12 +13,28 @@
 //!
 //! Never logs the API key, the audio, or the transcript text.
 
-use crate::error::{error_for_status, error_for_transport, json_error_detail, SttError};
-use crate::openai_compatible::{prompt_from_bias_terms, retry_after_secs};
+use crate::error::{checked_response, error_for_transport, json_error_detail, SttError};
+use crate::openai_compatible::prompt_from_bias_terms;
 use crate::{request_total_ms, ProviderConfig, SttProvider, Transcript};
 use base64::Engine as _;
 use reqwest::blocking::Client;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+// reqwest's default redirect policy can forward x-goog-api-key and the
+// buffered audio. Redirects are a client-level setting, so neither Gemini
+// API can accept an arbitrary client, even when the key is marked sensitive.
+pub(crate) fn gemini_client(connect: Duration, total: Duration) -> Result<Client, String> {
+    let tls = hark_crypto::tls::http_client_config()
+        .map_err(|_| "Cannot initialize Gemini transport.".to_string())?;
+    Client::builder()
+        .tls_backend_preconfigured(tls)
+        .connect_timeout(connect)
+        .timeout(total)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| "Cannot initialize Gemini transport.".into())
+}
 
 /// The Interactions API revision this adapter's request/response shapes were
 /// written against. Pinned deliberately: the May 2026 revision renamed
@@ -272,7 +288,7 @@ pub fn parse_response(
 /// `cleanup_instruction` carries hark-voice's assembled voice prompt (or
 /// `None` for transcription only).
 pub struct Gemini {
-    client: Client,
+    client: Result<Client, String>,
     label: String,
     url: String,
     model: String,
@@ -291,10 +307,19 @@ impl Gemini {
         self
     }
 
-    pub fn new(config: &ProviderConfig, client: Client) -> Self {
+    /// The shared client argument is retained for API compatibility. This
+    /// adapter always reuses a dedicated client that refuses redirects.
+    pub fn new(config: &ProviderConfig, _client: Client) -> Self {
+        static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
+        let client = CLIENT.get_or_init(|| {
+            gemini_client(
+                Duration::from_millis(crate::CONNECT_TIMEOUT_MS),
+                Duration::from_millis(crate::TOTAL_TIMEOUT_MS),
+            )
+        });
         let cleanup = config.cleanup_instruction.as_deref();
         Self {
-            client,
+            client: client.clone(),
             label: config.label.clone(),
             url: interactions_url(&config.base_url),
             model: config.model.clone(),
@@ -309,36 +334,36 @@ impl Gemini {
     /// `SttProvider` trait; callers that want the pair without the trait's
     /// `Transcript` shape can use this directly.
     pub fn transcribe_and_clean(&self, wav_bytes: &[u8]) -> Result<(FusedText, u128), SttError> {
+        let client = self.client.as_ref().map_err(|detail| SttError::Provider {
+            provider: self.label.clone(),
+            detail: detail.clone(),
+        })?;
+        let mut key = reqwest::header::HeaderValue::from_str(&self.api_key).map_err(|_| {
+            SttError::Provider {
+                provider: self.label.clone(),
+                detail: "the API key is not a valid HTTP header value".into(),
+            }
+        })?;
+        key.set_sensitive(true);
         let body = build_request_body(&self.model, &self.system_instruction, wav_bytes)?;
 
         let total_ms = request_total_ms(self.fixed_total_ms, wav_bytes);
         let started = Instant::now();
-        let response = self
-            .client
+        let response = client
             .post(&self.url)
             .timeout(Duration::from_millis(total_ms))
-            .header("x-goog-api-key", &self.api_key)
+            .header("x-goog-api-key", key)
             .header("Api-Revision", API_REVISION)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body)
             .send()
             .map_err(|e| error_for_transport(&self.label, total_ms, &e))?;
 
-        let status = response.status();
-        let retry_after_s = retry_after_secs(response.headers());
-        let text = response
+        let text = checked_response(&self.label, response)?
             .text()
             .map_err(|e| error_for_transport(&self.label, total_ms, &e))?;
         let request_ms = started.elapsed().as_millis();
 
-        if !status.is_success() {
-            return Err(error_for_status(
-                &self.label,
-                status.as_u16(),
-                retry_after_s,
-                &text,
-            ));
-        }
         Ok((
             parse_response(&self.label, &text, self.expect_cleanup)?,
             request_ms,

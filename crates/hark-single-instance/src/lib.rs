@@ -239,8 +239,8 @@ mod imp {
     use std::thread::JoinHandle;
     use windows::core::HSTRING;
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HANDLE,
-        WAIT_OBJECT_0,
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND,
+        HANDLE, WAIT_OBJECT_0,
     };
     use windows::Win32::System::Threading::{
         CreateEventW, CreateMutexW, OpenEventW, OpenMutexW, SetEvent, WaitForSingleObject,
@@ -281,8 +281,11 @@ mod imp {
         // `binitialowner: false` — we never take ownership. Existence of the
         // named object is the signal; not owning it means there is no
         // abandoned-mutex state to reason about if a Hark process is killed.
-        let handle =
-            unsafe { CreateMutexW(None, false, &HSTRING::from(name)) }.map_err(Error::Mutex)?;
+        let wide_name = HSTRING::from(name);
+        let handle = match unsafe { CreateMutexW(None, false, &wide_name) } {
+            Ok(handle) => handle,
+            Err(error) => return creation_failed(name, error),
+        };
 
         // CreateMutexW succeeds either way when the name is taken, handing
         // back a second handle to the *existing* object and setting the last
@@ -297,6 +300,16 @@ mod imp {
             return Ok(None);
         }
         Ok(Some(guard))
+    }
+
+    fn creation_failed(name: &str, error: windows::core::Error) -> Result<Option<Guard>, Error> {
+        // CreateMutexW requests full access to an existing mutex. A launch
+        // with fewer rights can still confirm its existence with SYNCHRONIZE.
+        // Denial alone proves nothing, so indeterminate errors stay fail-open.
+        if error.code() == ERROR_ACCESS_DENIED.to_hresult() && is_held_named(name)? {
+            return Ok(None);
+        }
+        Err(Error::Mutex(error))
     }
 
     pub(super) fn is_held() -> Result<bool, Error> {
@@ -422,6 +435,30 @@ mod imp {
         }
         set.map_err(Error::Event)?;
         Ok(true)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn access_denied_only_stands_aside_for_a_confirmed_mutex() {
+            let name = format!(r"Local\Hark-denied-test-{}", std::process::id());
+            let denied = || windows::core::Error::from_hresult(ERROR_ACCESS_DENIED.to_hresult());
+            assert!(matches!(
+                creation_failed(&name, denied()),
+                Err(Error::Mutex(_))
+            ));
+            let held = acquire_named(&name).unwrap().unwrap();
+            assert!(creation_failed(&name, denied()).unwrap().is_none());
+            let other = windows::core::Error::from_hresult(ERROR_FILE_NOT_FOUND.to_hresult());
+            assert!(matches!(
+                creation_failed(&name, other),
+                Err(Error::Mutex(_))
+            ));
+            drop(held);
+            assert!(!is_held_named(&name).unwrap());
+        }
     }
 }
 

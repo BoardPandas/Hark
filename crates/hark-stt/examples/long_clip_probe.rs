@@ -10,22 +10,24 @@
 //! OPENAI_API_KEY=... cargo run -p hark-stt --example long_clip_probe
 //! ```
 //!
-//! Knobs: `PROBE_MODEL` (default gpt-transcribe), `PROBE_SECONDS` (default
+//! Knobs: `PROBE_MODEL` (OpenAI batch model, default gpt-transcribe), `PROBE_SECONDS` (default
 //! "10,30,60,120,300"), `PROBE_TERMS` (default 2 bias terms; set 0 to send
 //! none, to separate a body-size problem from a field-count one).
 
-use hark_stt::{wav, ProviderConfig, ProviderKind};
+#[path = "support/openai_batch.rs"]
+mod openai_batch;
+
+use hark_stt::wav;
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-fn main() {
+fn main() -> Result<(), &'static str> {
     let Some(key) = env("OPENAI_API_KEY") else {
         eprintln!("set OPENAI_API_KEY to run this probe");
         std::process::exit(2);
     };
-    let model = env("PROBE_MODEL").unwrap_or_else(|| "gpt-transcribe".into());
     let seconds: Vec<u32> = env("PROBE_SECONDS")
         .unwrap_or_else(|| "10,30,60,120,300".into())
         .split(',')
@@ -37,8 +39,8 @@ fn main() {
     let bytes = std::fs::read(&fixture).expect("fixtures/spike_clip.wav must exist");
     let info = wav::parse_wav_16k_mono(&bytes).expect("fixture must be 16 kHz mono PCM16");
 
-    // Synthesised past the two real ones: the question is how many
-    // `keywords[]` fields the endpoint tolerates, not what they say.
+    // The adapter sends these as repeated keywords or a bounded prompt,
+    // depending on the selected model.
     let terms: Vec<String> = (0..term_count)
         .map(|i| match i {
             0 => "Hark".to_string(),
@@ -47,10 +49,17 @@ fn main() {
         })
         .collect();
 
-    println!("model: {model}  bias terms: {}", terms.len());
+    let config = openai_batch::config(key, env("PROBE_MODEL"), terms)?;
+    println!(
+        "model: {}  adapter: {:?}  requested bias terms: {}",
+        config.model,
+        config.kind,
+        config.bias_terms.len()
+    );
     println!("{:>6}  {:>10}  {:>8}  result", "secs", "bytes", "ms");
 
     let client = hark_stt::shared_client().expect("client");
+    let adapter = hark_stt::build(&config, client).expect("adapter builds");
     for want in seconds {
         // Repeat the fixture to the requested length: real speech, so the
         // provider is doing real work rather than transcribing silence.
@@ -62,17 +71,6 @@ fn main() {
         samples.truncate(want_samples);
         let clip = wav::encode_wav_16k_mono(&samples);
 
-        let config = ProviderConfig {
-            kind: ProviderKind::OpenAiTranscribe,
-            label: "openai".into(),
-            base_url: "https://api.openai.com/v1".into(),
-            model: model.clone(),
-            api_key: key.clone(),
-            bias_terms: terms.clone(),
-            cleanup_instruction: None,
-            live_mode: hark_stt::gemini_live::TranscribeMode::Verbatim,
-        };
-        let adapter = hark_stt::build(&config, client.clone()).expect("adapter builds");
         let started = std::time::Instant::now();
         let outcome = match adapter.transcribe(&clip) {
             Ok(t) => format!("ok, {} chars", t.text.chars().count()),
@@ -84,4 +82,5 @@ fn main() {
             started.elapsed().as_millis()
         );
     }
+    Ok(())
 }

@@ -17,11 +17,8 @@ extern "C" {
     fn hark_mac_tap_start(tap: *mut c_void, callback: SampleCallback, context: *mut c_void) -> i32;
     fn hark_mac_tap_refresh(tap: *mut c_void) -> i32;
     fn hark_mac_tap_close(tap: *mut c_void);
-    fn hark_mac_audio_snapshot(
-        context: *mut c_void,
-        process: ProcessCallback,
-        window: WindowCallback,
-    ) -> i32;
+    fn hark_mac_audio_snapshot(context: *mut c_void, process: ProcessCallback) -> i32;
+    fn hark_mac_window_titles(context: *mut c_void, window: WindowCallback);
 }
 
 pub fn supported() -> bool {
@@ -202,13 +199,9 @@ pub struct AudioProcess {
     pub app_id: String,
     pub input_running: bool,
 }
-pub fn process_snapshot(
-    mut meeting_title: impl FnMut(&str, &str),
-) -> std::io::Result<Vec<AudioProcess>> {
-    struct Context<'a> {
-        processes: Vec<AudioProcess>,
-        title: &'a mut dyn FnMut(&str, &str),
-    }
+
+/// Query Core Audio without inspecting any windows.
+pub fn audio_processes() -> std::io::Result<Vec<AudioProcess>> {
     unsafe extern "C" fn process(
         context: *mut c_void,
         pid: u32,
@@ -217,21 +210,14 @@ pub fn process_snapshot(
         input_running: bool,
     ) {
         // SAFETY: synchronous callback; both pointers are valid throughout it.
-        let context = unsafe { &mut *context.cast::<Context<'_>>() };
+        let processes = unsafe { &mut *context.cast::<Vec<AudioProcess>>() };
         let app_id = unsafe { CStr::from_ptr(id) }.to_string_lossy().into_owned();
-        context.processes.push(AudioProcess {
+        processes.push(AudioProcess {
             pid,
             parent,
             app_id,
             input_running,
         });
-    }
-    unsafe extern "C" fn window(context: *mut c_void, id: *const c_char, title: *const c_char) {
-        // SAFETY: borrowed C strings are valid for this synchronous callback.
-        let context = unsafe { &mut *context.cast::<Context<'_>>() };
-        let id = unsafe { CStr::from_ptr(id) }.to_string_lossy();
-        let title = unsafe { CStr::from_ptr(title) }.to_string_lossy();
-        (context.title)(&id, &title);
     }
     if !supported() {
         return Err(std::io::Error::new(
@@ -239,20 +225,45 @@ pub fn process_snapshot(
             "meeting detection requires macOS 14.2 or later",
         ));
     }
-    let mut context = Context {
-        processes: Vec::new(),
-        title: &mut meeting_title,
-    };
+    let mut processes = Vec::new();
     // SAFETY: native callback visits synchronously and retains no references.
     let status = unsafe {
-        hark_mac_audio_snapshot((&mut context as *mut Context<'_>).cast(), process, window)
+        hark_mac_audio_snapshot((&mut processes as *mut Vec<AudioProcess>).cast(), process)
     };
     if status != 0 {
         return Err(std::io::Error::other(format!(
             "Core Audio process snapshot failed ({status})"
         )));
     }
-    Ok(context.processes)
+    Ok(processes)
+}
+
+/// Visit on-screen window titles synchronously, when detection requires
+/// them. Missing Screen Recording permission can yield no titles.
+pub fn visit_window_titles<F: FnMut(&str, &str)>(mut visit: F) {
+    unsafe extern "C" fn window<F: FnMut(&str, &str)>(
+        context: *mut c_void,
+        id: *const c_char,
+        title: *const c_char,
+    ) {
+        // SAFETY: the visitor and both borrowed strings live for this call.
+        let visit = unsafe { &mut *context.cast::<F>() };
+        let id = unsafe { CStr::from_ptr(id) }.to_string_lossy();
+        let title = unsafe { CStr::from_ptr(title) }.to_string_lossy();
+        visit(&id, &title);
+    }
+    // SAFETY: native enumeration is synchronous and retains no references.
+    unsafe { hark_mac_window_titles((&mut visit as *mut F).cast(), window::<F>) };
+}
+
+/// Combined snapshot for callers that explicitly need both kinds of facts.
+/// Use [`audio_processes`] alone for process-tree lookup.
+pub fn process_snapshot(
+    meeting_title: impl FnMut(&str, &str),
+) -> std::io::Result<Vec<AudioProcess>> {
+    let processes = audio_processes()?;
+    visit_window_titles(meeting_title);
+    Ok(processes)
 }
 
 #[cfg(test)]

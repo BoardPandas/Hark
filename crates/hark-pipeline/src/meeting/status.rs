@@ -15,6 +15,12 @@ pub enum Failure {
     Silent,
     /// No Deepgram key in the keychain (or its environment override).
     NoKey,
+    /// The OS could not report whether the configured key is present.
+    Keychain,
+    /// A scheduled pass lost its marker before it could run.
+    Schedule,
+    /// The storage transaction did not confirm success.
+    Save,
     /// The recording is missing, unsafe to upload, or unreadable.
     NoAudio,
     /// Deepgram answered, and heard no speech.
@@ -31,10 +37,19 @@ impl Failure {
         matches!(self, Failure::Stt(kind) if kind.retryable())
     }
 
+    /// A temporarily locked keychain can interrupt a scheduled retry before
+    /// it even contacts the provider. Keep the existing bounded schedule.
+    pub(super) fn keeps_schedule(self) -> bool {
+        self == Failure::Keychain || self.retryable()
+    }
+
     pub fn slug(self) -> &'static str {
         match self {
             Failure::Silent => "silent",
             Failure::NoKey => "no-key",
+            Failure::Keychain => "keychain",
+            Failure::Schedule => "schedule",
+            Failure::Save => "save",
             Failure::NoAudio => "no-audio",
             Failure::Empty => "empty",
             Failure::Setup => "setup",
@@ -46,6 +61,9 @@ impl Failure {
         Some(match slug {
             "silent" => Failure::Silent,
             "no-key" => Failure::NoKey,
+            "keychain" => Failure::Keychain,
+            "schedule" => Failure::Schedule,
+            "save" => Failure::Save,
             "no-audio" => Failure::NoAudio,
             "empty" => Failure::Empty,
             "setup" => Failure::Setup,
@@ -65,6 +83,11 @@ impl Failure {
             Failure::NoKey => {
                 "No Deepgram key. Add one in Settings > Meetings to transcribe this recording."
             }
+            Failure::Keychain => {
+                "Hark could not read the Deepgram key. Check access to your OS keychain."
+            }
+            Failure::Schedule => "Hark could not keep the automatic retry scheduled.",
+            Failure::Save => "Hark could not confirm that the transcript was saved.",
             Failure::NoAudio => "The recording is missing or cannot be read.",
             Failure::Empty => "Deepgram heard no speech in this recording.",
             Failure::Setup => "Hark could not start the transcription client.",
@@ -124,9 +147,12 @@ impl TranscriptStatus {
 mod tests {
     use super::*;
 
-    const ALL: [Failure; 10] = [
+    const ALL: [Failure; 13] = [
         Failure::Silent,
         Failure::NoKey,
+        Failure::Keychain,
+        Failure::Schedule,
+        Failure::Save,
         Failure::NoAudio,
         Failure::Empty,
         Failure::Setup,

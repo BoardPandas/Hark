@@ -19,14 +19,26 @@ fn socket_error(operation: &str, error: &tokio_tungstenite::tungstenite::Error) 
     use tokio_tungstenite::tungstenite::Error;
     let category = match error {
         Error::ConnectionClosed | Error::AlreadyClosed => "connection closed",
-        Error::Io(error) => return fail(format!("{operation}: I/O {:?}", error.kind())),
+        // Meetings retain transport failures. Only the connect phase uses
+        // the pipeline's "connect failed" prefix for an immediate retry.
+        Error::Io(error) => {
+            return SttError::Http {
+                provider: "gemini-live".into(),
+                detail: format!("{operation}: I/O {:?}", error.kind()),
+            };
+        }
         Error::Tls(_) => "TLS failure",
         Error::Capacity(_) | Error::WriteBufferFull(_) => "capacity exceeded",
         Error::Protocol(_) | Error::AttackAttempt => "protocol error",
         Error::Utf8(_) => "invalid UTF-8",
         Error::Url(_) => "invalid URL",
         Error::Http(response) => {
-            return fail(format!("{operation}: HTTP {}", response.status().as_u16()))
+            return crate::error_for_status(
+                "gemini-live",
+                response.status().as_u16(),
+                crate::openai_compatible::retry_after_secs(response.headers()),
+                "",
+            );
         }
         Error::HttpFormat(_) => "invalid HTTP format",
     };
@@ -67,21 +79,36 @@ pub async fn connect(url: String, setup: Value) -> Result<Socket, SttError> {
             provider: "gemini-live".to_string(),
             configured_ms: CONNECT_TIMEOUT_MS,
         })?
-        .map_err(|e| socket_error("websocket connect failed", &e))?;
+        .map_err(|e| socket_error("connect failed", &e))?;
     send_json(&mut socket, setup, "setup").await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(CONNECT_TIMEOUT_MS);
+    wait_for_setup(&mut socket, deadline).await?;
+    // Automatic detection is off, so the turn must be opened by hand.
+    send_json(&mut socket, activity_start_message(), "activityStart").await?;
+    Ok(socket)
+}
 
+async fn wait_for_setup(
+    socket: &mut Socket,
+    deadline: tokio::time::Instant,
+) -> Result<(), SttError> {
     // The Live API requires the client to wait for setupComplete before
     // sending anything else. Audio pushed ahead of the ack is discarded,
     // and the session then finalises an empty turn -- which surfaces as a
     // finalise timeout with no hint of the real cause.
-    let deadline = Duration::from_millis(CONNECT_TIMEOUT_MS);
+    let timeout = || SttError::Timeout {
+        provider: "gemini-live".to_string(),
+        configured_ms: CONNECT_TIMEOUT_MS,
+    };
     loop {
-        let frame = tokio::time::timeout(deadline, socket.next())
+        // timeout_at polls its inner future first. A stream of already-ready
+        // pings or metadata must not keep the worker here beyond the deadline.
+        if tokio::time::Instant::now() >= deadline {
+            return Err(timeout());
+        }
+        let frame = tokio::time::timeout_at(deadline, socket.next())
             .await
-            .map_err(|_| SttError::Timeout {
-                provider: "gemini-live".to_string(),
-                configured_ms: CONNECT_TIMEOUT_MS,
-            })?;
+            .map_err(|_| timeout())?;
         let Some(frame) = frame else {
             return Err(fail(
                 "the session closed before acknowledging setup".to_string(),
@@ -90,7 +117,7 @@ pub async fn connect(url: String, setup: Value) -> Result<Socket, SttError> {
         let frame = frame.map_err(|e| socket_error("socket read failed", &e))?;
         if let Some(body) = frame_json(&frame) {
             match parse_server_message(&body)? {
-                ServerEvent::SetupComplete => break,
+                ServerEvent::SetupComplete => return Ok(()),
                 // A transcript before the ack would be extraordinary, but
                 // treating it as noise would lose it.
                 ServerEvent::Final(text) => {
@@ -109,188 +136,194 @@ pub async fn connect(url: String, setup: Value) -> Result<Socket, SttError> {
                 // with no reason attached.
                 return Err(setup_closed(frame));
             }
+            Message::Binary(_) => return Err(fail("invalid UTF-8 during setup".into())),
             _ => continue,
         }
     }
-    // Automatic detection is off, so the turn must be opened by hand.
-    send_json(&mut socket, activity_start_message(), "activityStart").await?;
-    Ok(socket)
 }
 
-/// Push one batch of PCM as 100 ms frames, collecting anything the server
-/// says back into `segments`.
-pub async fn send_audio(
+/// Both the upload drain and finalization observe the same turn. An interim
+/// during upload is evidence of speech even if the server then goes silent.
+#[derive(Default)]
+pub(super) struct Turn {
+    pub(super) segments: Vec<String>,
+    interims: u32,
+    complete: bool,
+}
+
+impl Turn {
+    fn read(&mut self, frame: Message) -> Result<(), SttError> {
+        if let Some(body) = frame_json(&frame) {
+            match absorb(&body, &mut self.segments)? {
+                ServerEvent::TurnComplete => self.complete = true,
+                ServerEvent::Interim => self.interims += 1,
+                ServerEvent::Final(_) | ServerEvent::SetupComplete | ServerEvent::Other => {}
+            }
+        } else {
+            match frame {
+                // Even a normal close does not prove we have the whole turn.
+                // The server's free-form reason can contain private content.
+                Message::Close(frame) => {
+                    return Err(fail(match frame {
+                        Some(frame) => format!(
+                            "the session closed before turn completion (WebSocket close code {})",
+                            u16::from(frame.code)
+                        ),
+                        None => "the session closed before turn completion".into(),
+                    }))
+                }
+                Message::Binary(_) => return Err(fail("invalid UTF-8 in server frame".into())),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn quiet(&self, budget: Finalize) -> bool {
+        budget.quiet_is_empty && self.interims == 0 && self.segments.is_empty()
+    }
+
+    fn collected(&self, mode: TranscribeMode, budget: Finalize) -> Result<String, SttError> {
+        let text = join_segments(&self.segments);
+        if text.is_empty() && !self.quiet(budget) {
+            return Err(fail(format!(
+                "session ended with no finalised transcript ({} mode)",
+                mode.wire()
+            )));
+        }
+        Ok(text)
+    }
+}
+
+/// Push one batch of PCM as 100 ms frames, draining as we send so the
+/// connection keeps making progress even on a fast replay.
+pub(super) async fn send_audio(
     socket: &mut Socket,
     pcm: &[u8],
-    segments: &mut Vec<String>,
-) -> Result<bool, SttError> {
-    let mut complete = false;
-    for chunk in pcm.chunks(CHUNK_SAMPLES * 2) {
+    turn: &mut Turn,
+) -> Result<(), SttError> {
+    let mut chunks = pcm.chunks(CHUNK_SAMPLES * 2).peekable();
+    while let Some(chunk) = chunks.next() {
+        // A completion can cover only the audio already sent. If there is
+        // more, fail this attempt so the pipeline can replay the whole clip.
+        if turn.complete {
+            return Err(fail("the turn ended before all audio was sent".into()));
+        }
         send_json(socket, audio_message(chunk), "audio").await?;
-        // Keep the receive side moving while sending. Interims start
-        // arriving immediately, and a client that only writes lets them
-        // back up until the connection stops making progress.
-        complete |= drain_into(socket, segments).await;
+        drain_into(socket, turn, chunks.peek().is_some()).await?;
     }
-    Ok(complete)
+    Ok(())
 }
 
-/// Take whatever the server has already sent, without waiting for more.
-///
-/// The server finalises `inputTranscription` at each pause during the hold.
-/// Discarding these frames would leave only the last few words at release.
-///
-/// Returns whether the turn completed while draining. Bounded at 64 frames
-/// so a chatty server cannot turn a drain into a stall.
+fn ready_frame(socket: &mut Socket) -> Result<Option<Message>, SttError> {
+    match socket.next().now_or_never() {
+        None => Ok(None),
+        Some(None) => Err(fail("the session ended before turn completion".into())),
+        Some(Some(frame)) => frame
+            .map(Some)
+            .map_err(|e| socket_error("socket read failed", &e)),
+    }
+}
+
+/// Collect mid-hold finals without waiting. Bound the drain at 64 frames
+/// so a chatty server cannot turn it into a stall. A consumed error or close
+/// will not be delivered a second time to the finalizer.
 ///
 /// See [`turn_driver`] for why even a zero-duration timeout stalls a drain.
-pub async fn drain_into(socket: &mut Socket, segments: &mut Vec<String>) -> bool {
+pub(super) async fn drain_into(
+    socket: &mut Socket,
+    turn: &mut Turn,
+    more_audio: bool,
+) -> Result<(), SttError> {
+    if turn.complete {
+        return Ok(());
+    }
     turn_driver().await;
     for _ in 0..64 {
-        let frame = match socket.next().now_or_never() {
-            Some(Some(Ok(frame))) => frame,
-            // Nothing buffered, stream ended, or a read error: all mean
-            // "stop draining". A real error resurfaces in finish.
-            _ => return false,
+        let Some(frame) = ready_frame(socket)? else {
+            return Ok(());
         };
-        let Some(body) = frame_json(&frame) else {
-            continue;
-        };
-        // A malformed frame is not worth failing a live dictation over
-        // mid-hold; finish reads the same socket and will report it.
-        if let Ok(ServerEvent::TurnComplete) = absorb(&body, segments) {
-            return true;
+        turn.read(frame)?;
+        if turn.complete {
+            return Ok(());
         }
     }
-    false
+    // Hitting the limit does not prove the queue is empty. Before sending
+    // more audio, probe once without waiting. Any backlog could hide an
+    // earlier completion, so abandon this attempt. After the last chunk
+    // leave all remaining frames for the finalizer.
+    if more_audio {
+        turn_driver().await;
+        if ready_frame(socket)?.is_some() {
+            return Err(fail(
+                "too many pending frames to verify the turn is still open".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// End the turn and read until the transcript is final.
-///
-/// `segments` carries whatever already arrived during the hold; this only
-/// appends the tail. `budget` says how long the server may stay silent
-/// ([`Finalize::STREAM`] for a streamed turn, [`Finalize::REPLAY`] for a
-/// replay with the whole clip still to do) and whether a turn that never
-/// produced a word is an empty transcript rather than a timeout.
-pub async fn finish(
+/// End the turn and read until the transcript is final. The budget bounds
+/// both the wait between frames and the total wait after sending the input.
+pub(super) async fn finish(
     socket: &mut Socket,
     mode: TranscribeMode,
-    mut segments: Vec<String>,
+    mut turn: Turn,
     budget: Finalize,
 ) -> Result<String, SttError> {
-    let per_frame_ms = budget.per_frame_ms;
-    let total_ms = budget.total_ms;
-    // Close the turn by hand. `activityEnd` is the signal that matters:
-    // with automatic activity detection disabled, it is the only documented
-    // way to tell the server speech has ended, and `audioStreamEnd` alone
-    // is defined for the automatic-VAD case and leaves the turn open. This
-    // pair is what was verified against the real API.
+    if turn.complete {
+        return turn.collected(mode, budget);
+    }
+    // With automatic activity detection disabled, audioStreamEnd on its own
+    // leaves the turn open. The real API needs activityEnd first.
     send_json(socket, activity_end_message(), "activityEnd").await?;
     send_json(socket, audio_stream_end_message(), "audioStreamEnd").await?;
 
     let mut frames = 0u32;
-    let mut interims = 0u32;
     let started = Instant::now();
-    let total = Duration::from_millis(total_ms);
-    let per_frame = Duration::from_millis(per_frame_ms);
-    loop {
-        // Whichever bound is closer. Without the total, every arriving
-        // frame renews the per-frame budget and the loop never has to end.
-        let remaining = match total.checked_sub(started.elapsed()) {
-            Some(left) if !left.is_zero() => left.min(per_frame),
-            _ => {
-                if budget.quiet_is_empty && interims == 0 && segments.is_empty() {
-                    return Ok(quiet(socket, frames).await);
-                }
-                log::warn!(
-                    "gemini live finalise hit its {total_ms} ms ceiling: \
-                     {frames} frames seen, {interims} interim, {} final",
-                    segments.len()
-                );
-                return Err(SttError::Stalled {
-                    provider: "gemini-live".to_string(),
-                    waited_ms: total_ms,
-                });
-            }
+    let total = Duration::from_millis(budget.total_ms);
+    let per_frame = Duration::from_millis(budget.per_frame_ms);
+    while !turn.complete {
+        let left = total.saturating_sub(started.elapsed());
+        let (remaining, waited_ms) = if left < per_frame {
+            (left, budget.total_ms)
+        } else {
+            (per_frame, budget.per_frame_ms)
         };
-        let frame = tokio::time::timeout(remaining, socket.next()).await;
-        if frame.is_err() && budget.quiet_is_empty && interims == 0 && segments.is_empty() {
-            return Ok(quiet(socket, frames).await);
-        }
-        let frame = frame.map_err(|_| {
-            // A bare timeout cannot distinguish "the server never
-            // heard us" from "it is still thinking"; the counts can.
-            // The mode is in the line because SMART has a failure of
-            // its own with exactly this shape (see TranscribeMode).
-            log::warn!(
-                "gemini live finalise timed out after {per_frame_ms} ms ({} mode): \
-                     {frames} frames seen, {interims} interim, {} final",
-                mode.wire(),
-                segments.len()
-            );
-            SttError::Stalled {
-                provider: "gemini-live".to_string(),
-                waited_ms: per_frame_ms,
+        // A ready frame can beat a zero-duration timeout, so stop explicitly
+        // at the total ceiling even if frames are arriving continuously.
+        let received = if remaining.is_zero() {
+            None
+        } else {
+            tokio::time::timeout(remaining, socket.next()).await.ok()
+        };
+        let Some(frame) = received else {
+            if turn.quiet(budget) {
+                log::debug!("gemini live: no speech in the clip ({frames} frames seen)");
+                break;
             }
-        })?;
+            log::warn!(
+                "gemini live finalise stalled after {waited_ms} ms ({} mode): \
+                 {frames} frames seen during finalise, {} interim, {} final across the turn",
+                mode.wire(),
+                turn.interims,
+                turn.segments.len()
+            );
+            return Err(SttError::Stalled {
+                provider: "gemini-live".to_string(),
+                waited_ms,
+            });
+        };
         let Some(frame) = frame else {
             return Err(fail("the session ended before turn completion".into()));
         };
-        let frame = frame.map_err(|e| socket_error("socket read failed", &e))?;
         frames += 1;
-        if let Some(body) = frame_json(&frame) {
-            if let Ok(v) = serde_json::from_str::<Value>(&body) {
-                let inner = v.get("serverContent").map(top_keys).unwrap_or_default();
-                log::debug!("gemini live frame {frames}: {:?} / {inner:?}", top_keys(&v));
-            }
-            match absorb(&body, &mut segments)? {
-                ServerEvent::TurnComplete => break,
-                ServerEvent::Interim => interims += 1,
-                ServerEvent::Final(_) | ServerEvent::SetupComplete | ServerEvent::Other => {}
-            }
-            continue;
-        }
-        if let Message::Close(frame) = frame {
-            // Even a normal socket close does not prove that the whole
-            // recording was transcribed. Fail so the preserved clip can
-            // replay; never expose the server's free-form close reason.
-            return Err(fail(match frame {
-                Some(frame) => format!(
-                    "the session closed before turn completion (WebSocket close code {})",
-                    u16::from(frame.code)
-                ),
-                None => "the session closed before turn completion".into(),
-            }));
-        }
+        turn.read(frame.map_err(|e| socket_error("socket read failed", &e))?)?;
     }
-    // Bounded like every other write: a close handshake to a peer that has
-    // stopped reading must not outlive the dictation it belongs to.
+    // A close handshake to a peer that has stopped reading must not outlive
+    // the dictation it belongs to.
     let _ = tokio::time::timeout(Duration::from_millis(SEND_TIMEOUT_MS), socket.close(None)).await;
-
-    if budget.quiet_is_empty && segments.is_empty() {
-        return Ok(String::new());
-    }
-    collected(mode, &segments)
-}
-
-/// The server heard nothing it would transcribe: close the socket (bounded,
-/// like every write) and report an empty transcript.
-async fn quiet(socket: &mut Socket, frames: u32) -> String {
-    log::debug!("gemini live: no speech in the clip ({frames} frames seen); empty transcript");
-    let _ = tokio::time::timeout(Duration::from_millis(SEND_TIMEOUT_MS), socket.close(None)).await;
-    String::new()
-}
-
-/// The finished transcript, or the error for a session that produced none.
-pub fn collected(mode: TranscribeMode, segments: &[String]) -> Result<String, SttError> {
-    let text = join_segments(segments);
-    if text.is_empty() {
-        return Err(fail(format!(
-            "session ended with no finalised transcript ({} mode)",
-            mode.wire()
-        )));
-    }
-    Ok(text)
+    turn.collected(mode, budget)
 }
 
 /// One complete session from a finished clip: the non-streaming path, used
@@ -303,12 +336,7 @@ pub async fn run(
     budget: Finalize,
 ) -> Result<String, SttError> {
     let mut socket = connect(url, setup).await?;
-    let mut segments = Vec::new();
-    // Replayed far faster than real time, so the server usually says
-    // nothing until the turn is closed -- but when it does speak early,
-    // that text is the transcript and must not be dropped.
-    if send_audio(&mut socket, &pcm, &mut segments).await? {
-        return collected(mode, &segments);
-    }
-    finish(&mut socket, mode, segments, budget).await
+    let mut turn = Turn::default();
+    send_audio(&mut socket, &pcm, &mut turn).await?;
+    finish(&mut socket, mode, turn, budget).await
 }

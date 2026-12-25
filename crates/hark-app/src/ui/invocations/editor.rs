@@ -70,6 +70,27 @@ impl Draft {
         }
     }
 
+    /// A draft survives navigation. The test panel's probe is never saved.
+    pub(super) fn has_unsaved_edits(&self, entries: &[Invocation]) -> bool {
+        if !self.new_alias.trim().is_empty() {
+            return true;
+        }
+        match self.index {
+            Some(index) => entries.get(index).is_none_or(|entry| {
+                self.phrase != entry.phrase
+                    || self.aliases != entry.aliases
+                    || self.expansion != entry.expansion
+                    || self.scope != entry.scope
+            }),
+            None => {
+                !self.phrase.is_empty()
+                    || !self.aliases.is_empty()
+                    || !self.expansion.is_empty()
+                    || self.scope != Scope::Utterance
+            }
+        }
+    }
+
     pub fn show(&mut self, ui: &mut Ui, entries: &[Invocation]) -> Outcome {
         let mut outcome = Outcome::Open;
 
@@ -322,6 +343,36 @@ mod tests {
         let mut d = Draft::new_entry();
         d.phrase = phrase.to_string();
         d
+    }
+
+    #[test]
+    fn restart_waits_for_invocation_edits_but_not_a_test_probe() {
+        let mut saved = hark_config::Invocations {
+            entries: vec![entry("access granted")],
+        };
+        let mut page = super::super::InvocationsPage::new();
+        let mut new = Draft::new_entry();
+        new.probe = "just testing".into();
+        assert!(!new.has_unsaved_edits(&saved.entries));
+        new.expansion = "unfinished".into();
+        page.draft = Some(new);
+        assert!(page.has_unsaved_edits(&saved));
+        page.apply_outcome(&mut saved.entries, Outcome::Cancelled);
+        assert!(!page.has_unsaved_edits(&saved));
+
+        let mut existing = Draft::existing(0, &saved.entries[0]);
+        assert!(!existing.has_unsaved_edits(&saved.entries));
+        existing.new_alias = "another phrase".into();
+        assert!(existing.has_unsaved_edits(&saved.entries));
+        existing.new_alias.clear();
+        existing.scope = Scope::Anywhere;
+        assert!(existing.has_unsaved_edits(&saved.entries));
+        existing.scope = Scope::Utterance;
+        assert!(!existing.has_unsaved_edits(&saved.entries));
+        page.set_notice(Some("Save failed".into()));
+        assert!(page.has_unsaved_edits(&saved));
+        page.set_notice(None);
+        assert!(!page.has_unsaved_edits(&saved));
     }
 
     #[test]

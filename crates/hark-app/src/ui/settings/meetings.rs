@@ -4,15 +4,15 @@
 
 use super::keys::{KeyChange, KeySection};
 use crate::meeting::MeetingController;
-use crate::storage::meetings::{stored_audio, MeetingCmd};
-use crate::storage::{StorageCmd, StorageHandle};
+use crate::storage::StorageHandle;
 use crate::theme;
 use crate::ui::widgets;
 use egui::{RichText, Ui};
 use hark_config::{AutoDetect, FinalPass, Settings, SystemSource};
+use hark_meeting::detect;
 use hark_meeting::speakers::NAME_MAX_CHARS;
-use hark_meeting::storage::MB;
-use hark_meeting::{detect, plan_eviction, storage_fs, StoredAudio};
+
+mod recordings;
 
 pub struct MeetingsSettings {
     deepgram: KeySection,
@@ -20,9 +20,7 @@ pub struct MeetingsSettings {
     /// One app id per line, mirrored into `detect_apps`.
     apps: String,
     toggle_key: String,
-    /// On-disk usage, re-measured when the database changes.
-    usage: Option<(u64, Vec<StoredAudio>)>,
-    confirm: Option<widgets::Confirm>,
+    recordings: recordings::Recordings,
 }
 
 impl MeetingsSettings {
@@ -35,8 +33,7 @@ impl MeetingsSettings {
             gemini: KeySection::new("meetings-gemini", "gemini"),
             apps: apps_text(settings),
             toggle_key: settings.meeting.toggle_key.clone().unwrap_or_default(),
-            usage: None,
-            confirm: None,
+            recordings: recordings::Recordings::default(),
         }
     }
 
@@ -68,7 +65,9 @@ impl MeetingsSettings {
         ui.add_space(theme::SECTION_GAP);
         let change = theme::card(ui, |ui| self.speakers(ui, draft, saved)).inner;
         ui.add_space(theme::SECTION_GAP);
-        theme::card(ui, |ui| self.storage(ui, draft, saved, meetings, storage));
+        theme::card(ui, |ui| {
+            self.recordings.show(ui, draft, saved, meetings, storage)
+        });
         change
     }
 
@@ -121,10 +120,16 @@ impl MeetingsSettings {
             "Write notes and guess speaker names after the call (sends the transcript to your \
              text provider)",
         );
-        ui.checkbox(
-            &mut m.consent_reminder,
-            "Remind me that others may need to consent",
-        );
+        let mut remind = m.consent_reminder && !m.consent_acknowledged;
+        if ui
+            .checkbox(
+                &mut remind,
+                "Show the recording consent reminder on the Meetings page",
+            )
+            .changed()
+        {
+            set_consent_reminder(m, remind);
+        }
         ui.add_space(theme::GAP);
         ui.label(RichText::new("Microphone").strong());
         // Only Windows can see which mic a call app records from.
@@ -173,13 +178,28 @@ impl MeetingsSettings {
             );
         }
         ui.label(RichText::new("Other people's audio").strong());
-        ui.radio_value(&mut m.system_source, SystemSource::App, "Only the meeting app's audio")
-            .on_hover_text("A detected meeting records just that app. A meeting you start yourself records everything except Hark.");
+        ui.radio_value(
+            &mut m.system_source,
+            SystemSource::App,
+            "Prefer the detected meeting app's audio",
+        );
         ui.radio_value(
             &mut m.system_source,
             SystemSource::All,
-            "Everything playing, except Hark",
+            "Prefer all playback except Hark",
         );
+        ui.label(
+            RichText::new(
+                "Manual starts and calls where Hark can't find the app can record other apps too.",
+            )
+            .small()
+            .weak(),
+        );
+        if cfg!(windows) {
+            widgets::small_warning(ui, "When a call app is playing audio, either setting can record everything on that output device, including other apps and notifications.");
+        } else if cfg!(target_os = "linux") {
+            widgets::small_warning(ui, "If the app has no playback stream when recording starts, Hark can record everything on the default output.");
+        }
     }
 
     fn detection(&mut self, ui: &mut Ui, draft: &mut Settings) {
@@ -200,8 +220,8 @@ impl MeetingsSettings {
         ui.horizontal(|ui| {
             ui.label("Stop after the call has released the mic for");
             ui.add(
-                egui::DragValue::new(&mut m.auto_stop_after_s)
-                    .range(0..=3600)
+                super::preferences::count_editor(&mut m.auto_stop_after_s, 0, 3600)
+                    .clamp_existing_to_range(false)
                     .suffix(" s"),
             );
         });
@@ -298,136 +318,12 @@ impl MeetingsSettings {
             None
         }
     }
-
-    fn storage(
-        &mut self,
-        ui: &mut Ui,
-        draft: &mut Settings,
-        saved: &Settings,
-        meetings: &MeetingController,
-        storage: Option<&StorageHandle>,
-    ) {
-        ui.label(RichText::new("Recordings").text_style(theme::subheading()));
-        let Some(storage) = storage else {
-            ui.label(RichText::new("The local database is unavailable.").weak());
-            return;
-        };
-        self.refresh_usage(storage);
-        let recordings = self
-            .usage
-            .as_ref()
-            .map(|(_, r)| r.as_slice())
-            .unwrap_or(&[]);
-        let used: u64 = recordings.iter().map(|r| r.bytes).sum();
-        ui.label(format!(
-            "{} of {} used by {} recordings",
-            gb(used),
-            gb(draft.meeting.audio_cap_bytes()),
-            recordings.len()
-        ));
-        ui.horizontal(|ui| {
-            ui.label("Keep up to");
-            let mut cap_gb = draft.meeting.audio_cap_mb as f64 / 1024.0;
-            if ui
-                .add(
-                    egui::DragValue::new(&mut cap_gb)
-                        .range(0.0..=1024.0)
-                        .speed(0.25)
-                        .max_decimals(1)
-                        .suffix(" GB"),
-                )
-                .changed()
-            {
-                draft.meeting.audio_cap_mb = (cap_gb * 1024.0).round() as u32;
-            }
-        });
-        ui.label(
-            RichText::new(
-                "When full, the oldest meetings' audio is deleted to make room. Transcripts and \
-                 notes are never deleted. 0 = don't keep audio after the notes are written.",
-            )
-            .small()
-            .weak(),
-        );
-        ui.checkbox(
-            &mut draft.meeting.compress_audio,
-            "Compress kept recordings (about 29 MB per hour)",
-        );
-
-        // Lowering the cap deletes audio; say exactly what, before Save does it.
-        if draft.meeting.audio_cap_mb < saved.meeting.audio_cap_mb {
-            let protected = meetings.protected_ids();
-            let protected: Vec<&str> = protected.iter().map(String::as_str).collect();
-            let plan = plan_eviction(recordings, draft.meeting.audio_cap_bytes(), &protected);
-            if !plan.evict.is_empty() {
-                ui.label(
-                    RichText::new(format!(
-                        "Saving removes audio from your {} oldest meeting{}. Transcripts stay.",
-                        plan.evict.len(),
-                        if plan.evict.len() == 1 { "" } else { "s" }
-                    ))
-                    .color(theme::warning(ui.visuals())),
-                );
-            }
-        }
-
-        ui.add_space(theme::GAP);
-        ui.horizontal(|ui| {
-            if ui.button("Open folder").clicked() {
-                crate::ui::meetings::open_meetings_folder();
-            }
-            if ui
-                .add_enabled(!recordings.is_empty(), egui::Button::new("Delete all meeting audio"))
-                .clicked()
-            {
-                self.confirm = Some(widgets::Confirm::new(
-                    "Delete all meeting audio?",
-                    "Every recording's audio is removed from this device. Transcripts and notes stay.",
-                    "Delete audio",
-                ));
-            }
-        });
-        if let Some(confirm) = &mut self.confirm {
-            match confirm.show(ui, "meetings-delete-audio") {
-                Some(true) => {
-                    storage.send(StorageCmd::Meeting(MeetingCmd::DeleteAllAudio {
-                        protected: meetings.protected_ids(),
-                    }));
-                    self.confirm = None;
-                }
-                Some(false) => self.confirm = None,
-                None => {}
-            }
-        }
-    }
-
-    fn refresh_usage(&mut self, storage: &StorageHandle) {
-        let generation = storage.generation();
-        if self.usage.as_ref().is_some_and(|(g, _)| *g == generation) {
-            return;
-        }
-        let recordings = measure(storage).unwrap_or_default();
-        self.usage = Some((generation, recordings));
-    }
 }
 
-/// Audio on disk per known meeting (plan §4.9 rule 1: from the filesystem).
-fn measure(storage: &StorageHandle) -> Option<Vec<StoredAudio>> {
-    let dir = hark_config::default_data_dir()?.join("meetings");
-    let index = storage.reader().meeting_audio_index().ok()?;
-    let known: Vec<&str> = index.iter().map(|(id, _)| id.as_str()).collect();
-    let usage = storage_fs::scan(&dir, &known).ok()?;
-    Some(stored_audio(usage, &index))
-}
-
-fn gb(bytes: u64) -> String {
-    let gb = bytes as f64 / (1024.0 * MB as f64);
-    if gb >= 10.0 {
-        format!("{gb:.0} GB")
-    } else if gb >= 1.0 {
-        format!("{gb:.1} GB")
-    } else {
-        format!("{} MB", bytes / MB)
+fn set_consent_reminder(meeting: &mut hark_config::Meeting, show: bool) {
+    meeting.consent_reminder = show;
+    if show {
+        meeting.consent_acknowledged = false;
     }
 }
 
@@ -464,9 +360,46 @@ mod tests {
     }
 
     #[test]
-    fn sizes_read_naturally() {
-        assert_eq!(gb(500 * MB), "500 MB");
-        assert_eq!(gb(5 * 1024 * MB), "5.0 GB");
-        assert_eq!(gb(20 * 1024 * MB), "20 GB");
+    fn showing_the_consent_reminder_again_rearms_a_dismissed_notice() {
+        let mut meeting = hark_config::Meeting {
+            consent_acknowledged: true,
+            ..Default::default()
+        };
+        set_consent_reminder(&mut meeting, false);
+        assert!(!meeting.consent_reminder);
+        set_consent_reminder(&mut meeting, true);
+        assert!(meeting.consent_reminder && !meeting.consent_acknowledged);
+    }
+
+    #[test]
+    fn viewing_detection_settings_preserves_a_long_configured_auto_stop() {
+        use hark_keychain::KeyStatus;
+        let mut draft = Settings::default();
+        draft.meeting.auto_stop_after_s = 7200;
+        let mut panel = MeetingsSettings {
+            deepgram: KeySection::with_status("meetings-deepgram", "deepgram", KeyStatus::Missing),
+            gemini: KeySection::with_status("meetings-gemini", "gemini", KeyStatus::Missing),
+            apps: apps_text(&draft),
+            toggle_key: String::new(),
+            recordings: recordings::Recordings::default(),
+        };
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for frame in 0..8 {
+            let mut input = egui::RawInput::default();
+            if frame > 0 {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            ctx.run_ui(input, |ui| panel.detection(ui, &mut draft))
+                .textures_delta
+                .clear();
+            assert_eq!(draft.meeting.auto_stop_after_s, 7200, "frame {frame}");
+        }
     }
 }

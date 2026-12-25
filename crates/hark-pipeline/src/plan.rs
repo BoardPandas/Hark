@@ -188,7 +188,7 @@ pub(crate) fn build_local(settings: &Settings) -> Option<local::LocalPlan> {
     }
     if !hark_local_stt::LocalEngine::is_available() {
         log::warn!(
-            "local STT is set to {} but this build has no on-device engine; using cloud only",
+            "local STT is set to {} but this build has no on-device engine",
             cfg.mode.label()
         );
         return None;

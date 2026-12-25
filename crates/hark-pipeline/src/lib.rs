@@ -23,6 +23,8 @@ mod worker;
 
 pub use events::{DictationRecord, FailStage, PipelineEvent};
 pub use hark_audio::LevelMeter;
+#[cfg(target_os = "linux")]
+pub use hark_inject::release_x11_clipboard;
 pub use input::DictationInput;
 pub use plan::cleanup_config;
 pub use retry::should_retry;
@@ -82,6 +84,7 @@ pub struct PipelineHandle {
     /// True exactly while a dictation is capturing audio.
     recording: Arc<AtomicBool>,
     control: Arc<lifecycle::RunControl>,
+    last_text: lifecycle::LastText,
     /// Recovery requests onto the worker's input channel. Taken and dropped
     /// first in `Drop`: while this sender lives the worker's `recv` cannot
     /// disconnect, and the join below would wait out its whole grace.
@@ -107,7 +110,36 @@ impl PipelineHandle {
     /// Forget the cached last dictation text (for example after clearing
     /// History).
     pub fn clear_last_text(&self) {
+        // A restart can cancel the worker before it reads the command.
+        self.last_text.set(None);
         self.send_command(input::WorkerInput::ClearLastText);
+    }
+
+    /// Stop with the same bounded wait as Drop, then return the paste-last
+    /// slot without depending on the UI event pump having caught up.
+    pub fn stop_and_last_text(self) -> Option<String> {
+        let last_text = self.last_text.clone();
+        drop(self);
+        last_text.get()
+    }
+
+    /// Includes an admitted hold or clipboard transaction whose UI events
+    /// have yet to arrive. Used to defer an update restart.
+    pub fn has_active_cycle(&self) -> bool {
+        self.control.has_active_cycle()
+    }
+
+    /// Whether the worker is preserving a failed dictation for recovery.
+    pub fn has_held_clip(&self) -> bool {
+        self.control.has_held_clip()
+    }
+
+    /// Reserve an idle run for immediate replacement. A successful call
+    /// cancels the run and closes admission. Drop the handle after success.
+    /// An admitted cycle or a clip still available for retry prevents this.
+    #[must_use]
+    pub fn try_retire_if_idle(&self) -> bool {
+        self.control.try_retire_if_idle()
     }
 
     fn send_command(&self, command: input::WorkerInput) {
@@ -314,6 +346,8 @@ fn run_inner(
 
     let recording = Arc::new(AtomicBool::new(false));
     let control = Arc::new(lifecycle::RunControl::default());
+    let last_text = lifecycle::LastText::default();
+    last_text.set(initial_last_text.filter(|t| !t.is_empty()));
     let (ptt_rx, commands) = input::route(ptt_rx, consumer.reader(), control.clone())
         .map_err(|e| PipelineError::Config(format!("cannot start dictation input: {e}")))?;
     let w = worker::Worker {
@@ -341,7 +375,7 @@ fn run_inner(
         control: control.clone(),
         discontinuities,
         held: None,
-        last_text: initial_last_text.filter(|t| !t.is_empty()),
+        last_text: last_text.clone(),
     };
     let (done_tx, worker_done) = mpsc::channel();
     let worker = std::thread::Builder::new()
@@ -360,6 +394,7 @@ fn run_inner(
         level,
         recording,
         control,
+        last_text,
         commands: Some(commands),
         _capture: capture,
     })

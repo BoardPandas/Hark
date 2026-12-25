@@ -30,7 +30,8 @@ graph TD
     Strategy -->|"Clipboard"| Safe{"Safe snapshot?"}
     Safe -->|"No"| Type
     Safe -->|"Yes"| Write["Set temporary text"]
-    Write -->|"Write failed"| Type
+    Write -->|"Write failed"| Rollback["Attempt rollback if cleared"]
+    Rollback --> Type
     Write -->|"Success"| Read{"Text verified?"}
     Read -->|"No"| Guard["Check before restoring"]
     Guard --> Type
@@ -39,7 +40,7 @@ graph TD
     Wait --> Restore["Check before restoring"]
 ```
 
-After a paste attempt, Hark waits even if the shortcut failed. The target may already have received the V keystroke, so a paste error never triggers a second insertion by typing ([clipboard.rs:40-48](../../crates/hark-inject/src/clipboard.rs#L40-L48), [clipboard.rs:247-265](../../crates/hark-inject/src/clipboard.rs#L247-L265)).
+If a Windows or macOS write fails after clearing the clipboard, Hark tries to put the saved contents back before typing ([clipboard.rs:158-177](../../crates/hark-inject/src/clipboard.rs#L158-L177)). After a paste attempt, Hark waits even if the shortcut failed. The target may already have received the V keystroke, so a paste error never triggers a second insertion by typing ([clipboard.rs:43-51](../../crates/hark-inject/src/clipboard.rs#L43-L51), [clipboard.rs:280-291](../../crates/hark-inject/src/clipboard.rs#L280-L291)).
 <!-- END:AUTOGEN hark_10_text_injection_overview -->
 
 ---
@@ -47,29 +48,29 @@ After a paste attempt, Hark waits even if the shortcut failed. The target may al
 <!-- BEGIN:AUTOGEN hark_10_text_injection_clipboard -->
 ## Clipboard Strategy
 
-Hark snapshots the clipboard, writes the transcript and reads it back before sending the paste chord. After a successful write, a guard checks whether it can restore the snapshot or clear a previously empty clipboard, including on early returns and unwinding ([clipboard.rs:220-265](../../crates/hark-inject/src/clipboard.rs#L220-L265), [clipboard.rs:155-192](../../crates/hark-inject/src/clipboard.rs#L155-L192)).
+Hark snapshots the clipboard, writes the transcript and verifies the text before sending the paste chord. A guard restores the snapshot or clears an originally empty clipboard, including after a verification error or during unwinding ([clipboard.rs:179-216](../../crates/hark-inject/src/clipboard.rs#L179-L216), [clipboard.rs:244-291](../../crates/hark-inject/src/clipboard.rs#L244-L291)).
 
 ### Linux image and ownership checks
 
-**A copied image stays with its original owner.** Hark inspects the advertised formats without downloading the image. Any `image/*`, `PIXMAP` or `BITMAP` target triggers typing, even if the same selection offers text, HTML or a file list. An offer with no supported representation also triggers typing ([offer.rs:23-42](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L23-L42), [offer.rs:215-240](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L215-L240)).
+**A copied image stays with its original owner.** Hark inspects advertised formats without downloading the image. Any `image/*`, `PIXMAP` or `BITMAP` target triggers typing, even alongside text. An offer with no supported format also triggers typing ([offer.rs:28-52](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L28-L52), [clipboard_arboard.rs:66-80](../../crates/hark-inject/src/clipboard_arboard.rs#L66-L80)).
 
-1. **Check the session.** When `WAYLAND_DISPLAY` is set, each inspection requires the same single Wayland seat at version 2 or newer. This matters because the backend reads one seat but can write or clear every seat. Only a missing data-control protocol permits X11 fallback ([offer.rs:53-78](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L53-L78), [offer.rs:94-116](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L94-L116)).
-2. **Inspect the selection.** Hark queries Wayland MIME types or reads the X11 selection owner and requests `TARGETS`. X11 allows 100 ms for notification and rejects lists exceeding 256 atoms. Only an explicit empty Wayland clipboard or absent X11 owner counts as empty. Inspection errors abort the clipboard path ([offer.rs:94-124](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L94-L124), [offer.rs:143-180](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L143-L180)).
-3. **Check again before writing.** Hark saves a nonempty file list, HTML with optional alternative text, or plain text. If none can be read, the offer is uncapturable. A change to the format set or X11 owner while reading cancels the write ([clipboard_arboard.rs:58-109](../../crates/hark-inject/src/clipboard_arboard.rs#L58-L109)).
-4. **Verify before pasting and restoring.** Both reads require the dictated text and a plain-text offer. Only `TARGETS` and `SAVE_TARGETS` may accompany the plain-text formats. Hark compares the restore offer with the one seen at verification, including the X11 owner. Different or unreadable content skips both restoration and clearing. Linux restores request exclusion from clipboard history ([offer.rs:44-50](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L44-L50), [clipboard_arboard.rs:111-149](../../crates/hark-inject/src/clipboard_arboard.rs#L111-L149), [clipboard.rs:166-191](../../crates/hark-inject/src/clipboard.rs#L166-L191)).
+| Clipboard | What Hark saves | How Hark restores it |
+|---|---|---|
+| X11 | Hark allows 100 ms for the owner's notification and rejects truncated lists of more than 256 targets. It rechecks the owner after reading `TARGETS`, then saves a nonempty file list, HTML with optional alternative text, or plain text ([offer.rs:154-219](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L154-L219), [clipboard_arboard.rs:82-109](../../crates/hark-inject/src/clipboard_arboard.rs#L82-L109)). | Hark requests exclusion from history and keeps an arboard handle alive after injection so the restored selection stays available while Hark runs ([clipboard_arboard.rs:159-184](../../crates/hark-inject/src/clipboard_arboard.rs#L159-L184)). |
+| Wayland data control | Hark saves the original bytes of **every supported** plain-text, HTML and URI-list format. The snapshot pipe reads share a 500 ms deadline and a 64 MiB budget. A stalled, failed or oversized transfer cancels the snapshot. Verification and restore checks each use a fresh deadline for the pipe read ([wayland.rs:14-38](../../crates/hark-inject/src/clipboard_arboard/wayland.rs#L14-L38), [wayland.rs:65-97](../../crates/hark-inject/src/clipboard_arboard/wayland.rs#L65-L97), [wayland.rs:117-124](../../crates/hark-inject/src/clipboard_arboard/wayland.rs#L117-L124), [clipboard.rs:18-25](../../crates/hark-inject/src/clipboard.rs#L18-L25)). | Hark republishes the saved formats together, marks the copy sensitive and disables extra text aliases ([wayland.rs:126-141](../../crates/hark-inject/src/clipboard_arboard/wayland.rs#L126-L141)). |
 
-Wayland supplies no owner ID. A later copy with identical text and formats can look unchanged there. The checks and the write are separate operations, so another copy can race the write ([offer.rs:16-21](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L16-L21), [clipboard_arboard.rs:100-125](../../crates/hark-inject/src/clipboard_arboard.rs#L100-L125)).
+With `WAYLAND_DISPLAY` set, each inspection requires the same single seat at version 2 or newer. Only a missing data-control protocol permits X11 fallback. Hark rejects a backend change mid-paste. An explicit empty Wayland clipboard or absent X11 owner counts as empty ([offer.rs:68-108](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L68-L108), [offer.rs:125-160](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L125-L160)).
+
+Before writing, Hark rechecks the formats and any X11 owner. Before pasting and restoring it requires matching text and a plain-text offer. Wayland has no owner ID, so Hark adds a temporary MIME tag and requires it on read-back. An ordinary copy of the same words lacks that tag. A copy preserving the tag and all formats can still look identical, and a copy can race a write ([clipboard_arboard.rs:112-153](../../crates/hark-inject/src/clipboard_arboard.rs#L112-L153), [offer.rs:16-26](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L16-L26), [offer.rs:54-65](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L54-L65), [wayland.rs:99-124](../../crates/hark-inject/src/clipboard_arboard/wayland.rs#L99-L124)).
 
 ### Windows and macOS
 
-Both native backends have a 64 MiB snapshot budget. They can skip individual representations that cannot be read or do not fit ([clipboard.rs:18-22](../../crates/hark-inject/src/clipboard.rs#L18-L22)).
+Both native backends can skip unreadable representations or ones that exceed the 64 MiB snapshot budget ([clipboard.rs:18-25](../../crates/hark-inject/src/clipboard.rs#L18-L25), [clipboard_win.rs:377-400](../../crates/hark-inject/src/clipboard_win.rs#L377-L400), [clipboard_mac.rs:128-165](../../crates/hark-inject/src/clipboard_mac.rs#L128-L165)).
 
-- **Windows** prioritizes text, images, file lists, HTML and RTF among safe `HGLOBAL` formats and restores captured formats in their original order. GDI handles and OLE internals are skipped. Dictated text remains eligible for Win+V history. Restores request exclusion from history and cloud sync ([clipboard_win.rs:32-84](../../crates/hark-inject/src/clipboard_win.rs#L32-L84), [clipboard_win.rs:289-361](../../crates/hark-inject/src/clipboard_win.rs#L289-L361), [clipboard_win.rs:396-422](../../crates/hark-inject/src/clipboard_win.rs#L396-L422)).
-- **macOS** copies eligible representations of each pasteboard item, skips transient markers and file promises, and tags the first restored item with `org.nspasteboard.TransientType` ([clipboard_mac.rs:9-21](../../crates/hark-inject/src/clipboard_mac.rs#L9-L21), [clipboard_mac.rs:58-102](../../crates/hark-inject/src/clipboard_mac.rs#L58-L102), [clipboard_mac.rs:138-177](../../crates/hark-inject/src/clipboard_mac.rs#L138-L177)).
+- **Windows** leaves the entire selection alone if it advertises `ExcludeClipboardContentFromMonitorProcessing` or `Clipboard Viewer Ignore`. Otherwise Hark prioritizes text, images, files, HTML and RTF, skips unsafe handles and OLE internals, and restores captured formats in source order. Dictation stays eligible for Win+V. Restores request exclusion from history and cloud sync ([clipboard_win.rs:34-99](../../crates/hark-inject/src/clipboard_win.rs#L34-L99), [clipboard_win.rs:345-424](../../crates/hark-inject/src/clipboard_win.rs#L345-L424)).
+- **macOS** requires a usable representation of every item. A file promise alone, even alongside another readable item, forces typing. Hark prepares all items and tags the first one transient before clearing the pasteboard ([clipboard_mac.rs:10-39](../../crates/hark-inject/src/clipboard_mac.rs#L10-L39), [clipboard_mac.rs:69-98](../../crates/hark-inject/src/clipboard_mac.rs#L69-L98), [clipboard_mac.rs:234-259](../../crates/hark-inject/src/clipboard_mac.rs#L234-L259)).
 
-An unchanged Windows sequence number or macOS change count permits restoration. When the token changes or is unavailable, the guard requires a matching text read. Windows format synthesis can advance the sequence while the dictated text is still present ([clipboard.rs:166-187](../../crates/hark-inject/src/clipboard.rs#L166-L187), [clipboard_win.rs:355-394](../../crates/hark-inject/src/clipboard_win.rs#L355-L394), [clipboard_mac.rs:104-136](../../crates/hark-inject/src/clipboard_mac.rs#L104-L136)).
-
-Sources: [clipboard.rs:155-192](../../crates/hark-inject/src/clipboard.rs#L155-L192), [offer.rs:16-180](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L16-L180), [clipboard_arboard.rs:54-149](../../crates/hark-inject/src/clipboard_arboard.rs#L54-L149), [clipboard_win.rs:289-424](../../crates/hark-inject/src/clipboard_win.rs#L289-L424), [clipboard_mac.rs:58-177](../../crates/hark-inject/src/clipboard_mac.rs#L58-L177)
+If the temporary write fails after clearing, Windows attempts rollback under the same lock. macOS first checks the count returned by the clear to avoid overwriting a newer copy. After a successful write, the restore guard accepts an unchanged sequence or change count. Otherwise it requires a matching text read, since Windows format synthesis can advance the sequence ([clipboard_win.rs:403-424](../../crates/hark-inject/src/clipboard_win.rs#L403-L424), [clipboard_mac.rs:100-121](../../crates/hark-inject/src/clipboard_mac.rs#L100-L121), [clipboard_mac.rs:167-192](../../crates/hark-inject/src/clipboard_mac.rs#L167-L192), [clipboard.rs:190-215](../../crates/hark-inject/src/clipboard.rs#L190-L215)).
 <!-- END:AUTOGEN hark_10_text_injection_clipboard -->
 
 ---
@@ -77,7 +78,7 @@ Sources: [clipboard.rs:155-192](../../crates/hark-inject/src/clipboard.rs#L155-L
 <!-- BEGIN:AUTOGEN hark_10_text_injection_keys -->
 ## Keystroke Fallback
 
-Hark chooses key synthesis independently of the clipboard protocol. Both paste implementations attempt to release the modifier even if sending V fails ([keys.rs:46-83](../../crates/hark-inject/src/keys.rs#L46-L83), [uinput_linux.rs:127-139](../../crates/hark-inject/src/uinput_linux.rs#L127-L139)).
+Hark chooses key synthesis independently of the clipboard protocol. Both Enigo dependency declarations pin version `=0.6.1` because the Windows hook relies on synthesized events carrying the injected flag ([Cargo.toml:10-14](../../crates/hark-inject/Cargo.toml#L10-L14), [Cargo.toml:45-50](../../crates/hark-inject/Cargo.toml#L45-L50), [hook_win.rs:299-320](../../crates/hark-hotkey/src/hook_win.rs#L299-L320)). Both paste implementations attempt to release the modifier even if sending V fails ([keys.rs:46-83](../../crates/hark-inject/src/keys.rs#L46-L83), [uinput_linux.rs:127-139](../../crates/hark-inject/src/uinput_linux.rs#L127-L139)).
 
 | Session | Paste and typing |
 |---|---|
@@ -87,7 +88,7 @@ Hark chooses key synthesis independently of the clipboard protocol. Both paste i
 
 **On Wayland, Hark checks the entire text before typing.** Both direct typing and clipboard fallback accept printable US-ASCII, tabs and line feeds. An unsupported character anywhere in the text fails the check before Hark opens the virtual keyboard or sends any keys. The error omits the character. A device failure during typing can still leave partial text ([lib.rs:77-86](../../crates/hark-inject/src/lib.rs#L77-L86), [keys.rs:87-93](../../crates/hark-inject/src/keys.rs#L87-L93), [uinput_linux.rs:141-172](../../crates/hark-inject/src/uinput_linux.rs#L141-L172)).
 
-For example, if an image on the clipboard forces typing and the dictation contains an em dash, Hark leaves the image in place and types nothing. The dictation worker sends `NotPasted` so you can recover the full text with **History → Copy text** ([offer.rs:23-42](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L23-L42), [worker.rs:638-647](../../crates/hark-pipeline/src/worker.rs#L638-L647), [recovery.rs:58-63](../../crates/hark-app/src/ui/history/recovery.rs#L58-L63), [recovery.rs:161-167](../../crates/hark-app/src/ui/history/recovery.rs#L161-L167)).
+For example, if an image on the clipboard forces typing and the dictation contains an em dash, Hark leaves the image in place and types nothing. The dictation worker sends `NotPasted` so you can recover the full text with **History → Copy text** ([offer.rs:41-52](../../crates/hark-inject/src/clipboard_arboard/offer.rs#L41-L52), [worker.rs:640-648](../../crates/hark-pipeline/src/worker.rs#L640-L648), [recovery.rs:60-65](../../crates/hark-app/src/ui/history/recovery.rs#L60-L65), [recovery.rs:172-179](../../crates/hark-app/src/ui/history/recovery.rs#L172-L179)).
 
 The shared keyboard becomes available after a 250 ms startup delay. A mutex keeps injections from interleaving. The hotkey listener skips devices whose names start with `Hark`, including `Hark Virtual Keyboard`, so these events cannot trigger another dictation ([uinput_linux.rs:30-49](../../crates/hark-inject/src/uinput_linux.rs#L30-L49), [uinput_linux.rs:97-116](../../crates/hark-inject/src/uinput_linux.rs#L97-L116), [hook_linux.rs:67-70](../../crates/hark-hotkey/src/hook_linux.rs#L67-L70), [hook_linux.rs:250-261](../../crates/hark-hotkey/src/hook_linux.rs#L250-L261)).
 <!-- END:AUTOGEN hark_10_text_injection_keys -->
@@ -108,7 +109,7 @@ The shared keyboard becomes available after a 250 ms startup delay. A mutex keep
 
 The public result distinguishes `InjectError::Typing(String)` from `InjectError::Clipboard(ClipboardError)`. The crate re-exports `ClipboardError` and, on Linux, `VIRTUAL_KEYBOARD_NAME` ([lib.rs:22-24](../../crates/hark-inject/src/lib.rs#L22-L24), [lib.rs:61-88](../../crates/hark-inject/src/lib.rs#L61-L88)).
 
-Sources: [lib.rs:40-88](../../crates/hark-inject/src/lib.rs#L40-L88), [clipboard.rs:80-106](../../crates/hark-inject/src/clipboard.rs#L80-L106), [clipboard.rs:229-265](../../crates/hark-inject/src/clipboard.rs#L229-L265)
+Sources: [lib.rs:40-88](../../crates/hark-inject/src/lib.rs#L40-L88), [clipboard.rs:83-109](../../crates/hark-inject/src/clipboard.rs#L83-L109), [clipboard.rs:251-291](../../crates/hark-inject/src/clipboard.rs#L251-L291)
 <!-- END:AUTOGEN hark_10_text_injection_api -->
 
 ---
@@ -116,15 +117,16 @@ Sources: [lib.rs:40-88](../../crates/hark-inject/src/lib.rs#L40-L88), [clipboard
 <!-- BEGIN:AUTOGEN hark_10_text_injection_edge -->
 ## Edge Cases
 
-The fallback decision depends on whether Hark has already attempted a paste ([clipboard.rs:24-48](../../crates/hark-inject/src/clipboard.rs#L24-L48), [lib.rs:77-87](../../crates/hark-inject/src/lib.rs#L77-L87)).
+The fallback decision depends on whether Hark has already attempted a paste ([clipboard.rs:27-51](../../crates/hark-inject/src/clipboard.rs#L27-L51), [lib.rs:77-87](../../crates/hark-inject/src/lib.rs#L77-L87)).
 
 | Case | Handling |
 |---|---|
-| `Busy`, `Backend` or `Uncapturable` during snapshot | Leave the selection alone and try typing ([clipboard.rs:227-235](../../crates/hark-inject/src/clipboard.rs#L227-L235)). |
-| `VerifyMismatch` or read error after writing | Skip paste, run the restoration guard, then try typing ([clipboard.rs:237-252](../../crates/hark-inject/src/clipboard.rs#L237-L252)). |
-| New copy during paste | Skip restoration or clearing if the guard detects a change. A tokenless clipboard needs a matching read even when the original was empty ([clipboard.rs:166-187](../../crates/hark-inject/src/clipboard.rs#L166-L187)). |
-| `Paste` error | Wait, check for restoration, and return the paste error ([clipboard.rs:257-265](../../crates/hark-inject/src/clipboard.rs#L257-L265)). |
-| Restore or clear fails | Log a warning and keep the original outcome ([clipboard.rs:184-191](../../crates/hark-inject/src/clipboard.rs#L184-L191)). |
+| `Busy`, `Backend` or `Uncapturable` during snapshot | Leave the selection alone and try typing ([clipboard.rs:251-259](../../crates/hark-inject/src/clipboard.rs#L251-L259)). |
+| Temporary write fails after a native clear | Attempt rollback if a snapshot exists. A rollback failure logs a warning and preserves the original error for typing fallback ([clipboard.rs:158-177](../../crates/hark-inject/src/clipboard.rs#L158-L177), [clipboard.rs:428-482](../../crates/hark-inject/src/clipboard.rs#L428-L482)). |
+| `VerifyMismatch` or read error after writing | Skip paste, run the restoration guard, then try typing ([clipboard.rs:265-278](../../crates/hark-inject/src/clipboard.rs#L265-L278)). |
+| New copy during paste | Skip restoration or clearing if the guard detects a change. A tokenless clipboard needs a matching read even when the original was empty ([clipboard.rs:190-211](../../crates/hark-inject/src/clipboard.rs#L190-L211)). |
+| `Paste` error | Wait, check for restoration, and return the paste error ([clipboard.rs:283-291](../../crates/hark-inject/src/clipboard.rs#L283-L291)). |
+| Restore or clear fails | Log a warning and keep the original outcome ([clipboard.rs:208-215](../../crates/hark-inject/src/clipboard.rs#L208-L215)). |
 <!-- END:AUTOGEN hark_10_text_injection_edge -->
 
 ---

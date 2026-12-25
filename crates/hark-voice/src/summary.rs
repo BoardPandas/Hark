@@ -15,7 +15,9 @@ use crate::error::{error_for_chat_status, json_error_detail};
 use crate::openai_compatible::{
     chat_completions_url, max_completion_tokens, parse_response, retry_after_secs,
 };
-use crate::speaker_refs::{jaccard, match_words, render_text, tokenize, SpeakerRefs};
+use crate::speaker_refs::{
+    jaccard, match_words, render_text, tokenize, SpeakerRefs, FROZEN_PREFIX,
+};
 use crate::{error_for_transport, CleanupError};
 use reqwest::blocking::Client;
 use std::time::Duration;
@@ -153,7 +155,8 @@ impl MeetingNotes {
     /// when an old ticked item matches it (word-set Jaccard >= 0.6, ignoring
     /// case, punctuation, tokens and the `strip` phrases, such as default
     /// labels). An old ticked item that matches nothing is appended, still
-    /// ticked: ticked work is never dropped.
+    /// ticked. Items carried from before a re-run keep their baked text
+    /// and owner even when the new roster reuses a default speaker label.
     pub fn carry_done_from(&mut self, old: &MeetingNotes, strip: &[&str]) {
         let new_words: Vec<_> = self
             .action_items
@@ -170,7 +173,20 @@ impl MeetingNotes {
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             match best {
                 Some((i, _)) => self.action_items[i].done = true,
-                None => self.action_items.push(item.clone()),
+                None => {
+                    let mut carried = item.clone();
+                    // A re-run can assign the old "Speaker 1" label to a
+                    // different person. Only fresh fields follow that roster.
+                    if old.speaker_refs == SpeakerRefs::Frozen
+                        && self.speaker_refs == SpeakerRefs::Tokens
+                    {
+                        carried.text.insert_str(0, FROZEN_PREFIX);
+                        if let Some(owner) = &mut carried.owner {
+                            owner.insert_str(0, FROZEN_PREFIX);
+                        }
+                    }
+                    self.action_items.push(carried);
+                }
             }
         }
     }
@@ -327,14 +343,20 @@ const ITEM_MAX_CHARS: usize = 2000;
 /// Cap in characters for `MeetingNotes::summary`.
 const SUMMARY_MAX_CHARS: usize = 8000;
 
-/// Truncate to at most `max_chars` Unicode scalar values. Never panics on
-/// multibyte text: `char_indices`/`chars` walk whole characters, so the cut
-/// point is always a valid byte boundary.
+/// Cap a tokenized field in Unicode scalar values. The only opening braces
+/// left by `tokenize` belong to `{{key}}`, so even a cut between the first
+/// two braces can be backed up to the start of that token.
 fn truncate_chars(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
+    let Some((end, _)) = s.char_indices().nth(max_chars) else {
         return s.to_string();
+    };
+    let prefix = &s[..end];
+    if let Some(open) = prefix.rfind('{') {
+        if !prefix[open..].contains("}}") {
+            return prefix[..open].trim_end_matches('{').trim_end().to_string();
+        }
     }
-    s.chars().take(max_chars).collect()
+    prefix.to_string()
 }
 
 /// Trim, truncate, and drop-if-empty a list of free-text items, then cap the
@@ -432,11 +454,25 @@ pub fn parse_notes(
     content: &str,
     labels: &[(String, String)],
 ) -> Result<MeetingNotes, SummaryError> {
-    let json_str = extract_json_object(content)?;
-    let raw: RawNotes = serde_json::from_str(json_str).map_err(|e| SummaryError::Provider {
-        provider: PARSE_ERROR_TAG.to_string(),
-        detail: json_error_detail("unexpected notes body", &e),
-    })?;
+    // Introductory prose can itself contain braced labels such as {Me}.
+    // Skip complete non-JSON fragments, never a malformed field in an
+    // otherwise valid notes object or an incomplete outer object.
+    let mut rest = content;
+    let raw = loop {
+        rest = rest.trim_start_matches(|c| c != '{');
+        let object = extract_json_object(rest)?;
+        rest = &rest[object.len()..];
+        match serde_json::from_str::<RawNotes>(object) {
+            Ok(raw) => break raw,
+            Err(e) if e.is_syntax() && rest.contains('{') => continue,
+            Err(e) => {
+                return Err(SummaryError::Provider {
+                    provider: PARSE_ERROR_TAG.to_string(),
+                    detail: json_error_detail("unexpected notes body", &e),
+                })
+            }
+        }
+    };
 
     let t = |text: &str| tokenize(text, labels);
     let summary = truncate_chars(t(&raw.summary).trim(), SUMMARY_MAX_CHARS);
@@ -522,4 +558,131 @@ pub fn summarize(
 
     let content = parse_response(&cfg.label, &body_text)?;
     parse_notes(&content, labels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::speaker_spans;
+
+    #[test]
+    fn carried_frozen_work_keeps_its_own_speakers_across_rewrites() {
+        let labels = [("Speaker 1".into(), "them:0".into())];
+        let old = parse_notes(
+            r#"{"summary":"Earlier","action_items":[
+                {"text":"{Speaker 1} signed the contract","owner":"{Speaker 1}","done":true}
+            ]}"#,
+            &labels,
+        )
+        .unwrap()
+        .bake(&[("them:0".into(), "Speaker 1".into(), "Speaker 1".into())]);
+        let names = [("them:0".into(), "Speaker 1".into(), "Dana".into())];
+        let mut previous = old;
+        for _ in 0..2 {
+            let mut fresh = parse_notes(
+                r#"{"summary":"{Speaker 1} spoke","action_items":[
+                    {"text":"Speaker 1 schedules a demo","owner":"{Speaker 1}"}
+                ]}"#,
+                &labels,
+            )
+            .unwrap();
+            fresh.carry_done_from(&previous, &["Speaker 1", "Dana"]);
+            previous = MeetingNotes::from_json(&fresh.to_json()).unwrap();
+            let shown = previous.render(&names);
+            assert_eq!(shown.summary, "Dana spoke");
+            assert_eq!(shown.action_items.len(), 2);
+            assert_eq!(shown.action_items[0].text, "Dana schedules a demo");
+            assert_eq!(shown.action_items[0].owner.as_deref(), Some("Dana"));
+            let carried = &shown.action_items[1];
+            assert!(carried.done);
+            assert_eq!(carried.text, "Speaker 1 signed the contract");
+            assert_eq!(carried.owner.as_deref(), Some("Speaker 1"));
+            let stored = &previous.action_items[1];
+            for field in [&stored.text, stored.owner.as_ref().unwrap()] {
+                let spans = speaker_spans(field, &names, previous.speaker_refs);
+                assert_eq!(spans.len(), 1);
+                assert_eq!(spans[0].speaker, None);
+                assert!(spans[0].text.starts_with("Speaker 1"));
+            }
+        }
+        // When that work later reappears, only the checkmark carries over.
+        let mut matched = parse_notes(
+            r#"{"summary":"Later","action_items":[
+                {"text":"{Speaker 1} signed the contract","owner":"{Speaker 1}"}
+            ]}"#,
+            &labels,
+        )
+        .unwrap();
+        matched.carry_done_from(&previous, &["Speaker 1", "Dana"]);
+        let shown = matched.render(&names);
+        assert_eq!(shown.action_items.len(), 1);
+        assert!(shown.action_items[0].done);
+        assert_eq!(shown.action_items[0].owner.as_deref(), Some("Dana"));
+    }
+
+    #[test]
+    fn braced_prose_before_notes_does_not_mask_the_object() {
+        let notes = parse_notes(
+            r#"Notes for {Me} and {Speaker 1}: {"summary":"{Me} said \"yes\".",
+                "action_items":[{"text":"Follow up"}]} End {Me}"#,
+            &[("Me".into(), "me".into())],
+        )
+        .unwrap();
+        assert_eq!(notes.summary, r#"{{me}} said "yes"."#);
+        assert_eq!(notes.action_items[0].text, "Follow up");
+    }
+
+    #[test]
+    fn braced_prose_does_not_hide_structural_errors_or_expose_values() {
+        for (body, reason) in [
+            (
+                r#"For {Me}: {"summary":"PRIVATE", "decisions":"PRIVATE"}"#,
+                "JSON Data",
+            ),
+            (
+                r#"For {Me}: {"items":[{"summary":"PRIVATE"}]"#,
+                "unterminated",
+            ),
+        ] {
+            let error = parse_notes(body, &[]).unwrap_err();
+            assert!(error.to_string().contains(reason));
+            assert!(!format!("{error} {error:?}").contains("PRIVATE"));
+        }
+    }
+
+    #[test]
+    fn every_notes_field_truncates_before_a_partial_speaker_token() {
+        let labels = [("Speaker 1".into(), "them:0".into())];
+        let text = |limit| format!("{} {{Speaker 1}}", "é".repeat(limit - 4));
+        let body = serde_json::json!({
+            "title": text(TITLE_MAX_CHARS),
+            "summary": text(SUMMARY_MAX_CHARS),
+            "key_points": [text(ITEM_MAX_CHARS)],
+            "decisions": [text(ITEM_MAX_CHARS)],
+            "action_items": [{"text": text(ITEM_MAX_CHARS), "owner": text(ITEM_MAX_CHARS)}]
+        });
+        let notes = parse_notes(&body.to_string(), &labels).unwrap();
+        assert_eq!(notes.title, "é".repeat(TITLE_MAX_CHARS - 4));
+        assert_eq!(notes.summary, "é".repeat(SUMMARY_MAX_CHARS - 4));
+        let item = "é".repeat(ITEM_MAX_CHARS - 4);
+        assert_eq!(notes.key_points[0], item);
+        assert_eq!(notes.decisions[0], item);
+        assert_eq!(notes.action_items[0].text, item);
+        assert_eq!(notes.action_items[0].owner.as_deref(), Some(item.as_str()));
+    }
+
+    #[test]
+    fn speaker_tokens_survive_only_when_they_fit_in_full() {
+        let prefix = "{{me}}é";
+        let token = "{{them:0}}";
+        let text = format!("{prefix}{token}!");
+        let start = prefix.chars().count();
+        for limit in start..start + token.len() {
+            assert_eq!(truncate_chars(&text, limit), prefix, "{limit}");
+        }
+        assert_eq!(
+            truncate_chars(&text, start + token.len()),
+            format!("{prefix}{token}")
+        );
+    }
 }

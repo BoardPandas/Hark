@@ -13,7 +13,7 @@
 //! relaxed atomic load per key event.
 //!
 //! Installing a hook is still the fallback for the one case with nothing to
-//! tap: a stopped pipeline (no API key yet, or a config error).
+//! tap: a stopped listener (for instance after a config error).
 
 use crate::pipeline::PipelineController;
 use egui::Context;
@@ -83,7 +83,7 @@ impl Recording {
     fn counts(&self) -> CaptureCounts {
         match &self.source {
             Source::Tap(tap) => tap.counts(),
-            Source::OwnHook { .. } => CaptureCounts { hook: 0, polled: 0 },
+            Source::OwnHook { handle, .. } => handle.capture_counts(),
         }
     }
 
@@ -211,6 +211,16 @@ impl HotkeyCapture {
         let Some(rec) = self.recording.as_mut() else {
             return;
         };
+        // A settings save or tray voice change can replace the listener
+        // between frames. Neither drain nor disarm the new listener here.
+        if matches!(&rec.source, Source::Tap(tap) if tap.retired()) {
+            self.notice = Some((
+                rec.target,
+                "The shortcut listener restarted. Try recording the shortcut again.".into(),
+            ));
+            self.recording = None;
+            return;
+        }
         if let Some(chord) = rec.poll(pipeline) {
             let c = rec.counts();
             log::info!(
@@ -240,7 +250,7 @@ impl HotkeyCapture {
 
     /// Give the key stream back to the chord tracker; an owned hook just drops.
     fn release(&mut self, rec: Recording, pipeline: &PipelineController) {
-        if matches!(rec.source, Source::Tap(_)) {
+        if matches!(rec.source, Source::Tap(tap) if !tap.retired()) {
             pipeline.disarm_capture();
         }
     }

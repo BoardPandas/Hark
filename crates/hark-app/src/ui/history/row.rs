@@ -3,6 +3,7 @@
 //! Expanding the row reveals the transcript and timing breakdown.
 
 use super::selection::{offers_selection, selection_id, Source};
+use super::EntryKey;
 use crate::theme;
 use crate::ui::format;
 use crate::ui::selectable::{selectable_text, Click, Selection};
@@ -13,16 +14,16 @@ use jiff::tz::TimeZone;
 /// What the user did to a row this frame; the page applies it after the
 /// list loop (it cannot mutate state while iterating the cache).
 pub enum Action {
-    Toggle(i64),
-    Copy(i64),
-    Delete(i64),
+    Toggle(EntryKey),
+    Copy(EntryKey),
+    Delete(EntryKey),
     /// Hand the selected transcript span to the Spellbook as a starting point.
     AddTerm(String),
 }
 
 /// Animation key for a row's "Copied" fade.
-pub fn copied_id(entry_id: i64) -> Id {
-    Id::unique(("history-copied", entry_id))
+pub fn copied_id(key: EntryKey) -> Id {
+    Id::unique(("history-copied", key))
 }
 
 /// Preview length: roughly two wrapped lines at the list column width.
@@ -39,6 +40,14 @@ pub struct RowView<'a> {
     pub selected: Option<&'a str>,
 }
 
+fn disabled_add_hint(entry: &Entry) -> &'static str {
+    if offers_selection(entry) {
+        "Drag across a misheard word or phrase in this entry to add it to your Spellbook"
+    } else {
+        "Add to Spellbook is unavailable for invocations."
+    }
+}
+
 pub fn show(
     ui: &mut Ui,
     entry: &Entry,
@@ -52,6 +61,7 @@ pub fn show(
         copied,
         selected,
     } = view;
+    let key = EntryKey::from(entry);
     let mut action = None;
     ui.add_space(theme::GAP);
     let timestamp_column = ui.available_width() > theme::SETTINGS_BREAKPOINT;
@@ -77,7 +87,7 @@ pub fn show(
                 // A drag selects; a plain click still toggles the row.
                 selectable_text(
                     ui,
-                    selection_id(entry.id, Source::Final),
+                    selection_id(key, Source::Final),
                     &shown,
                     selection,
                     Click::PassesThrough,
@@ -88,7 +98,7 @@ pub fn show(
             let response =
                 text_response.on_hover_text(if expanded { "Collapse" } else { "Show details" });
             if response.clicked() {
-                action = Some(Action::Toggle(entry.id));
+                action = Some(Action::Toggle(key));
             }
             ui.add_space(theme::GAP);
             ui.horizontal_wrapped(|ui| {
@@ -111,7 +121,7 @@ pub fn show(
                 .on_hover_text("Delete entry")
                 .clicked()
             {
-                action = Some(Action::Delete(entry.id));
+                action = Some(Action::Delete(key));
             }
             // Enabled only with a live selection in THIS row's transcript, so
             // the button explains itself: it is dead until there is something
@@ -127,9 +137,7 @@ pub fn show(
                 ))
                 // `on_hover_text` is silent on a disabled widget, and the
                 // disabled state is the one that has to explain itself.
-                .on_disabled_hover_text(
-                    "Drag across a misheard word or phrase in this entry to add it to your Spellbook",
-                );
+                .on_disabled_hover_text(disabled_add_hint(entry));
             theme::focus_ring(ui, &add);
             if let (true, Some(term)) = (add.clicked(), selected) {
                 action = Some(Action::AddTerm(term.to_string()));
@@ -139,14 +147,12 @@ pub fn show(
                 .on_hover_text("Copy text")
                 .clicked()
             {
-                action = Some(Action::Copy(entry.id));
+                action = Some(Action::Copy(key));
             }
             if copied {
                 // Fades over ~800 ms; reads correctly with animation ignored
                 // too, since the affirmation simply stays until it clears.
-                let alpha = ui
-                    .ctx()
-                    .animate_value_with_time(copied_id(entry.id), 0.0, 0.8);
+                let alpha = ui.ctx().animate_value_with_time(copied_id(key), 0.0, 0.8);
                 if alpha > 0.02 {
                     ui.label(
                         RichText::new("Copied")
@@ -197,7 +203,7 @@ fn details(ui: &mut Ui, entry: &Entry, tz: &TimeZone, selection: &mut Option<Sel
         if offers_selection(entry) {
             selectable_text(
                 ui,
-                selection_id(entry.id, Source::Raw),
+                selection_id(entry.into(), Source::Raw),
                 &raw,
                 selection,
                 Click::SelectsWord,
@@ -308,6 +314,15 @@ mod tests {
             total_ms: 800,
             delivered: true,
         }
+    }
+
+    #[test]
+    fn only_selectable_entries_suggest_dragging_to_add_a_term() {
+        let mut row = entry(false);
+        assert!(disabled_add_hint(&row).contains("Drag"));
+        row.invocation = Some("access granted".to_string());
+        assert!(disabled_add_hint(&row).contains("unavailable for invocations"));
+        assert!(!disabled_add_hint(&row).contains("Drag"));
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub(super) fn worker(provider: Box<dyn SttProvider>, control: Arc<RunControl>) -
         control,
         discontinuities: Arc::new(AtomicU64::new(0)),
         held: None,
-        last_text: None,
+        last_text: Default::default(),
     }
 }
 
@@ -106,6 +106,10 @@ fn retiring_during_timeout_prevents_retry_and_clip_retention() {
         timeout: true,
     };
     let mut worker = worker(Box::new(provider), control);
+    let empty = tempfile::tempdir().unwrap();
+    worker.local = Some(LocalPlan::preloading_backup(empty.path().into()));
+    let (events, received) = mpsc::channel();
+    worker.events = events;
     dictate(
         &mut worker,
         16_000,
@@ -121,6 +125,55 @@ fn retiring_during_timeout_prevents_retry_and_clip_retention() {
         "retired work cannot start a retry"
     );
     assert!(worker.held.is_none(), "a retired pipeline keeps no audio");
+    assert!(
+        received.try_recv().is_err(),
+        "retirement is not a failed dictation or a reason to load Backup"
+    );
+}
+
+#[test]
+fn unusable_primary_reports_an_on_device_error_and_keeps_the_clip() {
+    let settings = hark_config::Settings::from_toml(
+        "[local_stt]\nmode = 'primary'\nmodel = 'unknown-model'\n",
+    )
+    .unwrap();
+    let mut worker = worker(
+        Box::new(SuccessfulProvider),
+        Arc::new(RunControl::default()),
+    );
+    worker.local = crate::plan::build_local(&settings);
+    assert!(worker.local.is_none());
+    worker.provider = crate::plan::batch_adapter(
+        &settings.local_stt,
+        false,
+        &crate::provider_config(&settings, String::new()).unwrap(),
+        worker.client.clone(),
+    )
+    .unwrap();
+    assert!(worker.provider.is_none());
+    let (events, received) = mpsc::channel();
+    worker.events = events;
+    dictate(
+        &mut worker,
+        16_000,
+        32_000,
+        PipelineState::Transcribing,
+        LiveTurn::default(),
+        None,
+        |_, _| panic!("cannot inject without a transcript"),
+    );
+    let PipelineEvent::Failed {
+        stage: FailStage::Transcribe,
+        detail,
+    } = received.try_recv().unwrap()
+    else {
+        panic!("expected a transcription failure");
+    };
+    assert!(
+        detail.contains("on-device") && !detail.contains("cloud"),
+        "{detail}"
+    );
+    assert!(worker.held.is_some());
 }
 
 struct TimeoutProvider(Arc<AtomicU64>);
@@ -386,6 +439,44 @@ impl CleanupProvider for RetiringCleaner {
 }
 
 struct SuccessfulProvider;
+
+#[test]
+fn stopping_during_an_admitted_paste_preserves_the_replacement_seed() {
+    for delivered in [true, false] {
+        let control = Arc::new(RunControl::default());
+        let mut worker = worker(Box::new(SuccessfulProvider), control.clone());
+        let slot = worker.last_text.clone();
+        slot.set(Some("previous".into()));
+        let (tx, rx) = mpsc::channel();
+        worker.events = tx;
+        dictate(
+            &mut worker,
+            16_000,
+            32_000,
+            PipelineState::Transcribing,
+            LiveTurn::default(),
+            None,
+            |text, _| {
+                control.cancel();
+                assert_eq!(slot.get().as_deref(), Some(text));
+                assert!(rx.try_recv().is_err(), "no UI delivery yet");
+                if delivered {
+                    Ok(())
+                } else {
+                    Err(hark_inject::InjectError::Typing("denied".into()))
+                }
+            },
+        );
+        drop(worker);
+        assert_eq!(slot.get().as_deref(), Some("a completed test dictation"));
+        assert!(match rx.recv().unwrap() {
+            PipelineEvent::Injected(_) => delivered,
+            PipelineEvent::NotPasted { .. } => !delivered,
+            _ => false,
+        });
+    }
+}
+
 impl SttProvider for SuccessfulProvider {
     fn transcribe(&self, _: &[u8]) -> Result<Transcript, SttError> {
         Ok(Transcript {
@@ -497,7 +588,7 @@ fn paste_last_reinjects_saved_text_and_handles_empty_or_error() {
     assert!(received.try_recv().is_err());
 
     // Stored text is injected and emits PastedLast.
-    worker.last_text = Some("remember this".into());
+    worker.last_text.set(Some("remember this".into()));
     let mut pasted = String::new();
     paste_last_requested(&mut worker, PipelineState::Idle, |text, _| {
         pasted = text.to_string();

@@ -120,7 +120,7 @@ pub(crate) struct Worker {
     /// The final text of the most recent dictation (seeded from history at
     /// startup when available), re-injected by the paste-last shortcut. Never
     /// logged.
-    pub last_text: Option<String>,
+    pub last_text: crate::lifecycle::LastText,
 }
 
 /// Exits when the worker observes cancellation or all input senders are gone.
@@ -189,7 +189,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
                 continue;
             }
             WorkerInput::ClearLastText => {
-                worker.last_text = None;
+                worker.last_text.set(None);
                 continue;
             }
             WorkerInput::RetryHeld => {
@@ -197,7 +197,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
                 continue;
             }
             WorkerInput::DismissHeld => {
-                worker.held = None;
+                worker.set_held(None);
                 continue;
             }
         };
@@ -306,6 +306,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
             worker.control.finish_cycle();
         }
     }
+    worker.set_held(None);
     // Clear the overlay even if the worker exited mid-hold.
     worker.recording.store(false, Ordering::Relaxed);
     log::debug!("pipeline worker exiting");
@@ -551,19 +552,20 @@ fn dictate(
             let outcome =
                 match transcribe_clip(worker, &clip.samples_16k, &wav, live_failed, may_retry) {
                     Ok(o) => o,
+                    Err(_) if worker.control.is_cancelled() => return PipelineState::Idle,
                     Err(e) => {
                         log::error!("transcription failed: {e}");
-                        fail(FailStage::Transcribe, e.to_string());
+                        fail(FailStage::transcription(&e), e.to_string());
                         // Keep the audio so the user can retry from History rather
                         // than speak it all again. A retired pipeline has nobody
                         // left to ask.
                         if !worker.control.is_cancelled() {
-                            worker.held = Some(HeldClip {
+                            worker.set_held(Some(HeldClip {
                                 samples: clip.samples_16k,
                                 audio_ms,
                                 foreground_app: foreground
                                     .and_then(|rx| rx.try_recv().ok().flatten()),
-                            });
+                            }));
                             let _ = events.send(PipelineEvent::ClipHeld { held: true });
                         }
                         return advance(state, Event::Aborted).0;
@@ -587,7 +589,8 @@ fn dictate(
     }
     // This dictation produced words, so a clip kept from an earlier failure is
     // stale: the user has moved on.
-    if worker.held.take().is_some() {
+    if worker.held.is_some() {
+        worker.set_held(None);
         let _ = events.send(PipelineEvent::ClipHeld { held: false });
     }
 
@@ -595,13 +598,14 @@ fn dictate(
         return PipelineState::Idle;
     };
     let cleaned = shaped.cleaned;
-    if !cleaned.text.is_empty() {
-        worker.last_text = Some(cleaned.text.clone());
-    }
-    let Some(result) = worker
-        .control
-        .inject(|| inject(&cleaned.text, &worker.inject))
-    else {
+    let Some(result) = worker.control.inject(|| {
+        // Only an admitted paste replaces the seed. Never hold the slot's
+        // lock across clipboard I/O.
+        if !cleaned.text.is_empty() {
+            worker.last_text.set(Some(cleaned.text.clone()));
+        }
+        inject(&cleaned.text, &worker.inject)
+    }) else {
         return PipelineState::Idle;
     };
     let total_ms = released.elapsed().as_millis() as u64;
@@ -660,7 +664,7 @@ pub(super) fn paste_last_requested(
         log::debug!("paste-last ignored while pipeline is busy");
         return;
     }
-    let Some(text) = worker.last_text.clone().filter(|t| !t.is_empty()) else {
+    let Some(text) = worker.last_text.get().filter(|t| !t.is_empty()) else {
         log::info!("paste-last shortcut pressed with no prior dictation");
         return;
     };

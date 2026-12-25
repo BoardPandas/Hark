@@ -15,12 +15,13 @@
 //! (`pending.rs`) rather than given up.
 
 use super::pending::{self, Pending};
+use super::protection::Protection;
 use super::recorder::Recorded;
 use super::status::{Failure, TranscriptStatus};
-use super::{LiveSegment, MeetingEvent};
+use super::{LiveSegment, MeetingEvent, SaveOutcome};
 use hark_config::{FinalPass, Settings};
 use hark_meeting::{advance, export, Channel, Event, SessionState, SpeakerKey, Transcript};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -43,13 +44,16 @@ pub const DEEPGRAM_ACCOUNT: &str = "deepgram";
 pub(super) const FINISHING_MARKER: &str = ".finishing";
 
 pub(super) struct FinishJob {
-    pub recorded: Recorded,
+    pub id: String,
+    pub dir: PathBuf,
+    /// None when closing failed. Repair on this worker before compression.
+    pub recorded: Option<Recorded>,
     pub live: Option<JoinHandle<()>>,
     pub transcript: Arc<Mutex<Transcript>>,
     pub settings: Box<Settings>,
     pub events: Sender<MeetingEvent>,
     /// Ids the storage cap must not touch; this job removes its own when done.
-    pub protected: Arc<Mutex<Vec<String>>>,
+    pub protected: Protection,
     /// Where the meeting is in its lifecycle (Finalizing on arrival).
     pub session: SessionState,
     /// Where a pass that could not reach Deepgram goes to be retried.
@@ -58,12 +62,44 @@ pub(super) struct FinishJob {
     pub audio_key: Option<hark_crypto::AudioKey>,
 }
 
-pub(super) fn spawn(job: FinishJob) -> Option<JoinHandle<()>> {
-    std::thread::Builder::new()
-        .name("hark-meeting-finish".to_string())
-        .spawn(move || finish(job))
-        .map_err(|e| log::error!("cannot start the meeting finisher: {e}"))
-        .ok()
+pub(super) fn spawn(job: FinishJob) {
+    spawn_with(job, |job| {
+        std::thread::Builder::new()
+            .name("hark-meeting-finish".to_string())
+            .spawn(move || finish(job))
+    });
+}
+
+fn spawn_with(job: FinishJob, start: impl FnOnce(FinishJob) -> std::io::Result<JoinHandle<()>>) {
+    let (id, dir) = (job.id.clone(), job.dir.clone());
+    let (events, protected) = (job.events.clone(), job.protected.clone());
+    if let Err(e) = start(job) {
+        log::error!("cannot start the meeting finisher: {e}");
+        defer(&id, &dir, &events, &protected);
+    }
+}
+
+/// The worker could not safely finish now. End the UI's busy state but
+/// leave the marker and the audio protected for another start.
+fn defer(id: &str, dir: &Path, events: &Sender<MeetingEvent>, protected: &Protection) {
+    protected.wait(id);
+    // If the original marker write failed, give it another chance without
+    // ever overwriting a duration an earlier worker managed to save.
+    let marker = std::fs::File::create_new(dir.join(FINISHING_MARKER));
+    let text = match marker {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            log::warn!("meeting {id}: cannot mark recording for recovery ({e})");
+            "Hark could not finish processing or schedule recovery. Check disk space and access to your recording."
+        }
+        _ => "Hark could not finish processing this recording. Restart Hark to try recovery again.",
+    };
+    let _ = events.send(MeetingEvent::Notice {
+        id: Some(id.into()),
+        text: text.into(),
+    });
+    report_finished(id, dir, events);
+    protected.release(id);
+    protected.enforce_cap(events);
 }
 
 /// What the final pass left the meeting with.
@@ -78,6 +114,8 @@ enum Pass {
 
 fn finish(job: FinishJob) {
     let FinishJob {
+        id,
+        dir,
         recorded,
         live,
         transcript,
@@ -88,7 +126,6 @@ fn finish(job: FinishJob) {
         retries,
         audio_key,
     } = job;
-    let id = recorded.id.clone();
     let mut step = |event: Event| {
         let (next, _) = advance(session, event);
         log::info!("meeting {id}: {session:?} -> {next:?}");
@@ -111,12 +148,32 @@ fn finish(job: FinishJob) {
     if let Some(live) = live {
         let _ = live.join();
     }
-    let audio_ms =
-        recorded.me_samples.max(recorded.them_samples) * 1000 / hark_meeting::SAMPLE_RATE as u64;
-    mark_audio_ms(&recorded.dir, audio_ms);
+    let recorded = match recorded {
+        Some(r) => r,
+        None => match Recorded::recover(&dir, audio_key.as_ref()) {
+            Ok(r) => r,
+            Err(e) => {
+                log::warn!("meeting {id}: spool recovery failed ({e})");
+                return defer(&id, &dir, &events, &protected);
+            }
+        },
+    };
+    let mut audio_ms = recorded.duration_ms();
+    if audio_ms == 0 && dir.join(hark_audio::ARCHIVE_FILE).exists() {
+        // A crash after archive replacement can leave an empty marker.
+        let Ok(ms) = super::rerun::recording_ms(
+            &dir,
+            hark_stt::meeting::MeetingEncoding::Mp3,
+            audio_key.as_ref(),
+        ) else {
+            return defer(&id, &dir, &events, &protected);
+        };
+        audio_ms = ms;
+    }
+    mark_audio_ms(&dir, audio_ms);
 
     if settings.meeting.compress_audio && settings.meeting.audio_cap_mb > 0 {
-        match hark_audio::compress_meeting_dir_with_key(&recorded.dir, audio_key.as_ref()) {
+        match hark_audio::compress_meeting_dir_with_key(&dir, audio_key.as_ref()) {
             Ok(outcome) => log::info!("meeting {id}: archive {}", compress_label(&outcome)),
             // The WAVs are untouched on failure; they are still the audio,
             // and the final pass uploads them instead.
@@ -128,7 +185,7 @@ fn finish(job: FinishJob) {
     let mut retry = false;
     if audio_ms > 0 {
         match final_pass(
-            &recorded.dir,
+            &dir,
             &id,
             audio_ms,
             &settings,
@@ -136,19 +193,46 @@ fn finish(job: FinishJob) {
             &notice,
             &status,
         ) {
+            Pass::Refined(refined)
+                if settings.meeting.final_pass == FinalPass::Gemini
+                    && !super::gemini_final::covers_live(&transcript, &refined) =>
+            {
+                notice(
+                    "Gemini missed part of the live transcript. Hark kept the original transcript."
+                        .into(),
+                );
+                super::speakers::name_speakers(&settings, &id, &[], &events);
+            }
             Pass::Refined(refined) => {
-                lines = NotesInput::of(&refined);
+                let refined_lines = NotesInput::of(&refined);
                 let speakers = super::speakers::lines_of(&refined);
-                let _ = events.send(MeetingEvent::Refined {
-                    id: id.clone(),
-                    segments: refined,
-                });
-                super::speakers::name_speakers(&settings, &id, &speakers, &events);
+                match save_refined(
+                    &events,
+                    &id,
+                    refined,
+                    settings.meeting.final_pass == FinalPass::Gemini,
+                ) {
+                    Ok(SaveOutcome::Replaced) => {
+                        lines = refined_lines;
+                        status(None);
+                        super::speakers::name_speakers(&settings, &id, &speakers, &events);
+                    }
+                    Ok(SaveOutcome::Kept) => {
+                        notice("Gemini missed part of the saved transcript. Hark kept the original transcript.".into());
+                    }
+                    Err(reason) => {
+                        notice(reason);
+                        return defer(&id, &dir, &events, &protected);
+                    }
+                }
             }
             // The live transcript stays: Me can still take "Your name".
             Pass::Kept => super::speakers::name_speakers(&settings, &id, &[], &events),
             Pass::Retry => retry = true,
         }
+    } else if settings.meeting.final_pass != FinalPass::None {
+        status(Some(TranscriptStatus::Failed(Failure::NoAudio)));
+        notice(Failure::NoAudio.message().into());
     }
     // Refined or not, the transcript is now settled (plan D2).
     step(Event::Finalized);
@@ -165,63 +249,67 @@ fn finish(job: FinishJob) {
             audio_ms,
             settings.meeting.summary && !notes,
         );
-        match pending::write(&recorded.dir, schedule) {
-            Ok(()) => {
+        match retries.schedule(&id, &dir, schedule, &protected) {
+            Ok(queued) => {
                 status(Some(schedule.status()));
-                retries.schedule(&id);
-                notice(
-                    "Deepgram could not be reached. Hark kept the recording and will try \
-                     again in a minute; until then this meeting keeps its live transcript."
-                        .to_string(),
-                );
+                let when = if !queued {
+                    "when you restart Hark"
+                } else if !settings.meeting.enabled {
+                    "when you turn Meetings back on"
+                } else {
+                    "in a minute"
+                };
+                notice(format!(
+                    "Deepgram could not be reached. Hark kept the recording and will try again {when}."
+                ));
             }
             Err(e) => {
                 log::warn!("meeting {id}: retry not scheduled ({e})");
-                let failure = Failure::Stt(hark_stt::meeting::FailureKind::Network);
-                status(Some(TranscriptStatus::Failed(failure)));
-                notice(format!(
-                    "{} Open the meeting and choose Transcribe recording to try again.",
-                    failure.message()
-                ));
+                status(Some(TranscriptStatus::Failed(Failure::Schedule)));
+                return defer(&id, &dir, &events, &protected);
             }
         }
     }
 
-    let audio_bytes = hark_meeting::storage_fs::dir_bytes(&recorded.dir).unwrap_or_else(|e| {
+    report_finished(&id, &dir, &events);
+    clear_marker(&id, &dir);
+    protected.release(&id);
+    protected.enforce_cap(&events);
+}
+
+pub(super) fn save_refined(
+    events: &Sender<MeetingEvent>,
+    id: &str,
+    segments: Vec<LiveSegment>,
+    check_coverage: bool,
+) -> Result<SaveOutcome, String> {
+    super::save_transcript(events, |saved| MeetingEvent::Refined {
+        id: id.into(),
+        segments,
+        check_coverage,
+        saved,
+    })
+}
+
+pub(super) fn report_finished(id: &str, dir: &Path, events: &Sender<MeetingEvent>) {
+    let audio_bytes = hark_meeting::storage_fs::dir_bytes(dir).unwrap_or_else(|e| {
         log::warn!("meeting {id}: audio size unavailable at finish ({e}), using 0");
         0
     });
     let _ = events.send(MeetingEvent::Finished {
-        id: id.clone(),
+        id: id.to_owned(),
         audio_bytes,
     });
+}
+
+pub(super) fn clear_marker(id: &str, dir: &Path) {
     // Only after the results are on their way: a quit before this point
     // leaves the marker, and the next start finishes the meeting again.
-    match std::fs::remove_file(recorded.dir.join(FINISHING_MARKER)) {
+    match std::fs::remove_file(dir.join(FINISHING_MARKER)) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => log::warn!("meeting {id}: finishing marker not removed ({e})"),
     }
-    enforce_audio_cap(&protected, &events, Some(&id));
-}
-
-/// Release the completed job, if any, and protect all other recordings
-/// still being processed. An unknown list makes eviction unsafe.
-pub(super) fn enforce_audio_cap(
-    protected: &Mutex<Vec<String>>,
-    events: &Sender<MeetingEvent>,
-    completed: Option<&str>,
-) {
-    let Ok(mut ids) = protected.lock() else {
-        log::warn!("meetings: cannot read protected recordings, skipping audio cap");
-        return;
-    };
-    if let Some(id) = completed {
-        ids.retain(|x| x != id);
-    }
-    let _ = events.send(MeetingEvent::EnforceAudioCap {
-        protected: ids.clone(),
-    });
 }
 
 /// Record the length in the finishing marker, only while there is one.
@@ -244,7 +332,8 @@ pub(super) fn marked_samples(dir: &Path) -> u64 {
                 .find_map(|l| l.strip_prefix("audio_ms="))
                 .and_then(|ms| ms.trim().parse::<u64>().ok())
         })
-        .map_or(0, |ms| ms * hark_meeting::SAMPLE_RATE as u64 / 1000)
+        .and_then(|ms| ms.checked_mul(u64::from(hark_meeting::SAMPLE_RATE)))
+        .map_or(0, |samples| samples / 1000)
 }
 
 fn compress_label(outcome: &hark_audio::CompressOutcome) -> String {
@@ -329,7 +418,7 @@ fn final_pass(
             if super::silence::recording_is_silent_with_key(dir, audio_key) {
                 return silent();
             }
-            return match super::gemini_final::run(dir, settings, audio_key) {
+            return match super::gemini_final::run(dir, settings, audio_key, notice) {
                 Ok(segments) => Pass::Refined(segments),
                 Err(error) => {
                     notice(format!("Gemini final pass unavailable: {error}"));
@@ -343,12 +432,7 @@ fn final_pass(
         return Pass::Kept;
     };
     match super::rerun::deepgram_pass(root, id, audio_ms, settings, audio_key) {
-        Ok(segments) => {
-            // A refinish can succeed where an earlier pass did not.
-            pending::remove(dir);
-            status(None);
-            Pass::Refined(segments)
-        }
+        Ok(segments) => Pass::Refined(segments),
         Err(failure) if failure.retryable() => Pass::Retry,
         Err(Failure::Silent) => silent(),
         Err(Failure::NoKey) => {
@@ -424,18 +508,119 @@ fn summarize(settings: &Settings, input: &NotesInput) -> Result<hark_voice::Meet
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_poisoned_protection_list_prevents_eviction() {
-        let protected = Mutex::new(vec!["uploading".to_string()]);
-        let _ = std::panic::catch_unwind(|| {
-            let _guard = protected.lock().unwrap();
-            panic!("simulate a failed worker holding the protection list");
-        });
-        assert!(protected.is_poisoned());
+    fn interrupted(dir: &Path) -> (FinishJob, std::sync::mpsc::Receiver<MeetingEvent>) {
+        let mut settings = Settings::default();
+        settings.meeting.compress_audio = false;
+        settings.meeting.final_pass = FinalPass::Deepgram;
+        settings.meeting.summary = false;
+        settings.meeting.guess_speaker_names = false;
         let (events, rx) = std::sync::mpsc::channel();
-        enforce_audio_cap(&protected, &events, None);
-        enforce_audio_cap(&protected, &events, Some("completed"));
-        assert!(rx.try_recv().is_err());
+        let protected = Protection::default();
+        assert!(protected.begin("m"));
+        std::fs::write(dir.join(FINISHING_MARKER), []).unwrap();
+        (
+            FinishJob {
+                id: "m".into(),
+                dir: dir.into(),
+                recorded: None,
+                live: None,
+                transcript: Arc::new(Mutex::new(Transcript::new())),
+                settings: Box::new(settings),
+                events,
+                protected,
+                session: SessionState::Finalizing,
+                retries: pending::Retries::disabled().queue(),
+                audio_key: None,
+            },
+            rx,
+        )
+    }
+
+    #[test]
+    fn gemini_requests_saved_line_coverage_and_a_dropped_reply_is_not_success() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || save_refined(&tx, "m", vec![], true));
+        let MeetingEvent::Refined {
+            saved,
+            check_coverage,
+            ..
+        } = rx.recv().unwrap()
+        else {
+            panic!("expected a storage request");
+        };
+        assert!(check_coverage);
+        drop(saved);
+        assert!(worker.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn failed_close_repairs_the_saved_prefix_and_runs_the_final_pass() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("m");
+        let wav = dir.join(hark_audio::spool::THEM_FILE);
+        let mut spool = hark_audio::spool::SpoolWriter::create(&wav).unwrap();
+        spool.append(&[0; 16_001]).unwrap();
+        spool.close().unwrap();
+        // Simulate a short final write with a stale WAV header.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&wav)
+            .unwrap()
+            .set_len(32_045)
+            .unwrap();
+        let (job, rx) = interrupted(&dir);
+        let protected = job.protected.clone();
+        finish(job);
+        assert_eq!(std::fs::metadata(wav).unwrap().len(), 32_044);
+        assert!(
+            rx.try_iter().any(|e| matches!(
+                e,
+                MeetingEvent::TranscriptStatus {
+                    status: Some(TranscriptStatus::Failed(Failure::Silent)),
+                    ..
+                }
+            )),
+            "the final-pass silence check saw the recovered audio"
+        );
+        assert!(!dir.join(FINISHING_MARKER).exists());
+        assert!(protected.ids().is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_close_keeps_the_marker_and_does_not_compress_or_evict() {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join(hark_audio::spool::ME_FILE);
+        std::fs::write(&wav, b"unfinished").unwrap();
+        let (mut job, rx) = interrupted(dir.path());
+        job.settings.meeting.compress_audio = true;
+        finish(job);
+        assert_eq!(std::fs::read(&wav).unwrap(), b"unfinished");
+        assert!(dir.path().join(FINISHING_MARKER).is_file());
+        assert!(!dir.path().join(hark_audio::ARCHIVE_FILE).exists());
+        assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..], [
+            MeetingEvent::Notice { .. }, MeetingEvent::Finished { .. },
+            MeetingEvent::EnforceAudioCap { protected }
+        ] if protected == &["m"]));
+    }
+
+    #[test]
+    fn rejected_thread_start_completes_the_ui_and_keeps_restart_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(hark_audio::spool::ME_FILE), [0; 128]).unwrap();
+        let (job, rx) = interrupted(dir.path());
+        std::fs::remove_file(dir.path().join(FINISHING_MARKER)).unwrap();
+        let protected = job.protected.clone();
+        spawn_with(job, |_| Err(std::io::Error::other("thread unavailable")));
+        assert!(matches!(&rx.try_iter().collect::<Vec<_>>()[..], [
+            MeetingEvent::Notice { text, .. },
+            MeetingEvent::Finished { id, audio_bytes: 128 },
+            MeetingEvent::EnforceAudioCap { protected }
+        ] if id == "m" && text.contains("Restart") && protected == &["m"]));
+        assert!(dir.path().join(FINISHING_MARKER).is_file());
+        assert!(
+            protected.begin("m"),
+            "the rejected worker does not own the busy slot"
+        );
     }
 
     fn seg(channel: u8, speaker: Option<u32>, start_ms: u64, text: &str) -> LiveSegment {

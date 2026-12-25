@@ -91,9 +91,17 @@ fn banner(
             let tint = theme::accent(ui.visuals());
             let (icon, text, color) = match updater.phase() {
                 Phase::Installing(r) => (None, format!("Updating Hark to {}…", r.version), tint),
+                Phase::Restarting(r) => (
+                    None,
+                    format!("Preparing Hark {} for restart…", r.version),
+                    tint,
+                ),
                 Phase::Ready { release, .. } => (
                     Some(theme::icons::CHECK),
-                    format!("Hark {} is ready to install", release.version),
+                    updater.restart_blocker.map_or_else(
+                        || format!("Hark {} is ready to install", release.version),
+                        str::to_owned,
+                    ),
                     tint,
                 ),
                 Phase::Available(r) => (
@@ -145,11 +153,12 @@ fn banner_action(
 ) {
     let visuals = ui.visuals().clone();
     match updater.phase() {
-        Phase::Installing(_) => {}
+        Phase::Installing(_) | Phase::Restarting(_) => {}
         Phase::Ready { .. } => {
-            if ui
-                .add(theme::primary_button(&visuals, "Restart now"))
-                .clicked()
+            if updater.restart_blocker.is_none()
+                && ui
+                    .add(theme::primary_button(&visuals, "Restart now"))
+                    .clicked()
             {
                 updater.restart(ui.ctx());
             }

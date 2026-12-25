@@ -150,7 +150,7 @@ pub fn parse_response(provider: &str, body: &str) -> Result<String, CleanupError
         return Err(CleanupError::Provider {
             provider: provider.to_string(),
             // Only the fixed protocol labels above may enter diagnostics.
-            detail: format!("incomplete cleanup (finish_reason: {reason})"),
+            detail: format!("incomplete response (finish_reason: {reason})"),
         });
     }
     let content = choice.message.content.unwrap_or_default();

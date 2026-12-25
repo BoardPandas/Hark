@@ -7,8 +7,11 @@
 //! verdict. Providers without keys are skipped with an explicit message.
 //!
 //! Knobs: `SPIKE_RUNS` (default 20), `SPIKE_DELAY_MS` between timed runs
-//! (default 0), `OPENAI_STT_MODEL` (default gpt-transcribe),
+//! (default 0), `OPENAI_STT_MODEL` (batch, default gpt-transcribe),
 //! `SPIKE_SKIP_DRILLS=1`.
+
+#[path = "support/openai_batch.rs"]
+mod openai_batch;
 
 use hark_stt::metrics::{contains_term, divergence_ratio, LatencyTally};
 use hark_stt::{build, shared_client, wav, ProviderConfig, ProviderKind, SttError};
@@ -42,20 +45,15 @@ fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-fn provider_configs() -> Vec<ProviderConfig> {
+fn provider_configs() -> Result<Vec<ProviderConfig>, &'static str> {
     let bias = BIAS_TERMS.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut configs = Vec::new();
     if let Some(key) = env_nonempty("OPENAI_API_KEY") {
-        configs.push(ProviderConfig {
-            kind: ProviderKind::OpenAiTranscribe,
-            label: "openai".into(),
-            base_url: "https://api.openai.com/v1".into(),
-            model: env_nonempty("OPENAI_STT_MODEL").unwrap_or_else(|| "gpt-transcribe".into()),
-            api_key: key,
-            bias_terms: bias.clone(),
-            cleanup_instruction: None,
-            live_mode: hark_stt::gemini_live::TranscribeMode::Verbatim,
-        });
+        configs.push(openai_batch::config(
+            key,
+            env_nonempty("OPENAI_STT_MODEL"),
+            bias.clone(),
+        )?);
     }
     if let Some(key) = env_nonempty("DEEPGRAM_API_KEY") {
         configs.push(ProviderConfig {
@@ -69,10 +67,10 @@ fn provider_configs() -> Vec<ProviderConfig> {
             live_mode: hark_stt::gemini_live::TranscribeMode::Verbatim,
         });
     }
-    configs
+    Ok(configs)
 }
 
-fn main() {
+fn main() -> Result<(), &'static str> {
     let fixture_dir = format!("{}/fixtures", env!("CARGO_MANIFEST_DIR"));
     let wav_bytes = std::fs::read(format!("{fixture_dir}/spike_clip.wav"))
         .expect("fixtures/spike_clip.wav must exist (committed)");
@@ -81,7 +79,7 @@ fn main() {
 
     // Validate the fixture before any request so provider results stay comparable.
     let info = wav::parse_wav_16k_mono(&wav_bytes).expect("fixture must be 16 kHz mono PCM16");
-    let configs = provider_configs();
+    let configs = provider_configs()?;
     let report = Report {
         keys: configs.iter().map(|c| c.api_key.clone()).collect(),
     };
@@ -89,12 +87,12 @@ fn main() {
 
     r.say("=== Hark Phase 1 STT spike: BYOK cloud adapters ===");
     r.say(format!(
-        "fixture: {:.1} s, {} Hz, {} ch, {} bit; expected: {:?}",
+        "fixture: {:.1} s, {} Hz, {} ch, {} bit, reference {} chars",
         info.duration_secs(),
         info.sample_rate,
         info.channels,
         info.bits_per_sample,
-        expected.trim()
+        expected.trim().chars().count()
     ));
 
     // WAV-encode cost, measured separately: the pipeline encodes from the ring
@@ -119,7 +117,7 @@ fn main() {
     }
     if configs.is_empty() {
         r.say("no providers configured; set at least one key and re-run.");
-        return;
+        return Ok(());
     }
 
     let client = shared_client().expect("client builds");
@@ -131,17 +129,17 @@ fn main() {
         .unwrap_or(0);
 
     // --- Checkpoint 1: one transcription per provider ---
-    r.say("\n--- transcripts ---");
+    r.say("\n--- transcription accuracy ---");
     for config in &configs {
         match build(config, client.clone()).and_then(|p| p.transcribe(&wav_bytes)) {
             Ok(t) => {
                 r.say(format!(
-                    "[{}/{}] {} ms, divergence {:.2}: {:?}",
+                    "[{}/{}] {} ms, divergence {:.2}, {} chars",
                     config.label,
                     config.model,
                     t.request_ms,
                     divergence_ratio(&t.text, &expected),
-                    t.text
+                    t.text.chars().count()
                 ));
             }
             Err(e) => r.say(format!("[{}/{}] FAILED: {e}", config.label, config.model)),
@@ -222,22 +220,20 @@ fn main() {
                 ..dg.clone()
             };
             let mut hits = 0;
-            let mut sample = String::new();
-            for i in 0..5 {
+            let mut successes = 0;
+            for _ in 0..5 {
                 match build(&config, client.clone()).and_then(|p| p.transcribe(&wav_bytes)) {
                     Ok(t) => {
+                        successes += 1;
                         if contains_term(&t.text, AB_TERM) {
                             hits += 1;
-                        }
-                        if i == 0 {
-                            sample = t.text;
                         }
                     }
                     Err(e) => r.say(format!("  {arm}: run error: {e}")),
                 }
             }
             r.say(format!(
-                "  {arm}: {hits}/5 runs contained {AB_TERM:?}; sample: {sample:?}"
+                "  {arm}: {hits} hits in {successes} successful runs out of 5"
             ));
         }
     }
@@ -316,6 +312,7 @@ fn main() {
     r.say("retry policy proposal: one retry on Timeout or connect-class Http errors only; never retry 4xx (Auth/RateLimited surface to the user immediately).");
     r.say("cost caveats: Deepgram keyterm requires nova-3+; OpenAI gpt-transcribe is priced per audio minute.");
     r.say("key-leak self-check: OK (no configured key appeared in any report line)");
+    Ok(())
 }
 
 fn error_variant(e: &SttError) -> &'static str {

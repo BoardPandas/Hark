@@ -19,14 +19,20 @@ and nothing else in CI would notice. This suite is what notices.
 ```bash
 npm run evals -- --validate    # manual structure check without API calls
 npm run evals                  # behavioural: needs the `claude` CLI, costs tokens
-npm run evals -- --only=dead-rule-glob   # one case, for iterating
+npm run evals -- --only=hook-matcher-tool-name   # one case, for iterating
 ```
 
-The behavioural pass runs each case's `## Task` through `claude -p` restricted to
-`Read,Glob,Grep` — that tool list, and nothing else, is what makes it read-only — then
-grades the response against the case's `## Expect` bullets with a second call. The judge
-returns *which* expectations were unmet, not a single pass/fail, so a failure can be
-diagnosed rather than guessed at.
+The behavioural pass runs each `## Task` through `claude -p`. The case can use only
+`Read,Glob,Grep`. The judge receives the response and numbered `## Expect` bullets
+with no tools enabled. Both calls restrict built-ins with `--tools`, deny MCP tools,
+skip configured MCP servers, disable ordinary hooks, and override any default permission
+bypass. Administrator-managed hooks may still run. See the [Claude CLI reference](https://code.claude.com/docs/en/cli-reference)
+and [hook settings](https://code.claude.com/docs/en/hooks#disable-or-remove-hooks).
+
+The judge returns one JSON object listing the numbers of unmet expectations. Only an
+empty `unmet` array passes. A malformed verdict or an index outside the numbered list
+fails the case and saves the judge's response for diagnosis. Add `--validate` to the
+single-case command to check the selector and corpus without contacting a model.
 
 **Plan mode is deliberately not used.** It reads as the safer choice and is not: plan mode
 writes a plan artifact as a side effect, and the destination is not reliably controllable.
@@ -68,6 +74,9 @@ The prompt handed to the agent, phrased as real work someone would actually ask.
 - One discrete, checkable claim.
 - Another. Every bullet must hold, or the case fails.
 ```
+
+Use a filename-safe slug for `id`. Each `-` or `*` bullet starts one expectation.
+Wrapped lines remain part of that expectation.
 
 `targets` are checked for existence. A case pointing at a file that no longer exists is
 testing nothing — the corpus equivalent of the guard's dead-glob check, and it fails

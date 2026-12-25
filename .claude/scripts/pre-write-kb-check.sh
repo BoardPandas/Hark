@@ -8,14 +8,14 @@
 #     up the context and names no shelf.
 #   - .claude/rules/llg-check.md is passive. It loads when a matching file is in
 #     context and states the mandate, but nothing fires at the write itself.
-#   - pre-plan-kb-check.sh only fires on EnterPlanMode, so a plan document written
+#   - pre-plan-kb-check.sh only fires on plan-mode events, so a plan document written
 #     outside plan mode (/spec-developer writing into tasks/) got no check at all.
 #
 # This hook closes both gaps: it names the exact LL-G shelf for the file's
 # technology, and it treats a plan document as a plan (LL-G + BP) rather than as
 # just another markdown file.
 #
-# Always exits 0 (advisory). stdout is injected into the session as context.
+# Always exits 0 (advisory). Send tool-event advice as JSON additionalContext.
 #
 # LL-G: kb/claude-code/{hook-env-vars-do-not-exist,hook-empty-path-formats-repo,
 #                       hook-matcher-tool-names-only}.md
@@ -33,6 +33,7 @@ HOOK_INPUT=$(cat)
 # WindowsApps Store stub, which exits without output, so a lookup-based guard
 # reports success and every field silently comes back empty.
 . "$(dirname "${BASH_SOURCE[0]}")/_json-parser.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/_hook-context.sh"
 
 FILE_PATH=$(json_field "$HOOK_INPUT" tool_input.file_path)
 SESSION_ID=$(json_field "$HOOK_INPUT" session_id)
@@ -78,7 +79,7 @@ shelves_for_path() {
     *.py)                               s="$s python" ;;
     *.gd|*.tscn|*.tres)                 s="$s godot" ;;
     *.rs)                               s="$s rust" ;;
-    *.sql)                              s="$s postgres" ;;
+    *.sql)                              s="$s sqlite" ;;
     *.css)                              s="$s css tailwind" ;;
     *dockerfile*|*docker-compose*)      s="$s docker" ;;
   esac
@@ -122,8 +123,9 @@ fi
 LLG=https://raw.githubusercontent.com/BoardPandas/LL-G/main
 BP=https://raw.githubusercontent.com/BoardPandas/BP/main
 
-if [ "$KEY" = "plan" ]; then
-  cat <<EOF
+reminder_text() {
+  if [ "$KEY" = "plan" ]; then
+    cat <<EOF
 === KNOWLEDGE BASE CHECK -- PLAN DOCUMENT ($FILE_PATH) ===
 
 You are about to write a plan. Consult BOTH knowledge bases and fold the results
@@ -144,8 +146,7 @@ every plan must end with. If you already loaded these shelves earlier in this
 conversation, proceed.
 ===
 EOF
-else
-  {
+  else
     echo "=== LL-G GOTCHA CHECK -- $FILE_PATH ==="
     echo
     echo "Before writing this file, read the gotchas for its technology:"
@@ -160,12 +161,13 @@ else
     echo
     echo "If you already loaded these shelves earlier in this conversation, proceed."
     echo "==="
-  }
-fi
+  fi
 
-if [ -z "$STATE_FILE" ]; then
-  echo "(note: $STATE_DIR is not writable, so this reminder cannot de-duplicate"
-  echo " and will repeat on every write this session.)"
-fi
+  if [ -z "$STATE_FILE" ]; then
+    echo "(note: $STATE_DIR is not writable, so this reminder cannot de-duplicate"
+    echo " and will repeat on every write this session.)"
+  fi
+}
 
+emit_context PreToolUse "$(reminder_text)"
 exit 0

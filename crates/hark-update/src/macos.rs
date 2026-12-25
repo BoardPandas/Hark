@@ -164,6 +164,14 @@ pub fn verify(staged: &Path) -> Result<(), UpdateError> {
 /// the whole bundle on the same filesystem, and rolls back if replacement fails.
 /// The caller must exit promptly after success, as on Windows.
 pub fn install(staged: &Path) -> Result<(), UpdateError> {
+    prepare_install(staged)?()
+}
+
+/// Validate and copy while the app can still report errors. Delay starting
+/// the helper's exit timer until the UI and storage have shut down.
+pub fn prepare_install(
+    staged: &Path,
+) -> Result<impl FnOnce() -> Result<(), UpdateError> + Send + 'static, UpdateError> {
     let running = running_bundle()?;
     let requirement = requirement(&running)?;
     let parent = running
@@ -185,7 +193,8 @@ pub fn install(staged: &Path) -> Result<(), UpdateError> {
     let helper = workspace.path().join("install.sh");
     std::fs::write(&helper, include_str!("macos-install.sh"))?;
     let log = std::fs::File::create(workspace.path().join("install.log"))?;
-    Command::new("/bin/sh")
+    let mut command = Command::new("/bin/sh");
+    command
         .arg(&helper)
         .arg(std::process::id().to_string())
         .arg(&running)
@@ -194,11 +203,13 @@ pub fn install(staged: &Path) -> Result<(), UpdateError> {
         .arg(crate::RELAUNCHED_FLAG)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log)
-        .spawn()?;
-    // The detached helper owns cleanup from this point onward.
-    let _ = workspace.keep();
-    Ok(())
+        .stderr(log);
+    Ok(move || {
+        command.spawn()?;
+        // The detached helper owns cleanup from this point onward.
+        let _ = workspace.keep();
+        Ok(())
+    })
 }
 
 #[cfg(test)]

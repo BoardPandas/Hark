@@ -23,6 +23,7 @@ pub(crate) const AAD_ENTRIES_INVOCATION: &[u8] = b"hark-store:v1:entries.invocat
 const META_ENCRYPTION_VERSION: &str = "encryption_version";
 const META_KEY_ID: &str = "key_id";
 const META_KEY_VERIFY: &str = "key_verify";
+const META_SCRUB: &str = "storage_scrub";
 const ENCRYPTION_VERSION_V1: &str = "1";
 const KEY_CHECK_SENTINEL: &str = "hark-store-key-check-v1";
 
@@ -137,27 +138,25 @@ pub(crate) fn ensure_encrypted(
                 return Err(StoreError::Crypto(hark_crypto::CryptoError::Decrypt));
             }
             try_ensure_plaintext_indexes(conn)?;
-            let healed = encrypt_unencrypted_rows(conn, ring)?;
+            encrypt_unencrypted_rows(conn, ring)?;
             if used_legacy {
                 rotate_all_rows(conn, ring)?;
             }
-            if (healed || used_legacy) && file_backed {
-                purge_freelist(conn)?;
-            }
-            Ok(())
         }
-        Some(_) => Err(StoreError::Crypto(hark_crypto::CryptoError::InvalidFormat(
-            "unsupported database encryption version",
-        ))),
+        Some(_) => {
+            return Err(StoreError::Crypto(hark_crypto::CryptoError::InvalidFormat(
+                "unsupported database encryption version",
+            )))
+        }
         None => {
             migrate_plaintext_to_encrypted(conn, ring)?;
             try_ensure_plaintext_indexes(conn)?;
-            if file_backed {
-                purge_freelist(conn)?;
-            }
-            Ok(())
         }
     }
+    if file_backed {
+        finish_scrub(conn)?;
+    }
+    Ok(())
 }
 
 fn migrate_plaintext_to_encrypted(conn: &mut Connection, ring: &KeyRing) -> Result<(), StoreError> {
@@ -539,6 +538,7 @@ fn encrypt_unencrypted_rows(conn: &mut Connection, ring: &KeyRing) -> Result<boo
         }
     }
 
+    require_scrub(&tx)?;
     tx.commit()?;
     Ok(true)
 }
@@ -662,6 +662,7 @@ fn rotate_all_rows(conn: &mut Connection, ring: &KeyRing) -> Result<(), StoreErr
 }
 
 fn write_meta(tx: &rusqlite::Transaction<'_>, ring: &KeyRing) -> Result<(), StoreError> {
+    require_scrub(tx)?;
     let sentinel = ring.encrypt_str(KEY_CHECK_SENTINEL, AAD_META_VERIFY)?;
     let key_id = ring.primary_key_id().to_string();
     for (k, v) in [
@@ -678,8 +679,33 @@ fn write_meta(tx: &rusqlite::Transaction<'_>, ring: &KeyRing) -> Result<(), Stor
     Ok(())
 }
 
-fn purge_freelist(conn: &Connection) -> Result<(), StoreError> {
-    conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+// VACUUM runs outside the transaction. Commit the obligation alongside the
+// changed rows. A second connection must not acknowledge a newer repair.
+fn require_scrub(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO store_meta (key, value) VALUES (?1, hex(randomblob(16)))",
+        [META_SCRUB],
+    )?;
+    Ok(())
+}
+
+fn finish_scrub(conn: &Connection) -> Result<(), StoreError> {
+    // Older builds left no evidence that the post-migration steps finished.
+    // Run them once on those databases, too.
+    let pending = read_meta(conn, META_SCRUB)?;
+    if pending.as_deref() == Some("done") {
+        return Ok(());
+    }
+    conn.execute_batch("VACUUM")?;
+    let busy: bool = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    if busy {
+        return Err(StoreError::ScrubBusy);
+    }
+    conn.execute(
+        "INSERT INTO store_meta (key, value) VALUES (?1, 'done')
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE store_meta.value = ?2",
+        params![META_SCRUB, pending],
+    )?;
     Ok(())
 }
 
@@ -691,6 +717,65 @@ mod tests {
 
     fn ring() -> KeyRing {
         KeyRing::from_master_keys(&MasterKey::generate().unwrap(), &[]).unwrap()
+    }
+
+    #[test]
+    fn a_reader_blocking_the_checkpoint_leaves_cleanup_for_the_next_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locked.db");
+        let key = ring();
+        let mut store = Store::open(&path).unwrap();
+        store.conn.busy_timeout(Duration::ZERO).unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader
+            .execute_batch("BEGIN; SELECT * FROM entries;")
+            .unwrap();
+
+        assert!(matches!(
+            ensure_encrypted(&mut store.conn, &key, true),
+            Err(StoreError::ScrubBusy)
+        ));
+        assert!(read_meta(&store.conn, META_KEY_VERIFY).unwrap().is_some());
+        reader.execute_batch("ROLLBACK").unwrap();
+        let schema = || {
+            reader
+                .pragma_query_value(None, "schema_version", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = schema();
+        drop(store);
+        drop(Store::open_encrypted(&path, &key).unwrap());
+        let after = schema();
+        assert!(after > before, "the interrupted VACUUM must be retried");
+        drop(Store::open_encrypted(&path, &key).unwrap());
+        assert_eq!(schema(), after, "ordinary opens must skip VACUUM");
+    }
+
+    #[test]
+    fn a_crash_after_healing_plaintext_cannot_skip_the_scrub() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("healed.db");
+        let key = ring();
+        let mut store = Store::open_encrypted(&path, &key).unwrap();
+        store.conn.execute_batch(
+            "INSERT INTO entries (ts_ms, raw_text, final_text, voice, stt_provider, stt_model, stt_ms, total_ms)
+             VALUES (1, 'repair this', 'repair this', 'direct', 'test', 'test', 1, 1);"
+        ).unwrap();
+        assert!(encrypt_unencrypted_rows(&mut store.conn, &key).unwrap());
+        // Simulate a stop between the commit and the out-of-transaction VACUUM.
+        store.conn.execute_batch("CREATE TABLE scratch(data); INSERT INTO scratch VALUES(zeroblob(65536)); DROP TABLE scratch;").unwrap();
+        let free_pages = |conn: &Connection| {
+            conn.pragma_query_value(None, "freelist_count", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert!(free_pages(&store.conn) > 0);
+        drop(store);
+        let reopened = Store::open_encrypted(&path, &key).unwrap();
+        assert_eq!(free_pages(&reopened.conn), 0);
+        assert_eq!(
+            reopened.entries(None, 1, 0).unwrap()[0].raw_text,
+            "repair this"
+        );
     }
 
     fn query_plan(conn: &Connection, sql: &str) -> String {

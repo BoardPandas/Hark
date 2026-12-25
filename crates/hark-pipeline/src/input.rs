@@ -42,6 +42,9 @@ struct Admission {
     /// Some(false) consumes the rest of a hold rejected while busy, even if
     /// transcription finishes before that hold's release.
     held: Option<bool>,
+    /// A superseding shortcut fires on the last key-up. Preserve the
+    /// admission decision from its Cancel, even if the worker finishes first.
+    takeover: Option<bool>,
 }
 
 impl Admission {
@@ -51,14 +54,29 @@ impl Admission {
                 if self.held.is_some() {
                     return None;
                 }
+                self.takeover = None;
                 let accepted = run.start_cycle();
                 self.held = Some(accepted);
                 accepted
             }
-            PttEvent::Up | PttEvent::UpMissed | PttEvent::Cancel => self.held.take() == Some(true),
+            PttEvent::Up | PttEvent::UpMissed => self.held.take() == Some(true),
+            PttEvent::Cancel => {
+                self.takeover = self.held.take();
+                self.takeover == Some(true)
+            }
             PttEvent::Intercepted(_) => true,
         };
         accepted.then_some(Edge { event, at_abs })
+    }
+
+    fn paste_last(&mut self, run: &RunControl) -> Option<WorkerInput> {
+        // The worker is blocked during transcription. If we queue a busy
+        // shortcut it will look idle on receipt and paste the result twice.
+        // A queued Cancel is different: it will discard its hold first.
+        self.takeover
+            .take()
+            .unwrap_or_else(|| !run.has_active_cycle())
+            .then_some(WorkerInput::PasteLast)
     }
 }
 
@@ -84,7 +102,7 @@ pub(crate) fn route(
                     DictationInput::Ptt(event) => admission
                         .observe(event, clock.total_written(), &run)
                         .map(WorkerInput::Edge),
-                    DictationInput::PasteLast => Some(WorkerInput::PasteLast),
+                    DictationInput::PasteLast => admission.paste_last(&run),
                 };
                 if let Some(msg) = out {
                     if tx.send(msg).is_err() {
@@ -128,6 +146,20 @@ mod tests {
     }
 
     #[test]
+    fn a_takeover_of_a_rejected_hold_stays_rejected_through_the_last_key_release() {
+        let run = RunControl::default();
+        assert!(run.start_cycle());
+        let mut admission = Admission::default();
+        assert!(admission.observe(PttEvent::Down, 10, &run).is_none());
+        assert!(admission.observe(PttEvent::Cancel, 20, &run).is_none());
+        // The worker finishes after the user presses the additional key
+        // but before the shortcut fires on the last key-up.
+        run.finish_cycle();
+        assert!(admission.paste_last(&run).is_none());
+        assert!(admission.paste_last(&run).is_some());
+    }
+
+    #[test]
     fn a_busy_hold_stays_rejected_when_the_worker_finishes_before_release() {
         let run = RunControl::default();
         let mut admission = Admission::default();
@@ -155,6 +187,38 @@ mod tests {
         }
         run.finish_cycle();
         assert!(admission.observe(PttEvent::Down, 30, &run).is_some());
+    }
+
+    #[test]
+    fn paste_last_is_dropped_at_observation_during_completion_or_recovery() {
+        let (_, consumer) = hark_audio::ring::ring(1_000);
+        let run = Arc::new(RunControl::default());
+        let (tx, input) = mpsc::channel();
+        let (output, commands) = route(input, consumer, run.clone()).unwrap();
+        let barrier = DictationInput::Ptt(PttEvent::Intercepted(hark_hotkey::PttKeyCode::LCtrl));
+        for event in [PttEvent::Down, PttEvent::Up] {
+            tx.send(DictationInput::Ptt(event)).unwrap();
+            assert!(matches!(output.recv(), Ok(WorkerInput::Edge(e)) if e.event == event));
+        }
+        // An independent paste chord and a chord that tried to take over
+        // a busy (rejected) hold must both be gone before completion.
+        tx.send(DictationInput::PasteLast).unwrap();
+        tx.send(DictationInput::Ptt(PttEvent::Down)).unwrap();
+        tx.send(DictationInput::Ptt(PttEvent::Cancel)).unwrap();
+        tx.send(DictationInput::PasteLast).unwrap();
+        tx.send(barrier).unwrap();
+        assert!(matches!(output.recv(), Ok(WorkerInput::Edge(_))));
+        run.finish_cycle();
+        assert!(run.start_cycle()); // Held-clip recovery also occupies the worker.
+        tx.send(DictationInput::PasteLast).unwrap();
+        tx.send(barrier).unwrap();
+        assert!(matches!(output.recv(), Ok(WorkerInput::Edge(_))));
+        run.finish_cycle();
+        tx.send(DictationInput::PasteLast).unwrap();
+        drop(tx);
+        drop(commands);
+        assert!(matches!(output.recv(), Ok(WorkerInput::PasteLast)));
+        assert!(output.recv().is_err());
     }
 
     #[test]

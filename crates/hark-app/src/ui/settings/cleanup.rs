@@ -26,6 +26,37 @@ pub(super) fn default_provider(kind: ProviderKind) -> VoiceProvider {
     }
 }
 
+fn provider_picker(ui: &mut Ui, draft: &mut Settings, bufs: &mut FormBufs) -> bool {
+    let current = draft.voice.provider.as_ref().map(|p| p.kind);
+    let mut override_on = current.is_some();
+    ui.checkbox(&mut override_on, "Use a different provider for cleanup");
+    let selected = override_on.then(|| {
+        let mut kind = current.unwrap_or(ProviderKind::Openai);
+        ui.horizontal_wrapped(|ui| {
+            ui.radio_value(&mut kind, ProviderKind::Openai, "OpenAI");
+            // Gemini chat uses REST even in builds without Live speech.
+            ui.radio_value(&mut kind, ProviderKind::Gemini, "Gemini");
+            ui.radio_value(
+                &mut kind,
+                ProviderKind::OpenaiCompatible,
+                "OpenAI-compatible",
+            );
+        });
+        kind
+    });
+    if selected == current {
+        return false;
+    }
+
+    // Reset the whole override, including hidden tuning, before this frame's
+    // editors can pair the new account with the previous provider's gateway.
+    draft.voice.provider = selected.map(default_provider);
+    bufs.cleanup_model.clear();
+    bufs.cleanup_base_url.clear();
+    bufs.cleanup_key_account.clear();
+    true
+}
+
 /// Returns the account changed here, including the shared STT key in Primary.
 pub(super) fn section(
     ui: &mut Ui,
@@ -41,29 +72,15 @@ pub(super) fn section(
     CollapsingHeader::new("Cleanup provider")
         .default_open(false)
         .show(ui, |ui| {
-            let mut override_on = draft.voice.provider.is_some();
-            if ui
-                .checkbox(&mut override_on, "Use a different provider for cleanup")
-                .changed()
-            {
-                draft.voice.provider = override_on.then(|| default_provider(ProviderKind::Openai));
-                bufs.cleanup_model.clear();
-                bufs.cleanup_base_url.clear();
-                bufs.cleanup_key_account.clear();
+            if provider_picker(ui, draft, bufs) {
+                *cleanup_keys = None;
+                if primary {
+                    stt_keys.clear_editor();
+                }
             }
 
-            let stt_account = draft.provider.kind.label().to_string();
+            let stt_account = draft.provider.kind.label();
             if let Some(p) = &mut draft.voice.provider {
-                ui.horizontal_wrapped(|ui| {
-                    for (kind, label) in [
-                        (ProviderKind::Openai, "OpenAI"),
-                        (ProviderKind::OpenaiCompatible, "OpenAI-compatible"),
-                    ] {
-                        // Deepgram is absent by design: no chat product.
-                        ui.radio_value(&mut p.kind, kind, label);
-                    }
-                });
-
                 ui.label(RichText::new("Chat model").weak());
                 let hint = if p.kind == ProviderKind::OpenaiCompatible {
                     "Leave blank only if the server picks a model".to_owned()
@@ -102,19 +119,24 @@ pub(super) fn section(
                     .key_account
                     .clone()
                     .unwrap_or_else(|| p.kind.label().to_string());
-                if same_account(&account, &stt_account) && primary {
+                if same_account(&account, stt_account) && primary {
                     // The same section as the hidden Speech to text box, so
                     // its cached status (and the no-key callout) stays true.
                     changed = stt_keys.show(ui, saved, draft);
                     *cleanup_keys = None;
-                } else if same_account(&account, &stt_account) {
-                    ui.label(
-                        RichText::new(format!(
-                            "Uses the \"{account}\" key already stored for speech to text."
-                        ))
-                        .small()
-                        .weak(),
-                    );
+                } else if same_account(&account, stt_account) {
+                    let text = match stt_keys.status() {
+                        hark_keychain::KeyStatus::Stored => {
+                            format!("Uses the \"{account}\" key stored for speech to text.")
+                        }
+                        hark_keychain::KeyStatus::Missing => {
+                            format!("No key stored for \"{account}\". Add it under Speech to text.")
+                        }
+                        hark_keychain::KeyStatus::Backend(_) => {
+                            format!("Can't check the shared \"{account}\" key. See Speech to text.")
+                        }
+                    };
+                    ui.label(RichText::new(text).small().weak());
                     *cleanup_keys = None;
                 } else {
                     let section =
@@ -353,16 +375,21 @@ fn inherited_line(ui: &mut Ui, draft: &Settings) {
 mod tests {
     use super::*;
     use crate::ui::settings::form;
+    use hark_keychain::KeyStatus;
 
     fn labels(draft: &mut Settings, bufs: &mut FormBufs) -> Vec<String> {
+        labels_with_status(draft, bufs, KeyStatus::Stored)
+    }
+
+    fn labels_with_status(
+        draft: &mut Settings,
+        bufs: &mut FormBufs,
+        status: KeyStatus,
+    ) -> Vec<String> {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         ctx.memory_mut(|m| m.set_everything_is_visible(true));
-        let mut key = KeySection::with_status(
-            "stt",
-            draft.provider.kind.label(),
-            hark_keychain::KeyStatus::Stored,
-        );
+        let mut key = KeySection::with_status("stt", draft.provider.kind.label(), status);
         let saved = draft.clone();
         let mut output = ctx.run_ui(Default::default(), |ui| {
             form::model_endpoint_section(ui, draft, bufs);
@@ -386,6 +413,93 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn switching_cleanup_presets_cannot_reuse_the_gateway_or_its_settings() {
+        for (label, kind, alias) in [
+            ("OpenAI", ProviderKind::Openai, ""),
+            ("Gemini", ProviderKind::Gemini, "key_account='old-account'"),
+        ] {
+            let mut draft = Settings::from_toml(&format!(
+                "[voice.provider]\nkind='openai-compatible'\nbase_url='https://old.example/v1'\n\
+                 model='old-model'\ntemperature=0.7\nreasoning_effort='high'\n{alias}"
+            ))
+            .unwrap();
+            let mut bufs = FormBufs::from_settings(&draft);
+            let ctx = egui::Context::default();
+            let mut frame = |events| {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        provider_picker(ui, &mut draft, &mut bufs);
+                    },
+                );
+                out.textures_delta.clear();
+                out.shapes
+                    .into_iter()
+                    .find_map(|s| match s.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.visual_bounding_rect().center())
+                        }
+                        _ => None,
+                    })
+                    .expect("cleanup preset is selectable")
+            };
+            let pos = frame(vec![]);
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            assert_eq!(draft.voice.provider, Some(default_provider(kind)));
+            assert!(
+                bufs.cleanup_model.is_empty()
+                    && bufs.cleanup_base_url.is_empty()
+                    && bufs.cleanup_key_account.is_empty()
+            );
+            let CleanupResolution::Resolved(target) = hark_config::resolve_cleanup_provider(
+                &draft.provider,
+                &draft.voice,
+                VoiceName::Clean,
+            ) else {
+                panic!("expected the selected preset")
+            };
+            assert_eq!(
+                target.key_source,
+                CleanupKeySource::Account(kind.label().into())
+            );
+            assert_eq!(
+                Some(target.base_url),
+                default_provider(kind).resolved_base_url()
+            );
+        }
+    }
+
+    #[test]
+    fn shared_cleanup_reports_the_cached_speech_key_status() {
+        let mut draft =
+            Settings::from_toml("[provider]\nkind='openai'\n[voice.provider]\nkind='openai'")
+                .unwrap();
+        let mut bufs = FormBufs::from_settings(&draft);
+        for (status, expected) in [
+            (KeyStatus::Stored, "Uses the \"openai\" key stored"),
+            (KeyStatus::Missing, "No key stored for \"openai\""),
+            (
+                KeyStatus::Backend("locked".into()),
+                "Can't check the shared \"openai\" key",
+            ),
+        ] {
+            let text = labels_with_status(&mut draft, &mut bufs, status);
+            assert!(text.iter().any(|s| s.starts_with(expected)));
+        }
     }
 
     #[test]

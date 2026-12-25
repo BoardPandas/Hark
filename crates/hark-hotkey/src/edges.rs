@@ -165,6 +165,14 @@ impl ChordTracker {
         self.member_down.iter().all(|d| !*d)
     }
 
+    pub(crate) fn released_member(&self, key: PttKeyCode) -> bool {
+        self.chord
+            .keys
+            .iter()
+            .zip(&self.member_down)
+            .any(|(&member, &down)| key == member && !down)
+    }
+
     pub fn new(chord: PttChord) -> ChordTracker {
         ChordTracker::with_lock_suppression(chord, false)
     }
@@ -421,6 +429,12 @@ impl ChordTracker {
             return None;
         }
         let key = self.chord.keys[idx];
+        // Modifiers do not auto-repeat. A second make after e.g. Win+L can
+        // be a fresh press whose break was lost on the secure desktop.
+        // Its async state is still "up" in the low-level callback.
+        if key.is_modifier() {
+            return None;
+        }
         if physically_down(key) {
             self.confirmed[idx] = true;
             return None;

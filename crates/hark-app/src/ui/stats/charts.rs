@@ -27,6 +27,15 @@ fn date_label(date: Date) -> String {
     format!("{}/{}", date.month(), date.day())
 }
 
+/// Position each grid line at the integer it labels, on the same scale as
+/// the bars. A one-word scale has no interior tick.
+fn word_ticks(max: i64) -> impl Iterator<Item = (i64, f32)> {
+    std::iter::once(0)
+        .chain((max > 1).then_some(max / 2))
+        .chain([max])
+        .map(move |value| (value, value as f32 / max as f32))
+}
+
 pub fn daily(ui: &mut Ui, days: &[DailyActivity]) {
     let values = buckets(days);
     ui.label(
@@ -58,14 +67,13 @@ pub fn daily(ui: &mut Ui, days: &[DailyActivity]) {
     let max = values.iter().map(|day| day.words).max().unwrap_or(0).max(1);
     let font = FontId::proportional(theme::META_SIZE);
     let color = ui.visuals().weak_text_color();
-    for ratio in [0.0, 0.5, 1.0] {
+    for (value, ratio) in word_ticks(max) {
         let y = plot.bottom() - plot.height() * ratio;
         ui.painter().hline(
             plot.x_range(),
             y,
             Stroke::new(1.0, theme::divider(ui.visuals())),
         );
-        let value = (max as f32 * ratio).round() as i64;
         let label = if value >= 1_000 {
             format!("{:.1}k", value as f32 / 1_000.0)
         } else {
@@ -244,6 +252,14 @@ pub fn activity(ui: &mut Ui, data: &Insights) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_ticks_are_unique_and_line_up_with_whole_words() {
+        let ticks = |max| word_ticks(max).collect::<Vec<_>>();
+        assert_eq!(ticks(1), [(0, 0.0), (1, 1.0)]);
+        assert_eq!(ticks(2), [(0, 0.0), (1, 0.5), (2, 1.0)]);
+        assert_eq!(ticks(3), [(0, 0.0), (1, 1.0 / 3.0), (3, 1.0)]);
+    }
 
     #[test]
     fn weekly_groups_keep_partial_tail_and_exact_dates_and_totals() {

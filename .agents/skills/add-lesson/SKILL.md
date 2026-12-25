@@ -200,12 +200,17 @@ so `.gitattributes eol=lf` does not govern this path -- a CRLF scratch file (whi
 tool produces on Windows) otherwise puts CRs straight into the knowledge base, and 24 of them
 arrived in a shelf index that way on 2026-09-10.
 
-**If the ref update is refused**, `main` moved while you were composing. Nothing was lost and
-nothing was clobbered. Re-read the two index files, re-apply your edits on top of the NEW
-content, capture a new `BASE` first, reread every file at that ref, reapply and validate.
+**Retry only a confirmed non-fast-forward conflict.** Capture a new `BASE` first,
+reread every affected file at that ref, reapply the edits and validate them again.
 Stop after two conflict retries and report the competing work. Never retry with force.
 
-Then delete the scratch files: `rm -f .agent-scratch/llg-*.md` (leave the directory: other skills share it)
+**For any other ref update error**, check whether `main` already contains the
+commit SHA printed by the script. A lost response can follow a successful update.
+If the commit landed, continue to verification without publishing again. Otherwise
+keep the scratch files, stop and report the error and SHA, including any uncertainty.
+
+After confirming publication, delete the scratch files with `rm -f .agent-scratch/llg-*.md`.
+Leave the shared scratch directory in place.
 
 ## Step 7: Close the loop -- does this lesson ALSO need enforcement?
 

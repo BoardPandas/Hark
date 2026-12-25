@@ -36,13 +36,18 @@ impl PacketClock {
     }
 }
 
+struct SourceCursor {
+    end: u64,
+    paused: bool,
+}
+
 pub(super) struct Mixer {
     producer: Producer,
     origin_ns: u64,
     emitted: u64,
     end: u64,
     pending: VecDeque<f32>,
-    sources: HashMap<String, u64>,
+    sources: HashMap<String, SourceCursor>,
     captured_frames: Arc<AtomicU64>,
 }
 
@@ -62,7 +67,16 @@ impl Mixer {
     pub fn add_source(&mut self, source: &str) {
         self.sources
             .entry(source.to_owned())
-            .or_insert(self.emitted);
+            .or_insert(SourceCursor {
+                end: self.emitted,
+                paused: false,
+            });
+    }
+
+    pub fn set_paused(&mut self, source: &str, paused: bool) {
+        if let Some(cursor) = self.sources.get_mut(source) {
+            cursor.paused = paused;
+        }
     }
 
     pub fn remove_source(&mut self, source: &str) {
@@ -82,7 +96,7 @@ impl Mixer {
         for (i, samples) in samples.chunks(BATCH).enumerate() {
             let start = start + (i * BATCH) as u64;
             let end = start + samples.len() as u64;
-            let Some(previous_end) = self.sources.get(source).copied() else {
+            let Some(previous_end) = self.sources.get(source).map(|cursor| cursor.end) else {
                 return late;
             };
             // Keep at most MAX_PENDING samples even when a source stops
@@ -103,7 +117,10 @@ impl Mixer {
                     }
                 }
             }
-            *self.sources.get_mut(source).expect("source checked above") = previous_end.max(end);
+            self.sources
+                .get_mut(source)
+                .expect("source checked above")
+                .end = previous_end.max(end);
             self.end = self.end.max(end);
             self.captured_frames.store(self.end, Ordering::Release);
             self.flush_ready();
@@ -112,7 +129,15 @@ impl Mixer {
     }
 
     pub fn flush_due(&mut self, now_ns: u64) {
-        let due = self.position(now_ns).saturating_sub(MAX_PENDING as u64);
+        let now = self.position(now_ns);
+        if self.sources.values().all(|cursor| cursor.paused) {
+            // With no taps, or only paused taps, there are no packets to
+            // advance the timeline. Keep the same margin for queued audio
+            // on resume and avoid a ring-sized burst after a long pause.
+            self.end = self.end.max(now);
+            self.captured_frames.store(self.end, Ordering::Release);
+        }
+        let due = now.saturating_sub(MAX_PENDING as u64);
         self.emit_until(due.min(self.end));
     }
 
@@ -125,7 +150,14 @@ impl Mixer {
     }
 
     fn flush_ready(&mut self) {
-        let ready = self.sources.values().copied().min().unwrap_or(self.end);
+        // Removing the last tap releases buffered audio. The silence clock
+        // can run ahead of it, so leave that margin for a replacement tap.
+        let ready = self
+            .sources
+            .values()
+            .map(|cursor| cursor.end)
+            .min()
+            .unwrap_or(self.emitted + self.pending.len() as u64);
         self.emit_until(ready.min(self.end));
     }
 
@@ -219,6 +251,42 @@ mod tests {
         mixer.finish();
         assert_eq!(consumer.total_written(), 16_000);
         assert_eq!(consumer.read_range(0, 16_000).unwrap(), vec![0.25; 16_000]);
+    }
+
+    #[test]
+    fn playback_gap_advances_the_ring_before_a_replacement_node_appears() {
+        let (producer, consumer) = ring(32_000);
+        let mut mixer = Mixer::new(0, producer, Arc::default());
+        mixer.add_source("call");
+        mixer.push("call", 0, &[0.25; 160]);
+        mixer.remove_source("call");
+        mixer.flush_due(1_000_000_000);
+        assert_eq!(consumer.total_written(), 12_000);
+        mixer.add_source("replacement");
+        mixer.push("replacement", 1_000_000_000, &[0.5; 160]);
+        mixer.finish();
+        let output = consumer.read_range(0, 16_160).unwrap();
+        assert_eq!(&output[..160], &[0.25; 160]);
+        assert!(output[160..16_000].iter().all(|s| *s == 0.0));
+        assert_eq!(&output[16_000..], &[0.5; 160]);
+    }
+
+    #[test]
+    fn retiring_all_paused_sources_keeps_the_margin_for_new_packets() {
+        let (producer, consumer) = ring(16_000);
+        let mut mixer = Mixer::new(0, producer, Arc::default());
+        for key in ["first", "second"] {
+            mixer.add_source(key);
+            mixer.set_paused(key, true);
+        }
+        mixer.flush_due(1_000_000_000);
+        assert_eq!(consumer.total_written(), 12_000);
+        mixer.remove_source("first");
+        mixer.remove_source("second");
+        assert_eq!(consumer.total_written(), 12_000);
+        mixer.add_source("next");
+        assert_eq!(mixer.push("next", 875_000_000, &[0.5; 160]), 0);
+        assert_eq!(consumer.read_range(14_000, 14_160).unwrap(), vec![0.5; 160]);
     }
 
     #[test]

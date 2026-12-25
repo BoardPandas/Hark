@@ -69,8 +69,7 @@ pub(super) fn window_is_silent(samples: &[i16]) -> bool {
 }
 
 /// Whether both channels of `chunks` (left = Me, right = Them) stay under
-/// the floor. Stops reading as soon as both channels have been heard, so a
-/// normal meeting costs a few seconds of audio, not the whole file.
+/// the floor. Once either side crosses it no later window can undo that.
 fn chunks_are_silent<I, E>(chunks: I) -> Result<bool, E>
 where
     I: IntoIterator<Item = Result<(Vec<i16>, Vec<i16>), E>>,
@@ -80,7 +79,7 @@ where
         let (left, right) = chunk?;
         me.push(&left);
         them.push(&right);
-        if me.heard() && them.heard() {
+        if me.heard() || them.heard() {
             return Ok(false);
         }
     }
@@ -150,6 +149,18 @@ mod tests {
             chunks_are_silent(chunks(quiet_speech, vec![0; TEN_SECONDS])),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn one_audible_channel_stops_the_scan_at_the_first_complete_window() {
+        for (left, right) in [(0, 300), (300, 0)] {
+            let chunks: Vec<Chunk<&str>> = vec![
+                Ok((vec![left; WINDOW - 1], vec![right; WINDOW - 1])),
+                Ok((vec![left], vec![right])),
+                Err("read past the decision"),
+            ];
+            assert_eq!(chunks_are_silent(chunks), Ok(false));
+        }
     }
 
     #[test]

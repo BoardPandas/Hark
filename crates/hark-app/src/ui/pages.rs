@@ -119,6 +119,14 @@ pub fn show(
     storage: Option<&StorageHandle>,
     storage_error: Option<&str>,
 ) {
+    // Navigation (including tray and footer shortcuts) can skip the old
+    // editor's lost-focus frame. Save before History can prime another add.
+    if *page != Page::Spellbook
+        && views.spellbook.finish_edit(&mut settings.spellbook.entries)
+        && !persist_spellbook(ui, settings, pipeline, views)
+    {
+        *page = Page::Spellbook;
+    }
     let column = theme::CONTENT_WIDTH.min(ui.available_width());
     let pad = ((ui.available_width() - column) / 2.0).max(0.0);
     ui.horizontal_top(|ui| {
@@ -247,8 +255,8 @@ fn header(ui: &mut Ui, page: Page) {
     ui.add_space(theme::SECTION_GAP);
 }
 
-/// Spellbook edits persist immediately and restart the pipeline (bias
-/// terms are baked in at start). The settings draft mirrors the change so a
+/// Spellbook edits persist immediately and refresh the pipeline when idle
+/// (bias terms are baked in at start). The settings draft mirrors the change so a
 /// later Save does not resurrect deleted terms.
 fn spellbook(
     ui: &mut Ui,
@@ -269,7 +277,7 @@ fn spellbook(
     }
 }
 
-/// Write the Spellbook and restart the pipeline. Returns false when the save
+/// Write the Spellbook and queue a refresh. Returns false when the save
 /// failed; the notice is on the Spellbook page.
 fn persist_spellbook(
     ui: &Ui,
@@ -277,15 +285,27 @@ fn persist_spellbook(
     pipeline: &mut PipelineController,
     views: &mut Views,
 ) -> bool {
-    let failure = settings::save_to_disk(settings).err();
+    let failure = save_vocabulary(ui.ctx(), settings, pipeline, settings::save_to_disk).err();
     let saved = failure.is_none();
     views.spellbook.set_notice(failure);
-    pipeline.start(settings, ui.ctx());
     views.settings.draft.spellbook = settings.spellbook.clone();
     saved
 }
 
-/// Invocation edits persist immediately and restart the pipeline (the
+/// Both editors persist immediately. The worker can still apply valid
+/// in-memory edits if writing to disk fails.
+pub(crate) fn save_vocabulary(
+    ctx: &egui::Context,
+    settings: &Settings,
+    pipeline: &mut PipelineController,
+    save: impl FnOnce(&Settings) -> Result<(), String>,
+) -> Result<(), String> {
+    let result = save(settings);
+    pipeline.request_refresh(ctx);
+    result
+}
+
+/// Invocation edits persist immediately and refresh the idle pipeline (the
 /// trigger matcher is built at pipeline start). Same four obligations as
 /// `spellbook`, in the same order.
 fn invocations(
@@ -295,10 +315,8 @@ fn invocations(
     views: &mut Views,
 ) {
     if views.invocations.show(ui, &mut settings.invocations) {
-        views
-            .invocations
-            .set_notice(settings::save_to_disk(settings).err());
-        pipeline.start(settings, ui.ctx());
+        let failure = save_vocabulary(ui.ctx(), settings, pipeline, settings::save_to_disk).err();
+        views.invocations.set_notice(failure);
         // Load-bearing. The Settings page edits a *draft* copy of the whole
         // Settings struct and writes it wholesale on Save. Without this
         // line that draft still holds the pre-edit invocations, so opening

@@ -25,6 +25,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
+import { gitFixtureEnv } from "./git-fixture-env.mjs";
 
 const SCRIPTS = resolve(dirname(fileURLToPath(import.meta.url)), "../.claude/scripts");
 const { hooks } = JSON.parse(readFileSync(join(SCRIPTS, "../settings.json"), "utf8"));
@@ -33,9 +34,7 @@ const PKG = (v) => `{\n  "name": "fixture",\n  "version": "${v}"\n}\n`;
 
 // A fixture git must not inherit a parent repo's GIT_DIR (e.g. when run from a
 // git hook), and the hooks must not inherit an opt-out from the caller's shell.
-const env = Object.fromEntries(
-  Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_") && k !== "SKIP_CHANGELOG"),
-);
+const env = gitFixtureEnv();
 
 // On Windows, `bash` on PATH can be WSL's launcher, which cannot see C:\ paths the
 // way the harness's Git Bash does. Take the bash that ships with git itself.
@@ -53,7 +52,8 @@ const BASH = findBash();
 const git = (cwd, ...args) =>
   execFileSync(
     "git",
-    ["-c", "user.name=Hook Test", "-c", "user.email=hook@test.invalid", "-c", "commit.gpgsign=false", ...args],
+    ["-c", "user.name=Hook Test", "-c", "user.email=hook@test.invalid", "-c", "commit.gpgsign=false",
+      "-c", "core.hooksPath=/dev/null", ...args],
     { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
 
@@ -109,12 +109,12 @@ const setState = (repo, state) => {
 
 // Runs a hook as the harness does. `cwd: undefined` omits the field, as an older
 // harness or a direct invocation would.
-const runHook = (script, { command, cwd, processCwd = main, event = "PreToolUse" }) => {
-  const payload = { hook_event_name: event, tool_name: "Bash", tool_input: { command } };
+const runHook = (script, { command, cwd, processCwd = main, event = "PreToolUse", tool = "Bash", path }) => {
+  const payload = { hook_event_name: event, tool_name: tool, tool_input: { command, file_path: path }, session_id: "fixture" };
   if (cwd !== undefined) payload.cwd = cwd;
   const r = spawnSync(BASH, [join(SCRIPTS, script).replace(/\\/g, "/")], {
     cwd: processCwd,
-    env,
+    env: { ...env, TMPDIR: root.replace(/\\/g, "/") },
     input: JSON.stringify(payload),
     encoding: "utf8",
   });
@@ -310,6 +310,56 @@ test("--amend, a merge in progress, and the initial commit are exempt", () => {
   assertAllows(gate({ command: "git commit -m first", cwd: fresh }), "initial commit");
 });
 
+test("--amend is an exemption only as a commit option, including after grouped flags", () => {
+  setState(main, "clean");
+  for (const command of [
+    "git commit -m '--amend'",
+    "git commit -qm '--amend'",
+    "git commit -sam '--amend'",
+    "git commit -m ok --trailer '--amend'",
+    "git commit -m ok -- --amend",
+  ]) {
+    assertBlocks(gate({ command }), command);
+    assert.match(contextOf(runHook("pre-commit-changelog-reminder.sh", { command }), "PreToolUse"), /VERSION UPDATE REQUIRED/);
+  }
+  for (const command of ["git -c color.ui=false commit -qm msg --amend", "git commit -mm --amend"]) {
+    assertAllows(gate({ command }), command);
+  }
+});
+
+test("the last amend switch wins unless it is a value or pathspec", () => {
+  setState(main, "clean");
+  for (const command of [
+    "git commit --amend --no-amend -m update",
+    "git commit --amend --no-ame -m update",
+    "git commit --amend --no-amend -m '--amend'",
+  ]) assertBlocks(gate({ command }), command);
+  for (const command of [
+    "git commit --amend --no-amend --amend",
+    "git commit --amend -m '--no-amend'",
+    "git commit --amend -- --no-amend",
+    "git commit --no-amend --ame --no-edit",
+  ]) assertAllows(gate({ command }), command);
+});
+
+test("abbreviated commit options consume their values before testing for amend", () => {
+  setState(main, "clean");
+  for (const option of ["--mess", "--m", "--me", "--mes", "--messa", "--messag", "--tr", "--fil"]) {
+    const command = `git commit ${option} '--amend'`;
+    assertBlocks(gate({ command }), command);
+  }
+  for (const command of ["git commit --mess=ok --amend", "git commit --amend --mess '--no-amend'"]) {
+    assertAllows(gate({ command }), command);
+  }
+});
+
+test("apostrophes in quoted prose cannot hide the next commit", () => {
+  setState(main, "clean");
+  const command = `printf "%s" "don't" && git commit -m "ship it" && echo 'done'`;
+  assertBlocks(gate({ command }), command);
+  assert.match(contextOf(runHook("pre-commit-changelog-reminder.sh", { command }), "PreToolUse"), /VERSION UPDATE REQUIRED/);
+});
+
 test("non-commit git commands are left alone", () => {
   setState(main, "clean");
   assertAllows(gate({ command: "git log --grep=commit", cwd: main }), "log");
@@ -352,6 +402,26 @@ test("commit exemptions and state checks belong to each target in a compound com
 
 // ---------------------------------------------------------- advisory hooks
 
+test("both plan events and plan files deliver the appropriate PreToolUse context", () => {
+  for (const [tool, expected] of [["EnterPlanMode", /Before creating this plan/], ["ExitPlanMode", /BEFORE PRESENTING/]]) {
+    assert.match(contextOf(runHook("pre-plan-kb-check.sh", { tool }), "PreToolUse"), expected);
+  }
+  const path = 'tasks/plan "quoted".md';
+  const text = contextOf(runHook("pre-write-kb-check.sh", { tool: "Write", path }), "PreToolUse");
+  assert.ok(text.includes(path));
+  assert.match(text, /Consult BOTH/);
+});
+
+test("migration edits deliver SQLite advice once per session, independently of other shelves", () => {
+  const edit = (path) => runHook("pre-write-kb-check.sh", { tool: "Edit", path });
+  const first = edit("crates/hark-store/migrations/001_init.sql");
+  assert.match(first.stdout, /kb\/sqlite\/llms\.txt/);
+  assert.doesNotMatch(contextOf(first, "PreToolUse"), /postgres/);
+  assert.equal(edit("crates\\hark-store\\migrations\\002_stats_total_ms.sql").stdout, "");
+  assert.match(contextOf(edit("crates/hark-store/src/lib.rs"), "PreToolUse"), /kb\/rust\/llms\.txt/);
+  assert.equal(edit("README.md").stdout, "");
+});
+
 test("the reminder reaches the model as additionalContext when the contract is unmet", () => {
   setState(main, "clean");
   const text = contextOf(
@@ -386,6 +456,50 @@ test("the here-string block points at a message file that can exist in a worktre
   const r = runHook("check-commit-herestring.sh", { command: "git commit -F - @'\nmsg\n'@", cwd: wt });
   assertBlocks(r, "here-string syntax", /here-string/);
   assert.doesNotMatch(r.stderr, /\.git\/CLAUDE_COMMIT_MSG/, "in a worktree .git is a file");
+});
+
+test("a single-quoted subject can begin or end with an at sign", () => {
+  for (const command of ["git commit -m '@scope: update'", "git commit -m 'end@'", "git commit -m '@'"]) {
+    assertAllows(runHook("check-commit-herestring.sh", { command }), command);
+  }
+});
+
+// Mock the CLI at the process boundary. Node's permission model also forbids
+// child processes here in case a future refactor ever bypasses the mock.
+test("KB publishing distinguishes non-fast-forward rejections from unconfirmed ref updates", () => {
+  const script = join(SCRIPTS, "kb-commit.mjs");
+  const mock = `
+    const cp = require("node:child_process");
+    cp.execFileSync = (file, args) => {
+      if (file !== "gh" || args[0] !== "api") throw Error("unexpected command");
+      if (!args.includes("PATCH")) return JSON.stringify({ sha: "b".repeat(40), tree: { sha: "c".repeat(40) } });
+      if (!args.includes("force=false")) throw Error("missing non-forced update");
+      throw Object.assign(Error("failed"), JSON.parse(process.env.MOCK_FAILURE));
+    };
+    require("node:module").syncBuiltinESMExports();
+    import(require("node:url").pathToFileURL(process.argv[1]));
+  `;
+  for (const [error, conflict] of [
+    [{ stderr: "gh: Update is not a fast forward (HTTP 422)" }, true],
+    [{ stdout: '{"message":"Update is not a fast forward"}', stderr: "gh: HTTP 422" }, true],
+    [{ stderr: "gh: Not Found (HTTP 404)" }, false],
+    [{ stderr: "gh: Validation Failed (HTTP 422)" }, false],
+    [{ stderr: "connection reset" }, false],
+  ]) {
+    const r = spawnSync(process.execPath, [
+      "--permission", "--allow-fs-read=*", "--input-type=commonjs", "-e", mock, script,
+      "--repo", "fixture/test", "--base", "a".repeat(40), "--message", "test", "test.md", "CHANGELOG.md",
+    ], { cwd: main, env: { MOCK_FAILURE: JSON.stringify(error) }, encoding: "utf8" });
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /bbbbbbb/);
+    assert.match(r.stderr, /do not retry with force/i);
+    if (conflict) assert.match(r.stderr, /fresh --base/);
+    else {
+      assert.doesNotMatch(r.stderr, /moved|not on the branch|fresh --base/);
+      assert.ok(r.stderr.includes(error.stderr), r.stderr);
+      assert.match(r.stderr, /check|verify/i);
+    }
+  }
 });
 
 // ---- require-release-authorization.sh: the production-deploy gate.

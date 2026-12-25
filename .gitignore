@@ -60,7 +60,7 @@ Thumbs.db
 .DS_Store
 Desktop.ini
 ehthumbs.db
-Icon?
+Icon[[:cntrl:]]
 
 # Logs
 *.log

@@ -160,18 +160,36 @@ collect_git_command() {
   return 0
 }
 
+commit_option_takes_value() {
+  # -qm takes the next word as a message. In -mm the second m IS the
+  # message, so only switches without arguments may precede a value flag.
+  local option value_flag='^-[qvseaiopnz]*[mFcCtU]$'
+  case "$1" in
+    --?*)
+      # Git accepts unambiguous prefixes such as --mess. An attached
+      # value (--mess=text) cannot match any of these option names.
+      for option in --message --file --author --date --reuse-message --reedit-message \
+          --fixup --squash --trailer --template --cleanup --pathspec-from-file \
+          --unified --inter-hunk-context; do
+        case "$option" in "$1"*) return 0 ;; esac
+      done
+      return 1 ;;
+    *) [[ $1 =~ $value_flag ]] ;;
+  esac
+}
+
 commit_amends() {
+  local amend=0
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --) break ;;
-      --amend) return 0 ;;
-      -m|--message|-F|--file|-C|-c|--author|--date|--reuse-message|--reedit-message)
-        [ "$#" -ge 2 ] || break
-        shift ;;
+      --am|--ame|--amen|--amend) amend=1 ;;
+      --no-am|--no-ame|--no-amen|--no-amend) amend=0 ;;
+      -*) if [ "$#" -ge 2 ] && commit_option_takes_value "$1"; then shift; fi ;;
     esac
     shift
   done
-  return 1
+  [ "$amend" = 1 ]
 }
 
 # Targets are resolved against the payload cwd. Changing the hook's own

@@ -22,18 +22,29 @@ pub(crate) struct HeldClip {
     pub(super) foreground_app: Option<String>,
 }
 
+impl Worker {
+    /// Publish before the cycle is released, even if the UI has yet to
+    /// receive the failed transcription or its ClipHeld notification.
+    pub(super) fn set_held(&mut self, clip: Option<HeldClip>) {
+        self.control.set_clip_held(clip.is_some());
+        self.held = clip;
+    }
+}
+
 /// The UI asked to retry the held clip. Honoured only when the worker is idle
 /// and no hold is queued: a retry blocks the worker for as long as a
 /// transcription takes, and it must never race a dictation for the cycle.
 /// Always answers with an event, so the UI's busy state cannot stick.
 pub(super) fn retry_requested(worker: &mut Worker, state: PipelineState) {
     let events = worker.events.clone();
+    // Keep the held bit set while borrowing the audio for a retry.
     let Some(clip) = worker.held.take() else {
+        worker.set_held(None);
         let _ = events.send(PipelineEvent::ClipHeld { held: false });
         return;
     };
     if !matches!(state, PipelineState::Idle) || !worker.control.start_cycle() {
-        worker.held = Some(clip);
+        worker.set_held(Some(clip));
         log::info!("retry of the held clip declined: a dictation is in progress");
         let _ = events.send(PipelineEvent::ClipHeld { held: true });
         return;
@@ -55,8 +66,10 @@ pub(super) fn retry_requested(worker: &mut Worker, state: PipelineState) {
         }
     };
     if !recovered && !worker.control.is_cancelled() {
-        worker.held = Some(clip);
+        worker.set_held(Some(clip));
         let _ = events.send(PipelineEvent::ClipHeld { held: true });
+    } else {
+        worker.set_held(None);
     }
     worker.control.finish_cycle();
 }
@@ -85,9 +98,10 @@ fn retry_clip(worker: &mut Worker, clip: &HeldClip) -> bool {
     // full attempt-plus-retry once.
     let outcome = match transcribe_clip(worker, &clip.samples, &wav, false, false) {
         Ok(outcome) => outcome,
+        Err(_) if worker.control.is_cancelled() => return false,
         Err(e) => {
             log::error!("retry transcription failed: {e}");
-            fail(FailStage::Transcribe, e.to_string());
+            fail(FailStage::transcription(&e), e.to_string());
             return false;
         }
     };
@@ -121,7 +135,7 @@ fn retry_clip(worker: &mut Worker, clip: &HeldClip) -> bool {
         },
     );
     if !record.final_text.is_empty() {
-        worker.last_text = Some(record.final_text.clone());
+        worker.last_text.set(Some(record.final_text.clone()));
     }
     log::info!(
         "held clip recovered: {} chars; not pasted",

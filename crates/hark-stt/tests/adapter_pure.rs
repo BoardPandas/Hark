@@ -217,6 +217,34 @@ fn an_unparseable_body_still_yields_a_usable_auth_error() {
 }
 
 #[test]
+fn a_recognized_auth_reason_keeps_the_key_hint_only_for_401() {
+    for (field, reason) in [
+        ("type", "authentication_error"),
+        ("status", "UNAUTHENTICATED"),
+    ] {
+        let body = serde_json::json!({"error": {field: reason, "message": "private"}}).to_string();
+        for status in [401, 403] {
+            let message = error_for_status("openai", status, None, &body).to_string();
+            assert!(message.contains(reason));
+            assert!(!message.contains("private"));
+            assert_eq!(message.contains("check your API key"), status == 401);
+        }
+    }
+}
+
+#[test]
+fn rate_limits_show_only_the_available_retry_delay() {
+    for (delay, suffix) in [
+        (None, ""),
+        (Some(1), ". Try again in 1 second"),
+        (Some(7), ". Try again in 7 seconds"),
+    ] {
+        let message = error_for_status("gateway", 429, delay, "private").to_string();
+        assert_eq!(message, format!("rate limited by gateway{suffix}"));
+    }
+}
+
+#[test]
 fn status_429_maps_to_rate_limited_with_retry_after() {
     let err = error_for_status("gateway", 429, Some(7), "slow down");
     match err {

@@ -29,6 +29,74 @@ fn socket_errors_and_close_reasons_never_expose_remote_content() {
     assert!(!format!("{safe} {safe:?}").contains(PRIVATE));
 }
 
+#[test]
+fn only_connection_io_uses_the_fast_retry_prefix() {
+    use crate::meeting::FailureKind;
+    let refused = Error::Io(std::io::Error::new(
+        std::io::ErrorKind::ConnectionRefused,
+        "private",
+    ));
+    for operation in ["connect failed", "socket read failed", "audio send failed"] {
+        let error = socket_error(operation, &refused);
+        assert_eq!(FailureKind::of(&error), FailureKind::Network);
+        let SttError::Http { detail, .. } = error else {
+            panic!("expected a transport error")
+        };
+        assert_eq!(
+            detail.starts_with("connect failed"),
+            operation == "connect failed"
+        );
+        assert!(!detail.contains("private"));
+    }
+    let failure = socket_error("connect failed", &Error::Utf8("private".into()));
+    assert!(!FailureKind::of(&failure).retryable());
+}
+
+#[test]
+fn setup_traffic_cannot_extend_the_acknowledgement_deadline() {
+    use tokio_tungstenite::tungstenite::protocol::Role;
+    current_thread_runtime().unwrap().block_on(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let stream = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (other, _) = listener.accept().await.unwrap();
+        let mut peer = WebSocketStream::from_raw_socket(other, Role::Server, None).await;
+        let mut socket =
+            WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(stream), Role::Client, None)
+                .await;
+        // Keep the socket active without ever acknowledging setup. A new
+        // timeout on each frame would leave the outer guard to fire first.
+        let chatter = tokio::spawn(async move {
+            loop {
+                if peer
+                    .send(Message::Text(r#"{"usageMetadata":{}}"#.into()))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(40);
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            wait_for_setup(&mut socket, deadline),
+        )
+        .await
+        .expect("a chatty peer cannot keep setup open");
+        chatter.abort();
+        assert!(matches!(
+            result,
+            Err(SttError::Timeout {
+                configured_ms: CONNECT_TIMEOUT_MS,
+                ..
+            })
+        ));
+    });
+}
+
 /// Exercise the real finalizer with a local WebSocket peer. No TLS,
 /// provider key, or external service is involved.
 fn finish_from_peer(
@@ -63,7 +131,11 @@ fn finish_from_peer(
             let mut socket =
                 WebSocketStream::from_raw_socket(MaybeTlsStream::Plain(stream), Role::Client, None)
                     .await;
-            let result = finish(&mut socket, TranscribeMode::Verbatim, segments, budget).await;
+            let turn = Turn {
+                segments,
+                ..Turn::default()
+            };
+            let result = finish(&mut socket, TranscribeMode::Verbatim, turn, budget).await;
             drop(socket);
             peer.await.unwrap();
             result
@@ -149,4 +221,22 @@ fn meeting_silence_stays_empty_but_disconnect_is_an_error() {
     };
     assert_eq!(finish_from_peer(vec![], true, budget, vec![]).unwrap(), "");
     assert!(finish_from_peer(vec![Message::Close(None)], false, budget, vec![],).is_err());
+}
+
+#[test]
+fn blank_finals_are_quiet_only_for_meetings() {
+    for blank in ["", "  \n\t"] {
+        let final_frame = text_frame(json!({
+            "inputTranscription": {"text": blank},
+            "generationComplete": true,
+        }));
+        let meeting = finish_from_peer(
+            vec![final_frame.clone()],
+            true,
+            Finalize::MEETING_CHUNK,
+            vec![],
+        );
+        assert_eq!(meeting.unwrap(), "");
+        assert!(finish_from_peer(vec![final_frame], true, Finalize::STREAM, vec![]).is_err());
+    }
 }

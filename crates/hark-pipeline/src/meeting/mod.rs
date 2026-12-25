@@ -31,6 +31,7 @@ mod gemini_final;
 mod live;
 mod notes_refresh;
 mod pending;
+mod protection;
 mod recorder;
 mod rerun;
 mod silence;
@@ -40,9 +41,11 @@ mod watchdog;
 
 pub use coordinator::{run, MeetingHandle};
 pub use finish::DEEPGRAM_ACCOUNT;
+pub use gemini_final::covers_saved_lines;
 pub use hark_meeting::Answer;
 pub use hark_stt::meeting::FailureKind;
 pub use notes_refresh::NotesRequest;
+pub use protection::{try_claim_audio_eviction, AudioEviction};
 pub use speakers::NamedSpeaker;
 pub use status::{Failure, TranscriptStatus};
 
@@ -124,11 +127,17 @@ pub enum MeetingEvent {
     Refined {
         id: String,
         segments: Vec<LiveSegment>,
+        /// Check Gemini output against persisted lines, including on restart.
+        check_coverage: bool,
+        /// Acknowledge only after the storage transaction commits.
+        saved: std::sync::mpsc::Sender<Result<SaveOutcome, String>>,
     },
-    /// Explicit reprocessing succeeded; replace segments and reset speaker renames.
+    /// The manual pass returned a transcript. Only replace existing text with consent.
     Reprocessed {
         id: String,
         segments: Vec<LiveSegment>,
+        allow_replace: bool,
+        saved: std::sync::mpsc::Sender<Result<SaveOutcome, String>>,
     },
     ReprocessFinished {
         id: String,
@@ -188,6 +197,29 @@ pub enum MeetingEvent {
     EnforceAudioCap {
         protected: Vec<String>,
     },
+}
+
+/// Storage can deliberately retain an existing transcript when a Gemini
+/// result is incomplete. This finishes the job without scheduling a retry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveOutcome {
+    Replaced,
+    Kept,
+}
+
+/// Only a processing worker waits. The reply follows the write through
+/// the queue. Dropping it signals failure, but a timeout could abandon a
+/// write that still commits and leave the recording scheduled for upload.
+fn save_transcript(
+    events: &std::sync::mpsc::Sender<MeetingEvent>,
+    event: impl FnOnce(std::sync::mpsc::Sender<Result<SaveOutcome, String>>) -> MeetingEvent,
+) -> Result<SaveOutcome, String> {
+    let (saved, done) = std::sync::mpsc::channel();
+    events
+        .send(event(saved))
+        .map_err(|_| "The storage worker is unavailable.")?;
+    done.recv()
+        .map_err(|_| "Hark could not confirm that the transcript was saved.")?
 }
 
 /// A friendly name for a detected app id, for the prompt.

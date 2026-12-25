@@ -34,7 +34,6 @@
 //!   held: this thread also reads the keys, and closing an evdev node stalls
 //!   it (`evdev_nodes.rs`).
 
-use crate::capture::CaptureEvent;
 use crate::edges::{PttChord, PttEvent};
 use crate::evdev_nodes::{self, Nodes};
 use crate::keycode::{PttKeyCode, ALL_KEYS};
@@ -339,7 +338,7 @@ enum Mode {
         tap: Arc<std::sync::OnceLock<Arc<CaptureTap>>>,
     },
     /// Recording a shortcut: forward every chord-capable edge raw.
-    Capture { tx: Sender<CaptureEvent> },
+    Capture { tap: Arc<CaptureTap> },
 }
 
 impl Mode {
@@ -432,8 +431,8 @@ fn spawn_routed(
     Ok(handle)
 }
 
-pub(crate) fn spawn_capture(tx: Sender<CaptureEvent>) -> Result<ListenerHandle, HotkeyError> {
-    spawn_loop("hark-hotkey-capture", Mode::Capture { tx })
+pub(crate) fn spawn_capture(tap: Arc<CaptureTap>) -> Result<ListenerHandle, HotkeyError> {
+    spawn_loop("hark-hotkey-capture", Mode::Capture { tap })
 }
 
 /// Open the devices, then read them until asked to stop. Runs as the entire
@@ -469,7 +468,10 @@ fn spawn_loop(thread_name: &str, mode: Mode) -> Result<ListenerHandle, HotkeyErr
     let (read_fd, write_fd) = std::io::pipe()
         .map_err(|e| HotkeyError::Install(format!("cannot create the shutdown pipe: {e}")))?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let alive = Arc::new(AtomicBool::new(true));
+    let alive = match &mode {
+        Mode::Capture { tap } => tap.alive.clone(),
+        Mode::Shortcuts { .. } => Arc::new(AtomicBool::new(true)),
+    };
 
     let name = thread_name.to_string();
     let thread_alive = alive.clone();
@@ -616,10 +618,8 @@ fn dispatch_batch(
 ) -> bool {
     let (tracker, tx, tap) = match mode {
         Mode::Shortcuts { tracker, tx, tap } => (tracker, tx, tap),
-        Mode::Capture { tx } => {
-            return edges
-                .iter()
-                .any(|&(key, down)| tx.send(CaptureEvent { key, down }).is_err());
+        Mode::Capture { tap } => {
+            return edges.iter().any(|&(key, down)| !tap.forward(key, down));
         }
     };
     for (index, &(key, down)) in edges.iter().enumerate() {
@@ -707,6 +707,40 @@ mod tests {
         // Close the writer first so a missing wake byte fails at EOF.
         drop(stopper);
         reader.read_exact(&mut [0]).unwrap();
+    }
+
+    #[test]
+    fn standalone_capture_counts_raw_edges_and_owner_drop_retires_the_tap() {
+        let (tx, rx) = mpsc::channel();
+        let tap = CaptureTap::standalone(tx);
+        let mut mode = Mode::Capture { tap: tap.clone() };
+        let (_reader, write_fd) = std::io::pipe().unwrap();
+        let handle = ListenerHandle {
+            thread_id: 0,
+            alive: tap.alive.clone(),
+            stop: Stopper {
+                write_fd,
+                stopping: Arc::new(AtomicBool::new(false)),
+            },
+            thread: None,
+            tap: Some(tap.clone()),
+            capture_rx: None,
+        };
+        let edges = [(K::LCtrl, true), (K::LCtrl, false)];
+        assert!(!dispatch_batch(&mut mode, &edges, |_| false));
+        assert_eq!(
+            rx.try_iter().map(|e| (e.key, e.down)).collect::<Vec<_>>(),
+            edges
+        );
+        assert_eq!(
+            handle.capture_counts(),
+            crate::CaptureCounts { hook: 2, polled: 0 }
+        );
+        assert!(tap.scanning(0));
+        drop(handle);
+        assert!(tap.retired());
+        assert!(!tap.scanning(0));
+        assert!(!tap.forward(K::F12, true));
     }
 
     fn mode(ptt: &str, meeting: Option<&str>, paste: Option<&str>, tx: EventSink) -> Mode {
@@ -836,7 +870,12 @@ mod tests {
     #[test]
     fn watchdog_tracks_remaining_holds_and_disarms_after_silent_recovery() {
         let (tx, rx) = mpsc::channel();
-        let mut mode = mode("F12", Some("F11"), Some("LCtrl+F10"), EventSink::Shared(tx));
+        let mut mode = mode(
+            "F12",
+            Some("F11"),
+            Some("F12+LCtrl+F10"),
+            EventSink::Shared(tx),
+        );
         let edges = [K::F12, K::F11, K::LCtrl, K::F10].map(|key| (key, true));
         assert!(!dispatch_batch(&mut mode, &edges, |_| true));
         assert!(!dispatch_batch(&mut mode, &[], |k| k == K::LCtrl));
@@ -849,6 +888,25 @@ mod tests {
                 ShortcutEvent::Dictation(PttEvent::Down),
                 ShortcutEvent::MeetingToggle,
                 ShortcutEvent::Dictation(PttEvent::Cancel),
+            ]
+        );
+    }
+
+    #[test]
+    fn disjoint_paste_during_dictation_does_not_cancel_or_stay_pending() {
+        let (tx, rx) = mpsc::channel();
+        let mut mode = mode("F12", Some("F11"), Some("LCtrl+F10"), EventSink::Shared(tx));
+        let edges = [K::F12, K::F11, K::LCtrl, K::F10].map(|key| (key, true));
+        assert!(!dispatch_batch(&mut mode, &edges, |_| true));
+        assert!(!dispatch_batch(&mut mode, &[], |k| k == K::LCtrl));
+        assert!(!mode.engaged());
+        assert!(!dispatch_batch(&mut mode, &[(K::LCtrl, false)], |_| false));
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [
+                ShortcutEvent::Dictation(PttEvent::Down),
+                ShortcutEvent::MeetingToggle,
+                ShortcutEvent::Dictation(PttEvent::UpMissed),
             ]
         );
     }

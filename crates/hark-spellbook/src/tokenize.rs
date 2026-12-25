@@ -15,36 +15,42 @@ pub(crate) struct Token {
     pub start: usize,
     /// Byte offset one past the core's last char.
     pub end: usize,
-    /// Lowercased core, the comparison side.
+    /// Original byte offset before a possessive, or `end` for other words.
+    pub stem_end: usize,
+    /// Lowercased comparison copy with straight apostrophes.
     pub lower: String,
 }
 
 impl Token {
-    /// A spellbook correction may end before a possessive. Keep the full
-    /// token for exact aliases, contractions and invocation triggers.
+    /// A spellbook correction may end before a possessive. Exact aliases,
+    /// contractions and invocation triggers still compare the full token.
     pub fn stem(&self) -> &str {
-        self.lower
-            .strip_suffix("'s")
-            .or_else(|| self.lower.strip_suffix("’s"))
-            .filter(|stem| {
-                !matches!(
-                    *stem,
-                    "it" | "he"
-                        | "she"
-                        | "that"
-                        | "there"
-                        | "here"
-                        | "who"
-                        | "what"
-                        | "when"
-                        | "where"
-                        | "why"
-                        | "how"
-                        | "let"
-                )
-            })
-            .unwrap_or(&self.lower)
+        if self.stem_end == self.end {
+            &self.lower
+        } else {
+            &self.lower[..self.lower.len() - "'s".len()]
+        }
     }
+}
+
+fn has_possessive(lower: &str) -> bool {
+    lower.strip_suffix("'s").is_some_and(|stem| {
+        !matches!(
+            stem,
+            "it" | "he"
+                | "she"
+                | "that"
+                | "there"
+                | "here"
+                | "who"
+                | "what"
+                | "when"
+                | "where"
+                | "why"
+                | "how"
+                | "let"
+        )
+    })
 }
 
 pub(crate) fn separator(c: char) -> bool {
@@ -65,10 +71,28 @@ pub(crate) fn tokenize(text: &str) -> Vec<Token> {
             continue; // all punctuation (or empty between separators)
         }
         let start = offset_in(text, core);
+        let end = start + core.len();
+        let mut lower = core.to_lowercase();
+        if !lower.is_ascii() {
+            lower = lower.replace(['‘', '’'], "'");
+        }
+        // A typographic apostrophe occupies three bytes in the original.
+        // Derive splice boundaries only from that original, never from lower.
+        let stem_end = if has_possessive(&lower) {
+            end - core
+                .chars()
+                .rev()
+                .take(2)
+                .map(char::len_utf8)
+                .sum::<usize>()
+        } else {
+            end
+        };
         tokens.push(Token {
             start,
-            end: start + core.len(),
-            lower: core.to_lowercase(),
+            end,
+            stem_end,
+            lower,
         });
     }
     tokens

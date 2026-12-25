@@ -16,18 +16,21 @@ mod row;
 mod search_tests;
 mod selection;
 
-use crate::storage::{StorageCmd, StorageHandle};
+use crate::storage::{EntryKey, StorageCmd, StorageHandle};
 use crate::theme;
 use crate::ui::format::plural;
 use crate::ui::live_search::LiveSearch;
 use crate::ui::selectable::Selection;
 use crate::ui::spellbook::{added_line, AddedChoice};
 use crate::ui::{format, widgets};
-use egui::{Align, Color32, Key, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui};
+use egui::{
+    Align, Color32, Key, KeyboardShortcut, Layout, Modifiers, RichText, ScrollArea, TextEdit, Ui,
+};
 use hark_store::{Entry, EntrySearch, StoreError};
 use jiff::tz::TimeZone;
 
 const PAGE_SIZE: u32 = 100;
+const SEARCH_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 
 /// What the page asks its caller to do; the page owns neither the Spellbook
 /// nor navigation.
@@ -48,8 +51,7 @@ pub struct HistoryPage {
     entries: Vec<Entry>,
     /// Rows matching the search (drives the count and "Show more").
     matching: u64,
-    /// All stored rows (distinguishes "no dictations yet" from "no match",
-    /// and gives Clear all its honest count).
+    /// All stored rows (distinguishes "no dictations yet" from "no match").
     total: u64,
     /// Windows loaded; grows via "Show more", resets when the search edits.
     pages: u32,
@@ -61,10 +63,10 @@ pub struct HistoryPage {
     live: LiveSearch<(String, u32), EntrySearch>,
     /// Reader query failure; sticky until a query succeeds.
     fetch_error: Option<String>,
-    /// Expanded row (entry id); at most one, Esc or re-click collapses.
-    expanded: Option<i64>,
+    /// Expanded row; at most one, Esc or re-click collapses.
+    expanded: Option<EntryKey>,
     /// Row whose "Copied" affirmation is showing (it fades to invisible).
-    copied: Option<i64>,
+    copied: Option<EntryKey>,
     confirm: Option<widgets::Confirm>,
     focus_search: bool,
     tz: TimeZone,
@@ -107,6 +109,7 @@ impl HistoryPage {
     ) -> Option<Intent> {
         recovery::show(ui);
         let Some(storage) = storage else {
+            self.confirm = None;
             widgets::empty_state(
                 ui,
                 theme::icons::WARNING,
@@ -117,11 +120,27 @@ impl HistoryPage {
         };
         self.refresh(storage);
 
-        // Ctrl+F focuses search from anywhere on the page (spec §3.11).
-        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+        if self.confirm.is_none() && ui.input_mut(|i| i.consume_shortcut(&SEARCH_SHORTCUT)) {
             self.focus_search = true;
         }
         self.toolbar(ui);
+
+        // Clear all belongs to the toolbar, even when the results are empty,
+        // still loading, or unreadable. Never defer a modal until rows arrive.
+        if let Some(confirm) = &mut self.confirm {
+            match confirm.show(ui, "history-clear") {
+                Some(true) => {
+                    storage.send(StorageCmd::ClearEntries);
+                    self.expanded = None;
+                    self.confirm = None;
+                    return Some(Intent::Cleared);
+                }
+                Some(false) => self.confirm = None,
+                None => {}
+            }
+        } else if self.expanded.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.expanded = None;
+        }
 
         if let Some(error) = &self.fetch_error {
             widgets::empty_state(ui, theme::icons::WARNING, "History cannot be read.", error);
@@ -164,29 +183,6 @@ impl HistoryPage {
         let notice = added.and_then(|term| added_line(ui, term, true));
         let requested_term = self.list(ui, storage);
 
-        // Esc collapses the expanded row, unless a modal owns Esc right now.
-        if self.confirm.is_none()
-            && self.expanded.is_some()
-            && ui.input(|i| i.key_pressed(Key::Escape))
-        {
-            self.expanded = None;
-        }
-        let mut cleared = false;
-        if let Some(confirm) = &mut self.confirm {
-            match confirm.show(ui, "history-clear") {
-                Some(true) => {
-                    storage.send(StorageCmd::ClearEntries);
-                    self.expanded = None;
-                    self.confirm = None;
-                    cleared = true;
-                }
-                Some(false) => self.confirm = None,
-                None => {}
-            }
-        }
-        if cleared {
-            return Some(Intent::Cleared);
-        }
         match (requested_term, notice) {
             (Some(term), _) => Some(Intent::AddTerm(term)),
             (None, Some(AddedChoice::Undo)) => Some(Intent::UndoAdd),
@@ -281,8 +277,12 @@ impl HistoryPage {
 
     /// A deleted or pruned row cannot stay expanded.
     fn collapse_missing(&mut self) {
-        if let Some(id) = self.expanded {
-            if !self.entries.iter().any(|e| e.id == id) {
+        if let Some(key) = self.expanded {
+            if !self
+                .entries
+                .iter()
+                .any(|entry| EntryKey::from(entry) == key)
+            {
                 self.expanded = None;
             }
         }
@@ -299,7 +299,10 @@ impl HistoryPage {
         ui.horizontal(|ui| {
             let response = ui.add(
                 TextEdit::singleline(&mut self.search)
-                    .hint_text("Search dictations · Ctrl+F")
+                    .hint_text(format!(
+                        "Search dictations · {}",
+                        ui.ctx().format_shortcut(&SEARCH_SHORTCUT)
+                    ))
                     .desired_width(theme::TOOLBAR_SEARCH_WIDTH.min(ui.available_width() * 0.5)),
             );
             if self.focus_search {
@@ -328,18 +331,21 @@ impl HistoryPage {
                 )
                 .fill(Color32::TRANSPARENT);
                 if ui.add_enabled(self.total > 0, clear).clicked() {
-                    self.confirm = Some(widgets::Confirm::new(
-                        "Clear history?",
-                        format!(
-                            "Deletes {} from this device. Lifetime stats are untouched.",
-                            plural(self.total, "entry")
-                        ),
-                        format!("Delete {}", plural(self.total, "entry")),
-                    ));
+                    self.confirm_clear();
                 }
             });
         });
         ui.add_space(theme::ROW_GAP);
+    }
+
+    fn confirm_clear(&mut self) {
+        // The writer clears everything, including dictations that arrive
+        // while the dialog is open. No snapshot count can guarantee its scope.
+        self.confirm = Some(widgets::Confirm::new(
+            "Clear history?",
+            "Deletes all history entries from this device. Lifetime stats are untouched.",
+            "Delete all history entries",
+        ));
     }
 
     /// Returns a term the user asked to add, propagated from a row.
@@ -355,7 +361,7 @@ impl HistoryPage {
                 // Add button live.
                 if let Some(sel) = &self.selection {
                     let shown = self.entries.iter().any(|entry| {
-                        selection::holds_selection(entry, self.expanded == Some(entry.id), sel)
+                        selection::holds_selection(entry, self.expanded == Some(entry.into()), sel)
                     });
                     if !shown {
                         self.selection = None;
@@ -370,8 +376,9 @@ impl HistoryPage {
                         ui.add_space(2.0);
                         last_day = Some(day);
                     }
-                    let expanded = self.expanded == Some(entry.id);
-                    let copied = self.copied == Some(entry.id);
+                    let key = EntryKey::from(entry);
+                    let expanded = self.expanded == Some(key);
+                    let copied = self.copied == Some(key);
                     // Own the text so the row can borrow `self.selection` mutably.
                     let selected = selection::selected_text(entry, expanded, &self.selection);
                     let view = row::RowView {
@@ -379,9 +386,12 @@ impl HistoryPage {
                         copied,
                         selected: selected.as_deref(),
                     };
-                    if let Some(a) =
+                    // Search results can replace a row between press and
+                    // release. Its replacement must never inherit the click.
+                    let response = ui.push_id(key, |ui| {
                         row::show(ui, entry, view, now_ms, &self.tz, &mut self.selection)
-                    {
+                    });
+                    if let Some(a) = response.inner {
                         action = Some(a);
                     }
                 }
@@ -414,27 +424,27 @@ impl HistoryPage {
                 self.selection = None;
                 return Some(term);
             }
-            Some(row::Action::Toggle(id)) => {
-                self.expanded = if self.expanded == Some(id) {
+            Some(row::Action::Toggle(key)) => {
+                self.expanded = if self.expanded == Some(key) {
                     None
                 } else {
-                    Some(id)
+                    Some(key)
                 };
             }
-            Some(row::Action::Copy(id)) => {
-                if let Some(entry) = self.entries.iter().find(|e| e.id == id) {
+            Some(row::Action::Copy(key)) => {
+                if let Some(entry) = self.entries.iter().find(|e| EntryKey::from(*e) == key) {
                     ui.ctx().copy_text(entry.final_text.clone());
-                    self.copied = Some(id);
+                    self.copied = Some(key);
                     // Snap the affirmation to full opacity; it fades from
                     // here (row::show drives the decay). Stale invisible
                     // state is harmless, so it is never explicitly cleared.
                     ui.ctx()
-                        .animate_value_with_time(row::copied_id(id), 1.0, 0.0);
+                        .animate_value_with_time(row::copied_id(key), 1.0, 0.0);
                 }
             }
-            Some(row::Action::Delete(id)) => {
-                storage.send(StorageCmd::DeleteEntry(id));
-                if self.expanded == Some(id) {
+            Some(row::Action::Delete(key)) => {
+                storage.send(StorageCmd::DeleteEntry(key));
+                if self.expanded == Some(key) {
                     self.expanded = None;
                 }
             }

@@ -33,10 +33,13 @@ impl ExcerptDialog {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context) -> DialogAction {
+    pub fn show(&mut self, ctx: &egui::Context, selected: &str) -> DialogAction {
+        if selected != self.id {
+            return DialogAction::Cancel;
+        }
         let mut open = true;
         let mut action = DialogAction::Keep;
-        egui::Window::new("Save an excerpt with audio").id(egui::Id::unique("meeting-excerpt"))
+        egui::Window::new("Save an excerpt with audio").id(egui::Id::unique(("meeting-excerpt", selected)))
             .collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
                 ui.set_max_width(crate::theme::DIALOG_WIDTH);
                 ui.label(&self.export.title);

@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Remaining audit reports (0.74.68, 2026-12-25)
+
+- Reviewed changes over `6a0c856` across all 17 mapped pages. Updated source mappings for the new tests, native helpers, recording protection and storage receipts. The global baseline remains `784272c`.
+
 ## Live transcript measured rows (0.74.67, 2026-12-25)
 
 - Reviewed over `a4793bd`: `crates/hark-app/src/ui/meetings/{mod,transcript,rows,live}.rs` and `crates/hark-app/src/ui/meetings/live/tests.rs`.

@@ -1,8 +1,8 @@
 //! The Invocations page: trigger phrase -> canned text, listed and edited.
 //!
 //! Say a phrase, get a block of text you wrote, injected byte for byte.
-//! Every change persists immediately and restarts the pipeline (the trigger
-//! matcher is built at pipeline start); the caller owns persistence.
+//! The caller saves edits immediately. The trigger matcher updates when the
+//! pipeline is idle and no held dictation needs a retry.
 //!
 //! The editor and its alternate-phrase widget live in sibling modules.
 
@@ -48,7 +48,15 @@ impl InvocationsPage {
         self.notice = notice;
     }
 
-    /// Render. Returns true when `invocations` changed (caller persists).
+    pub(crate) fn has_unsaved_edits(&self, saved: &Invocations) -> bool {
+        self.notice.is_some()
+            || self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| draft.has_unsaved_edits(&saved.entries))
+    }
+
+    /// Returns true on a change or an explicit retry of a failed save.
     pub fn show(&mut self, ui: &mut Ui, invocations: &mut Invocations) -> bool {
         // In the list, an open editor owns the whole page: a full-screen form
         // is easier to reason about than an inline one that reflows the list
@@ -93,6 +101,9 @@ impl InvocationsPage {
         if let Some(error) = &self.notice {
             ui.add_space(6.0);
             widgets::inline_error(ui, error);
+            if ui.button("Retry saving").clicked() {
+                return true;
+            }
         }
         ui.add_space(8.0);
 

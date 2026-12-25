@@ -198,14 +198,14 @@ pub(super) fn corrected_text(corrector: &Corrector, transcript_text: &str) -> (S
 /// Drop a trailing period from a single-word utterance ("Hello." -> "Hello").
 /// Pure (the testable seam). Only a single `.` is removed, and only when a
 /// word is left after it: multi-word text, other sentence punctuation (`?` and
-/// `!` can be exactly what a lone word meant), and a bare "." are all returned
+/// `!` can be exactly what a lone word meant), ellipses and bare punctuation are returned
 /// unchanged. Surrounding whitespace is trimmed only on the strip path, where
 /// a lone word never carries meaningful spacing.
 pub(super) fn strip_single_word_period(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.split_whitespace().count() == 1 {
         if let Some(stripped) = trimmed.strip_suffix('.') {
-            if !stripped.is_empty() {
+            if !stripped.ends_with('.') && stripped.chars().any(char::is_alphanumeric) {
                 return stripped.to_string();
             }
         }

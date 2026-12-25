@@ -1,5 +1,7 @@
 use crate::{Result, FRAME, RATE};
 
+const RUST_AEC3: &str = "aec3-0.5.0";
+
 pub trait Backend {
     fn process(&mut self, render: &[f32], capture: &[f32], output: &mut [f32]) -> Result<()>;
 }
@@ -7,7 +9,7 @@ pub trait Backend {
 pub fn names() -> Vec<&'static str> {
     let mut names = vec!["bypass"];
     if cfg!(feature = "rust-aec3") {
-        names.push("aec3-0.4.0");
+        names.push(RUST_AEC3);
     }
     if cfg!(feature = "cpp-webrtc") {
         names.push("webrtc-2.1.0");
@@ -19,7 +21,7 @@ pub fn create(name: &str, delay: Option<u16>) -> Result<Box<dyn Backend>> {
     match name {
         "bypass" => Ok(Box::new(Bypass)),
         #[cfg(feature = "rust-aec3")]
-        "aec3-0.4.0" => {
+        RUST_AEC3 => {
             use aec3::{nodes::audio::AudioFormat, pipelines::linear};
             let format = AudioFormat::ten_ms(RATE, 1);
             // Compare AEC + HPF only. The convenience pipeline otherwise also
@@ -116,6 +118,15 @@ pub fn validate_frame(render: &[f32], capture: &[f32], output: &[f32]) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rust_engine_label_matches_the_locked_package() {
+        let version = RUST_AEC3.strip_prefix("aec3-").unwrap();
+        let mut lines = include_str!("../Cargo.lock").lines();
+        assert!(lines.any(|line| line == r#"name = "aec3""#));
+        assert_eq!(lines.next().unwrap(), format!(r#"version = "{version}""#));
+        assert_eq!(names().contains(&RUST_AEC3), cfg!(feature = "rust-aec3"));
+    }
 
     #[test]
     fn compiled_backends_accept_continuous_ten_ms_frames() {

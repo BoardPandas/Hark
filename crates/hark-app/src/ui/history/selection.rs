@@ -5,6 +5,7 @@
 //! whole list. This module answers the page's questions about it: what span
 //! does this row's selection cover, and is that text still on screen.
 
+use super::EntryKey;
 use crate::ui::selectable::Selection;
 use egui::Id;
 use hark_store::Entry;
@@ -39,13 +40,11 @@ impl Source {
     }
 }
 
-/// Selection key for one of a row's texts. Keyed on the entry id, not the
-/// widget's positional id: a new dictation shifts entries between rows, and a
-/// live selection must not follow the slot onto different text.
-pub fn selection_id(entry_id: i64, source: Source) -> Id {
+/// Keep a selection attached to the same text across list changes.
+pub fn selection_id(key: EntryKey, source: Source) -> Id {
     match source {
-        Source::Final => Id::unique(("history-final", entry_id)),
-        Source::Raw => Id::unique(("history-raw", entry_id)),
+        Source::Final => Id::unique(("history-final", key)),
+        Source::Raw => Id::unique(("history-raw", key)),
     }
 }
 
@@ -70,7 +69,7 @@ pub fn selected_text(
     Source::ALL
         .into_iter()
         .filter(|source| source.visible(expanded))
-        .filter(|source| selection.owned_by(selection_id(entry.id, *source)))
+        .filter(|source| selection.owned_by(selection_id(entry.into(), *source)))
         .find_map(|source| {
             hark_spellbook::snapped_text(&source.shown(entry), selection.range()).map(str::to_owned)
         })
@@ -82,7 +81,7 @@ pub fn selected_text(
 pub fn holds_selection(entry: &Entry, expanded: bool, selection: &Selection) -> bool {
     offers_selection(entry)
         && Source::ALL.into_iter().any(|source| {
-            source.visible(expanded) && selection.owned_by(selection_id(entry.id, source))
+            source.visible(expanded) && selection.owned_by(selection_id(entry.into(), source))
         })
 }
 
@@ -120,7 +119,7 @@ mod tests {
             Source::Final => Click::PassesThrough,
             Source::Raw => Click::SelectsWord,
         };
-        let mut rig = Rig::new(selection_id(entry.id, source), &text, click);
+        let mut rig = Rig::new(selection_id(entry.into(), source), &text, click);
         rig.drag(index(from), index(to));
         rig.state
     }
@@ -165,6 +164,11 @@ mod tests {
     fn a_selection_in_another_row_adds_nothing_here() {
         let row = heard("I cast the Al Drazi commander", "");
         let selection = drag_in(&row, Source::Raw);
+        let reused = Entry {
+            ts_ms: row.ts_ms + 1,
+            ..heard("I cast the Al Drazi commander", "")
+        };
+        assert_eq!(selected_text(&reused, true, &selection), None);
         let other = Entry { id: 2, ..row };
         assert_eq!(selected_text(&other, true, &selection), None);
     }

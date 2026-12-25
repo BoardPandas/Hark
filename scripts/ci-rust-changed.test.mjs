@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { affectsRust } from "./ci-rust-changed.mjs";
+import { gitFixtureEnv } from "./git-fixture-env.mjs";
 
 const never = () => assert.fail("no diff should be needed for this path");
 const bump = (line) => () => `--- a/x\n+++ b/x\n@@ -1 +1 @@\n-${line("0.74.12")}\n+${line("0.74.13")}\n`;
@@ -35,7 +36,7 @@ test("a real manifest or dependency change does", () => {
 
 test("a missing, zero or unknown base runs everything", () => {
 	for (const base of ["", "0".repeat(40), "1".repeat(40)]) {
-		const env = { ...process.env, GITHUB_OUTPUT: "" };
+		const env = { ...gitFixtureEnv(), GITHUB_OUTPUT: "" };
 		assert.match(execFileSync("node", [script, base, "HEAD"], { encoding: "utf8", env, stdio: ["ignore", "pipe", "ignore"] }), /^rust=true /);
 	}
 });

@@ -310,6 +310,35 @@ mod tests {
     }
 
     #[test]
+    fn blank_targets_cannot_erase_words_or_shadow_valid_aliases() {
+        for blank in ["", " \t\n\u{2003}"] {
+            let bad = (blank, &["all drazi"][..]);
+            let text = "Cast (all drazi), please.";
+            assert_eq!(with_aliases(&[bad]).correct(text), (text.into(), 0));
+            let c = with_aliases(&[bad, ("Eldrazi", &["all drazi"]), ("++", &["plus plus"])]);
+            assert_eq!(c.correct("all drazi plus plus"), ("Eldrazi ++".into(), 2));
+        }
+    }
+
+    #[test]
+    fn apostrophe_variants_match_without_changing_surrounding_bytes() {
+        for (term, heard) in [("O'Reilly", "o’reilly"), ("O’Reilly", "o'reilly")] {
+            let c = corrector(&[term]);
+            let expected = format!("«{term}’S», {term}'s.");
+            assert_eq!(
+                c.correct(&format!("«{heard}’S», {heard}'s.")),
+                (expected.clone(), 2)
+            );
+            assert_eq!(c.correct(&expected), (expected, 0));
+            let alias = with_aliases(&[("Publisher", &[term])]);
+            assert_eq!(alias.correct(heard), ("Publisher".into(), 1));
+            for other in ["oreilly", "o’reily", "o’reilly’s"] {
+                assert_eq!(alias.correct(other), (other.into(), 0));
+            }
+        }
+    }
+
+    #[test]
     fn identity_when_spellbook_is_empty() {
         let (out, n) = corrector(&[]).correct("hello, world");
         assert_eq!(out, "hello, world");
@@ -556,6 +585,22 @@ mod tests {
         let (out, n) = c.correct("tell muller");
         assert_eq!(out, "tell Müller");
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn accented_latin_names_accept_ascii_without_overriding_protected_words() {
+        let c = corrector(&["Dvořák", "Erdoğan", "Škoda", "Łukasz"]);
+        let expected = "Dvořák, Erdoğan, Škoda and Łukasz’s.";
+        assert_eq!(
+            c.correct("dvorak, erdogan, skoda and lukasz’s."),
+            (expected.into(), 4)
+        );
+        assert_eq!(c.correct(expected), (expected.into(), 0));
+        let protected = corrector(&["Dvořák", "Dvorak", "Résumé", "Łód", "Škoda"]);
+        let text = "Dvorak resume lod skoda2 skoda/docs Škoda日";
+        assert_eq!(protected.correct(text), (text.into(), 0));
+        let alias = with_aliases(&[("Composer", &["Dvořák"])]);
+        assert_eq!(alias.correct("dvorak"), ("dvorak".into(), 0));
     }
 
     #[test]

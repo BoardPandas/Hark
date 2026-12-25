@@ -69,6 +69,12 @@ fn result(ui: &mut Ui, updater: &mut Updater) {
                 ));
             });
         }
+        Phase::Restarting(release) => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new().size(16.0));
+                ui.label(format!("Preparing Hark {} for restart…", release.version));
+            });
+        }
         Phase::Available(release) => {
             status(
                 ui,
@@ -105,7 +111,9 @@ fn result(ui: &mut Ui, updater: &mut Updater) {
                 &format!("Hark {} downloaded and verified.", release.version),
             );
             notes_view(ui, &release.notes);
-            if ui.add(accent_button(ui, "Restart to finish")).clicked() {
+            if let Some(reason) = updater.restart_blocker {
+                ui.label(reason);
+            } else if ui.add(accent_button(ui, "Restart to finish")).clicked() {
                 updater.restart(ui.ctx());
             }
         }

@@ -46,7 +46,6 @@ shortcuts! {
     "Ctrl+Up" => "opens Mission Control",
     "Ctrl+Down" => "shows the focused application's windows",
     "Win+Backspace" => "moves selected Finder items to Trash",
-    "CapsLock" => "toggles capitalization",
 }
 
 #[cfg(test)]

@@ -4,6 +4,27 @@ use hark_audio::spool::f32_to_i16;
 use std::sync::mpsc;
 
 #[test]
+fn no_open_devices_leave_no_folder_or_recording_claim() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("failed");
+    let Err(error) = Recorder::start(
+        "failed".into(),
+        dir.clone(),
+        |_| Err("mic unavailable".into()),
+        |_| Err("loopback unavailable".into()),
+        false,
+        None,
+        ChunkParams::default(),
+        None,
+    ) else {
+        panic!("both devices failed");
+    };
+    assert!(error.contains("mic unavailable") && error.contains("loopback unavailable"));
+    assert!(!error.contains("microphone only"));
+    assert!(!dir.exists());
+}
+
+#[test]
 fn consecutive_overruns_keep_the_surviving_audio_and_bound_the_gap_to_the_snapshot() {
     let (producer, consumer) = ring(4);
     producer.push(&[1., 2., 3., 4.]);
@@ -94,6 +115,7 @@ fn stopping_flushes_loopback_before_the_final_ring_read() {
     let (render, mut them) = track(dir.path(), Channel::Them, 16_000);
     render.push(&[0.25; 160]);
     them.source = Source::FlushOnStop {
+        failed: false,
         flush: Some(Box::new(move || {
             render.push(&[0.75; 137]);
         })),
@@ -110,12 +132,33 @@ fn stopping_flushes_loopback_before_the_final_ring_read() {
 }
 
 #[test]
+fn failed_loopback_publishes_its_buffered_tail_before_the_track_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_mic, me) = track(dir.path(), Channel::Me, 16_000);
+    let (render, mut them) = track(dir.path(), Channel::Them, 16_000);
+    render.push(&[0.25; 160]);
+    them.source = Source::FlushOnStop {
+        failed: true,
+        flush: Some(Box::new(move || render.push(&[0.75; 137]))),
+        captured_frames: None,
+    };
+    let mut recording = recorder(dir.path(), me, them, false);
+    assert_eq!(recording.pump().unwrap().len(), 1);
+    assert!(!recording.has_system_audio());
+    assert_eq!(
+        samples(&dir.path().join(THEM_FILE)),
+        [&[8_192; 160][..], &[24_576; 137]].concat()
+    );
+}
+
+#[test]
 fn mixer_retention_does_not_become_leading_silence_on_a_delayed_first_read() {
     let dir = tempfile::tempdir().unwrap();
     let (render, mut them) = track(dir.path(), Channel::Them, 16_000);
     them.aligned = false;
     render.push(&[0.25; 12_000]);
     them.source = Source::FlushOnStop {
+        failed: false,
         flush: Some(Box::new(move || render.push(&[0.5; 4_000]))),
         captured_frames: Some(16_000),
     };

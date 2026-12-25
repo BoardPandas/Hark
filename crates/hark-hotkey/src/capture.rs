@@ -61,6 +61,9 @@ impl HeldScan {
         mut is_down: impl FnMut(PttKeyCode) -> bool,
         mut emit: impl FnMut(CaptureEvent),
     ) {
+        // A release and a press in the same sample do not prove overlap.
+        // Publish releases first, regardless of the key table's order.
+        let mut pressed = [0u64; 2];
         for (i, key) in ALL_KEYS.iter().enumerate() {
             let (word, bit) = (i / 64, 1u64 << (i % 64));
             let now = is_down(*key);
@@ -70,10 +73,7 @@ impl HeldScan {
             }
             if now {
                 self.down[word] |= bit;
-                emit(CaptureEvent {
-                    key: *key,
-                    down: true,
-                });
+                pressed[word] |= bit;
             } else {
                 self.down[word] &= !bit;
                 if self.stale[word] & bit != 0 {
@@ -84,6 +84,16 @@ impl HeldScan {
                         down: false,
                     });
                 }
+            }
+        }
+        for (word, mut bits) in pressed.into_iter().enumerate() {
+            while bits != 0 {
+                let index = word * 64 + bits.trailing_zeros() as usize;
+                emit(CaptureEvent {
+                    key: ALL_KEYS[index],
+                    down: true,
+                });
+                bits &= bits - 1;
             }
         }
     }
@@ -103,13 +113,20 @@ pub enum Rejected {
     MovesTheCaret { key: PttKeyCode, with_shift: bool },
     /// Ctrl+V — the chord Hark itself synthesizes to paste a transcript.
     CollidesWithInjection,
+    /// Quartz cannot report the physical press and release of this key.
+    UnsupportedOnMac(PttKeyCode),
 }
 
 impl Rejected {
     pub fn message(&self) -> String {
+        let modifiers = if cfg!(target_os = "macos") {
+            "Control, Option or Command"
+        } else {
+            "Ctrl, Alt or Win"
+        };
         match self {
             Rejected::LoneModifier(key) => format!(
-                "{} on its own would start a dictation every time you press it. \
+                "{} on its own would trigger this shortcut every time you press it. \
                  Hold it together with another key, or pick an F-key.",
                 key.label()
             ),
@@ -117,39 +134,41 @@ impl Rejected {
                 key,
                 with_shift: false,
             } => format!(
-                "{} types text, and Hark never swallows keys — this would start a \
-                 dictation in the middle of whatever you were writing. Hold Ctrl, Alt \
-                 or Win with it, or pick an F-key.",
+                "{} would trigger this shortcut while you type. \
+                 Hold {modifiers} with it, or pick an F-key.",
                 key.label()
             ),
             Rejected::TypesText {
                 key,
                 with_shift: true,
             } => format!(
-                "Shift + {} is just what you get when you type it, so you would start a \
-                 dictation every time. Shift doesn't count here — you hold it while you \
-                 write. Hold Ctrl, Alt or Win instead, or pick an F-key.",
+                "Shift + {} would trigger this shortcut while you type. \
+                 Hold {modifiers} instead, or pick an F-key.",
                 key.label()
             ),
             Rejected::MovesTheCaret {
                 key,
                 with_shift: false,
             } => format!(
-                "{} moves the cursor. You would start a dictation every time you moved \
-                 through your own text. Hold Ctrl, Alt or Win with it, or pick an F-key.",
+                "{} would trigger this shortcut while you move the cursor. \
+                 Hold {modifiers} with it, or pick an F-key.",
                 key.label()
             ),
             Rejected::MovesTheCaret {
                 key,
                 with_shift: true,
             } => format!(
-                "Shift + {} selects text. Shift doesn't count here — you hold it while \
-                 you write. Hold Ctrl, Alt or Win instead, or pick an F-key.",
+                "Shift + {} would trigger this shortcut while you select text. \
+                 Hold {modifiers} instead, or pick an F-key.",
                 key.label()
             ),
             Rejected::CollidesWithInjection => format!(
                 "{} is how Hark pastes your transcript, so a shortcut built on it would fight its own typing. Pick another key.",
                 if cfg!(target_os = "macos") { "Command+V" } else { "Ctrl+V" }
+            ),
+            Rejected::UnsupportedOnMac(key) => format!(
+                "{} cannot be used as a held shortcut on macOS. Choose a supported function key (F1–F20) or a different combination.",
+                key.label()
             ),
         }
     }
@@ -173,9 +192,9 @@ impl Rejected {
 /// recorder that waited for a "real" key could never record Ctrl+Win.
 #[derive(Debug, Default)]
 pub struct CaptureBuffer {
-    /// Every key seen down since the last commit: the peak, in press order.
+    /// First largest simultaneous set, in press order, capped at four.
     held: Vec<PttKeyCode>,
-    /// The subset still physically down. The chord commits when this empties.
+    /// All keys still physically down. The chord commits when this empties.
     down: Vec<PttKeyCode>,
     rejected: Option<Rejected>,
     /// Whether this recorder is capturing the paste-last shortcut (which
@@ -203,9 +222,6 @@ impl CaptureBuffer {
     pub fn on_event(&mut self, key: PttKeyCode, down: bool) -> Option<PttChord> {
         if down {
             self.rejected = None;
-            if !self.held.contains(&key) && self.held.len() < 4 {
-                self.held.push(key);
-            }
             // Tracked even when `held` is full: a 5th key gated out of BOTH sets
             // would let the commit fire while it is still physically down, and
             // its later release would arrive as a stray that can manufacture a
@@ -213,6 +229,9 @@ impl CaptureBuffer {
             // Auto-repeat re-sends the press, so it must appear here once.
             if !self.down.contains(&key) {
                 self.down.push(key);
+                if self.down.len() > self.held.len() && self.down.len() <= 4 {
+                    self.held.clone_from(&self.down);
+                }
             }
             return None;
         }
@@ -271,6 +290,60 @@ mod tests {
     }
 
     #[test]
+    fn capture_remembers_the_first_largest_simultaneous_chord() {
+        use PttKeyCode::*;
+        for next in [vec![], vec![F3]] {
+            let mut b = CaptureBuffer::new();
+            for (key, down) in [(LCtrl, true), (F1, true), (F1, false), (F2, true)] {
+                assert_eq!(b.on_event(key, down), None);
+            }
+            assert_eq!(b.held(), &[LCtrl, F1]);
+            for &key in &next {
+                b.on_event(key, true);
+                b.on_event(key, false);
+            }
+            b.on_event(F2, false);
+            let expected = if next.is_empty() {
+                "LCtrl+F1"
+            } else {
+                "LCtrl+F2+F3"
+            };
+            assert_eq!(b.on_event(LCtrl, false), Some(chord(expected)));
+        }
+    }
+
+    #[test]
+    fn scanner_cannot_invent_overlap_from_a_key_swap_between_ticks() {
+        use PttKeyCode::*;
+        let mut scan = HeldScan::new(|_| false);
+        let mut b = CaptureBuffer::new();
+        let mut result = None;
+        for keys in [&[LCtrl, F2][..], &[LCtrl, F1], &[]] {
+            scan.tick(
+                |k| keys.contains(&k),
+                |e| {
+                    if let Some(chord) = b.on_event(e.key, e.down) {
+                        assert!(result.replace(chord).is_none());
+                    }
+                },
+            );
+        }
+        assert_eq!(result, Some(chord("LCtrl+F2")));
+    }
+
+    #[test]
+    fn shortcut_messages_work_for_paste_and_dictation() {
+        for raw in ["LCtrl", "A", "LShift+A", "Left", "LShift+Left"] {
+            let warning = chord(raw).paste_last_rejection().unwrap().message();
+            assert!(!warning.contains("dictation"), "{warning}");
+            if raw != "LCtrl" && cfg!(target_os = "macos") {
+                assert!(warning.contains("Option") && warning.contains("Command"));
+                assert!(!warning.contains("Alt") && !warning.contains("Win"));
+            }
+        }
+    }
+
+    #[test]
     fn a_lone_modifier_is_turned_down_with_a_reason() {
         let mut b = CaptureBuffer::new();
         b.on_event(PttKeyCode::LCtrl, true);
@@ -296,10 +369,16 @@ mod tests {
 
         let mut b = CaptureBuffer::new();
         b.on_event(PttKeyCode::CapsLock, true);
-        assert_eq!(
-            b.on_event(PttKeyCode::CapsLock, false),
-            Some(chord("CapsLock"))
-        );
+        let captured = b.on_event(PttKeyCode::CapsLock, false);
+        if cfg!(target_os = "macos") {
+            assert_eq!(captured, None);
+            assert_eq!(
+                b.rejected(),
+                Some(Rejected::UnsupportedOnMac(PttKeyCode::CapsLock))
+            );
+        } else {
+            assert_eq!(captured, Some(chord("CapsLock")));
+        }
     }
 
     /// Feed an interleaved stream of hook edges and scanner edges, as the union

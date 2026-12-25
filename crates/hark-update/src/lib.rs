@@ -36,6 +36,11 @@ use serde::Deserialize;
 #[cfg(target_os = "macos")]
 mod macos;
 
+#[cfg(any(windows, test))]
+mod cleanup;
+#[cfg(windows)]
+pub use cleanup::clean_installer;
+
 mod pq;
 mod verify;
 pub use pq::{download_signature, signature_asset_name, verify_pq, verify_pq_with_keys};
@@ -288,6 +293,17 @@ pub fn install(staged: &Path) -> Result<(), UpdateError> {
     Ok(())
 }
 
+/// Prepare on the update worker. Launch Setup only after the outgoing
+/// process has flushed its data, so Restart Manager cannot interrupt it.
+#[cfg(not(target_os = "macos"))]
+pub fn prepare_install(
+    staged: &Path,
+) -> Result<impl FnOnce() -> Result<(), UpdateError> + Send + 'static, UpdateError> {
+    let staged = staged.to_owned();
+    std::fs::File::open(&staged)?;
+    Ok(move || install(&staged))
+}
+
 #[cfg(not(target_os = "macos"))]
 fn staged_path(asset_name: &str) -> Result<PathBuf, UpdateError> {
     let exe = current_exe()?;
@@ -302,9 +318,9 @@ fn current_exe() -> Result<PathBuf, UpdateError> {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::install;
-#[cfg(target_os = "macos")]
 use macos::staged_path;
+#[cfg(target_os = "macos")]
+pub use macos::{install, prepare_install};
 
 /// Whether the installed app can update itself. The first call checks signing
 /// and write access on macOS; subsequent calls read the cached result.

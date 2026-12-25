@@ -332,7 +332,7 @@ fn a_failed_paste_says_where_the_text_went() {
 #[test]
 fn a_failed_transcription_points_at_history_and_keeps_the_key_hint() {
     let status = next_status(PipelineEvent::Failed {
-        stage: FailStage::Transcribe,
+        stage: FailStage::TranscribeKey,
         detail: "authentication rejected by deepgram: check your API key".to_string(),
     })
     .expect("moves the status");
@@ -347,6 +347,34 @@ fn a_failed_transcription_points_at_history_and_keeps_the_key_hint() {
             assert!(!detail.contains(".."));
         }
         _ => panic!("expected Errored"),
+    }
+}
+
+#[test]
+fn only_a_rejected_credential_offers_key_settings_regardless_of_wording() {
+    for (stage, detail, expected) in [
+        (
+            FailStage::TranscribeKey,
+            "HTTP 401: authentication_error",
+            true,
+        ),
+        (
+            FailStage::Transcribe,
+            "HTTP 403: key lacks model access",
+            false,
+        ),
+        (FailStage::Inject, "Cannot open the virtual keyboard", false),
+        (FailStage::Audio, "Missing device key", false),
+        (FailStage::Internal, "Hotkey error", false),
+    ] {
+        let status = next_status(PipelineEvent::Failed {
+            stage,
+            detail: detail.into(),
+        });
+        assert!(
+            matches!(status, Some(PipelineStatus::Errored { key_related, .. }) if key_related == expected),
+            "{stage:?}"
+        );
     }
 }
 
@@ -384,6 +412,186 @@ fn the_controller_keeps_the_banner_slot_in_step_and_drops_audio_on_stop() {
     // Restarting the pipeline (a settings save) frees the worker's clip.
     controller.stop();
     assert!(controller.recovery.snapshot().is_none());
+}
+
+#[test]
+fn restart_drains_queued_and_late_pastes_even_without_history() {
+    use crate::ui::history::recovery::Undelivered;
+    let mut controller = PipelineController::with_last_text(None, Some("earlier".into()));
+    let (outgoing, rx) = mpsc::channel();
+    controller.events = Some(rx);
+    outgoing.send(PipelineEvent::Injected(record())).unwrap();
+    controller.stop();
+    assert_eq!(controller.last_text.as_deref(), Some("final"));
+    assert_eq!(controller.injected_count(), 1);
+
+    let (current, rx) = mpsc::channel();
+    controller.events = Some(rx);
+    current.send(PipelineEvent::Recording).unwrap();
+    controller.drain_events();
+    outgoing.send(not_pasted()).unwrap();
+    outgoing
+        .send(PipelineEvent::ClipHeld { held: true })
+        .unwrap();
+    drop(outgoing);
+    controller.drain_events();
+    assert!(controller.retired.is_empty());
+    assert!(matches!(controller.status(), PipelineStatus::Recording));
+    assert!(
+        matches!(controller.recovery.snapshot(), Some(Undelivered::Text(text)) if text == "final")
+    );
+}
+
+#[test]
+fn updates_wait_for_unfinished_or_unrecovered_dictation() {
+    let mut controller = PipelineController::with_last_text(None, None);
+    let (tx, rx) = mpsc::channel();
+    controller.events = Some(rx);
+    assert!(controller.restart_blocker().is_none());
+    for event in [
+        PipelineEvent::Recording,
+        PipelineEvent::Processing,
+        not_pasted(),
+    ] {
+        tx.send(event).unwrap();
+        controller.drain_events();
+        assert!(controller.restart_blocker().is_some());
+    }
+    controller.recovery.dismiss();
+    assert!(controller.restart_blocker().is_none());
+}
+
+#[test]
+fn navigating_to_history_saves_a_rename_without_losing_the_held_clip() {
+    use crate::ui::{history::recovery::Undelivered, pages, spellbook::SpellbookPage};
+    let ctx = egui::Context::default();
+    let mut controller = PipelineController::with_last_text(None, None);
+    let (tx, rx) = mpsc::channel();
+    controller.events = Some(rx);
+    tx.send(PipelineEvent::ClipHeld { held: true }).unwrap();
+    controller.drain_events();
+
+    let mut saved = Settings::default();
+    saved
+        .spellbook
+        .entries
+        .push(hark_config::SpellbookEntry::new("Old"));
+    let mut editor = SpellbookPage::with_pending_rename(0, "Renamed");
+    assert!(editor.finish_edit(&mut saved.spellbook.entries));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    pages::save_vocabulary(&ctx, &saved, &mut controller, |s| {
+        s.save(&path).map_err(|e| e.to_string())
+    })
+    .unwrap();
+    assert_eq!(
+        Settings::load(&path).unwrap().spellbook.entries[0].term,
+        "Renamed"
+    );
+    assert!(!controller.take_refresh(&saved, &ctx));
+    assert!(matches!(
+        controller.recovery.snapshot(),
+        Some(Undelivered::Audio { retrying: false })
+    ));
+
+    controller.recovery.retry();
+    assert_eq!(controller.recovery.take_request(), Some(Request::Retry));
+    tx.send(PipelineEvent::Processing).unwrap();
+    controller.drain_events();
+    assert!(!controller.take_refresh(&saved, &ctx));
+    tx.send(PipelineEvent::Recovered(record())).unwrap();
+    controller.drain_events();
+    assert!(controller.take_refresh(&saved, &ctx));
+    assert!(!controller.take_refresh(&saved, &ctx));
+    controller.stop();
+    assert!(matches!(
+        controller.recovery.snapshot(),
+        Some(Undelivered::Recovered(_))
+    ));
+}
+
+#[test]
+fn vocabulary_refresh_waits_through_recording_and_dismissal_and_rejects_invalid_settings() {
+    let ctx = egui::Context::default();
+    let mut controller = PipelineController::with_last_text(None, None);
+    let (tx, rx) = mpsc::channel();
+    controller.events = Some(rx);
+    let mut settings = Settings::default();
+    for event in [
+        PipelineEvent::Recording,
+        PipelineEvent::Processing,
+        PipelineEvent::LoadingLocalModel,
+    ] {
+        tx.send(event).unwrap();
+        controller.drain_events();
+        controller.request_refresh(&ctx);
+        assert!(!controller.take_refresh(&settings, &ctx));
+    }
+    tx.send(PipelineEvent::Failed {
+        stage: FailStage::Transcribe,
+        detail: "test".into(),
+    })
+    .unwrap();
+    tx.send(PipelineEvent::ClipHeld { held: true }).unwrap();
+    controller.drain_events();
+    assert!(!controller.take_refresh(&settings, &ctx));
+    controller.recovery.dismiss();
+    controller.drain_events();
+    assert!(controller.take_refresh(&settings, &ctx));
+    assert!(!controller.take_refresh(&settings, &ctx));
+
+    controller.request_refresh(&ctx);
+    settings.audio.max_hold_s = 0;
+    assert!(!controller.take_refresh(&settings, &ctx));
+    assert!(!controller.take_refresh(&Settings::default(), &ctx));
+    controller.request_refresh(&ctx);
+    controller.stop();
+    assert!(!controller.take_refresh(&Settings::default(), &ctx));
+}
+
+#[test]
+fn a_late_old_result_neither_overrides_a_newer_banner_nor_revives_cleared_text() {
+    use crate::ui::history::recovery::Undelivered;
+    let mut controller = PipelineController::with_last_text(None, Some("earlier".into()));
+    let (outgoing, rx) = mpsc::channel();
+    controller.events = Some(rx);
+    controller.stop();
+    let (current, rx) = mpsc::channel();
+    controller.events = Some(rx);
+    current
+        .send(PipelineEvent::ClipHeld { held: true })
+        .unwrap();
+    controller.drain_events();
+    controller.clear_last_text();
+    outgoing.send(not_pasted()).unwrap();
+    outgoing.send(PipelineEvent::Injected(record())).unwrap();
+    controller.drain_events();
+    assert_eq!(controller.injected_count(), 1);
+    assert_eq!(controller.last_text, None);
+    assert!(matches!(
+        controller.recovery.snapshot(),
+        Some(Undelivered::Audio { .. })
+    ));
+}
+
+#[test]
+fn a_closed_window_does_not_cut_off_the_pumps_final_storage_write() {
+    let (pipeline_tx, pipeline_rx) = mpsc::channel();
+    let (storage_tx, storage_rx) = mpsc::channel();
+    drop(spawn_repaint_pump(
+        pipeline_rx,
+        egui::Context::default(),
+        Some((storage_tx, policy(true))),
+        None,
+    ));
+    pipeline_tx.send(PipelineEvent::Processing).unwrap();
+    pipeline_tx.send(not_pasted()).unwrap();
+    drop(pipeline_tx);
+    assert!(matches!(
+        storage_rx.recv(),
+        Ok(StorageCmd::RecordUndelivered { .. })
+    ));
+    assert!(storage_rx.recv().is_err());
 }
 
 #[test]

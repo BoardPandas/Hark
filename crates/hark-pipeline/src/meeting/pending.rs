@@ -10,14 +10,16 @@
 //! A retry takes the meeting's `protected` slot like any other final pass,
 //! so it never runs alongside the finisher or a re-run the user started.
 
-use super::status::TranscriptStatus;
+use super::coordinator::CurrentSettings;
+use super::protection::Protection;
+use super::status::{Failure, TranscriptStatus};
 use super::MeetingEvent;
 use hark_config::{FinalPass, Settings};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// In a meeting's folder while a retry is scheduled.
@@ -83,6 +85,10 @@ impl Pending {
         }
     }
 
+    pub fn startup_time(self, now_ms: i64) -> i64 {
+        self.next_ms.min(now_ms + STARTUP_DELAY_MS)
+    }
+
     fn to_text(self) -> String {
         format!(
             "retries={}\nnext_ms={}\naudio_ms={}\nneeds_notes={}\n",
@@ -96,25 +102,38 @@ impl Pending {
                 .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
                 .map(str::trim)
         };
+        let retries = field("retries")?.parse::<u32>().ok()?;
+        if retries as usize >= BACKOFF_MS.len() {
+            return None;
+        }
         Some(Pending {
-            retries: field("retries")?.parse().ok()?,
+            retries,
             next_ms: field("next_ms")?.parse().ok()?,
             audio_ms: field("audio_ms")?.parse().ok()?,
-            needs_notes: field("needs_notes")? == "1",
+            needs_notes: match field("needs_notes")? {
+                "1" => true,
+                "0" => false,
+                _ => return None,
+            },
         })
     }
 }
 
 /// The meeting's schedule, if it has one. A damaged marker is treated as a
 /// first failure due now, never silently dropped.
-pub(super) fn read(dir: &Path) -> Option<Pending> {
-    let text = std::fs::read_to_string(dir.join(MARKER)).ok()?;
-    Some(Pending::parse(&text).unwrap_or(Pending {
+pub(super) fn read(dir: &Path) -> std::io::Result<Option<Pending>> {
+    let bytes = match std::fs::read(dir.join(MARKER)) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let parsed = std::str::from_utf8(&bytes).ok().and_then(Pending::parse);
+    Ok(Some(parsed.unwrap_or(Pending {
         retries: 0,
         next_ms: 0,
         audio_ms: 0,
         needs_notes: false,
-    }))
+    })))
 }
 
 /// Write via a temporary file and a rename, so a crash mid-write cannot
@@ -142,7 +161,7 @@ enum Msg {
         id: String,
         startup: bool,
     },
-    Settings(Box<Settings>),
+    SettingsChanged,
     Shutdown,
 }
 
@@ -157,13 +176,24 @@ pub(super) struct Retries {
 pub(super) struct Queue(Sender<Msg>);
 
 impl Queue {
-    pub fn schedule(&self, id: &str) {
-        // Only fails once the scheduler has gone (quitting); the marker is
-        // on disk, and the next start picks it up.
-        let _ = self.0.send(Msg::Check {
-            id: id.to_string(),
-            startup: false,
-        });
+    /// Transfer cap protection before the finisher releases its busy slot.
+    /// A stopped scheduler leaves a durable schedule for the next launch.
+    pub fn schedule(
+        &self,
+        id: &str,
+        dir: &Path,
+        pending: Pending,
+        protected: &Protection,
+    ) -> std::io::Result<bool> {
+        write(dir, pending)?;
+        protected.wait(id);
+        Ok(self
+            .0
+            .send(Msg::Check {
+                id: id.to_string(),
+                startup: false,
+            })
+            .is_ok())
     }
 }
 
@@ -172,9 +202,9 @@ impl Retries {
     /// meeting is scheduled.
     pub fn spawn(
         root: PathBuf,
-        settings: Settings,
+        settings: CurrentSettings,
         events: Sender<MeetingEvent>,
-        protected: Arc<Mutex<Vec<String>>>,
+        protected: Protection,
         audio_key: Option<hark_crypto::AudioKey>,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
@@ -220,8 +250,8 @@ impl Retries {
         });
     }
 
-    pub fn update_settings(&self, settings: &Settings) {
-        let _ = self.tx.send(Msg::Settings(Box::new(settings.clone())));
+    pub fn settings_changed(&self) {
+        let _ = self.tx.send(Msg::SettingsChanged);
     }
 
     /// Stop scheduling. A retry already uploading finishes on its own (the
@@ -234,9 +264,9 @@ impl Retries {
 
 struct Scheduler {
     root: PathBuf,
-    settings: Settings,
+    settings: CurrentSettings,
     events: Sender<MeetingEvent>,
-    protected: Arc<Mutex<Vec<String>>>,
+    protected: Protection,
     audio_key: Option<hark_crypto::AudioKey>,
     stop: Arc<AtomicBool>,
     /// Meeting id -> unix ms its next retry is due.
@@ -244,145 +274,204 @@ struct Scheduler {
 }
 
 impl Scheduler {
+    fn next_due(&self) -> Option<(&String, &i64)> {
+        if !self.settings.get().meeting.enabled {
+            return None;
+        }
+        self.due.iter().min_by_key(|(_, at)| **at)
+    }
+
     fn run(mut self, rx: Receiver<Msg>) {
         loop {
-            let msg = match self.due.values().min() {
-                // Nothing scheduled: sleep until something is.
-                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                Some(&next) => {
-                    let wait = (next - unix_now_ms()).clamp(0, RECHECK.as_millis() as i64);
+            // Process at most one due item before checking the inbox again.
+            // Settings saved during a long upload govern the very next one.
+            let next = self.next_due();
+            let msg = match next {
+                Some((_, at)) => {
+                    let wait = at
+                        .saturating_sub(unix_now_ms())
+                        .clamp(0, RECHECK.as_millis() as i64);
                     rx.recv_timeout(Duration::from_millis(wait as u64))
                 }
+                // Keep schedules and protection while Meetings is disabled,
+                // without spinning on a past deadline.
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match msg {
                 Ok(Msg::Shutdown) | Err(RecvTimeoutError::Disconnected) => break,
-                Ok(Msg::Settings(settings)) => self.settings = *settings,
+                Ok(Msg::SettingsChanged) => continue,
                 Ok(Msg::Check { id, startup }) => self.check(&id, startup),
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            let now = unix_now_ms();
-            let ready: Vec<String> = self
-                .due
-                .iter()
-                .filter(|(_, &at)| at <= now)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in ready {
-                if self.stop.load(Ordering::Acquire) {
-                    return;
+                Err(RecvTimeoutError::Timeout) => {
+                    if self.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some((id, at)) = next {
+                        if *at <= unix_now_ms() {
+                            self.attempt(&id.clone());
+                        }
+                    }
                 }
-                self.attempt(&id);
             }
         }
     }
 
     fn check(&mut self, id: &str, startup: bool) {
-        match read(&self.root.join(id)) {
-            Some(pending) => {
-                let at = if startup {
-                    pending.next_ms.min(unix_now_ms() + STARTUP_DELAY_MS)
-                } else {
-                    pending.next_ms
-                };
-                log::info!(
-                    "meeting {id}: final pass retry {} scheduled",
-                    pending.retries + 1
-                );
-                self.due.insert(id.to_string(), at);
-            }
-            None => {
+        let now = unix_now_ms();
+        let at = match read(&self.root.join(id)) {
+            Ok(Some(p)) if startup => p.startup_time(now),
+            Ok(Some(p)) => p.next_ms,
+            // A manual re-run may have completed since the message was sent.
+            Ok(None) if !self.protected.is_waiting(id) => {
                 self.due.remove(id);
+                return;
             }
-        }
+            // Resolve unexpected disappearance while holding the slot.
+            Ok(None) => now,
+            Err(e) => {
+                log::warn!("meeting {id}: retry marker temporarily unreadable ({e})");
+                now + BUSY_WAIT_MS
+            }
+        };
+        self.due.insert(id.to_string(), at);
     }
 
     fn attempt(&mut self, id: &str) {
-        let dir = self.root.join(id);
-        // The marker is the truth: a re-run that succeeded removed it, and a
-        // finisher that failed again rewrote it (and rescheduled).
-        let Some(pending) = read(&dir) else {
-            self.due.remove(id);
+        // Includes changes made while recovery or another retry was busy,
+        // even before the coordinator has forwarded its wake-up message.
+        let settings = self.settings.get();
+        if !settings.meeting.enabled {
             return;
-        };
-        match self.protected.lock() {
-            Ok(mut ids) if !ids.iter().any(|x| x == id) => ids.push(id.to_string()),
-            _ => {
-                self.due
-                    .insert(id.to_string(), unix_now_ms() + BUSY_WAIT_MS);
-                return;
-            }
         }
+        if !self.protected.begin(id) {
+            self.due
+                .insert(id.to_string(), unix_now_ms() + BUSY_WAIT_MS);
+            return;
+        }
+        let dir = self.root.join(id);
         self.due.remove(id);
-        if self.settings.meeting.final_pass != FinalPass::Deepgram {
-            // Turned off since: no upload the user no longer wants.
-            log::info!("meeting {id}: final pass turned off; retries dropped");
-            remove(&dir);
-            self.status(id, None);
-        } else {
-            self.retry(id, &dir, pending);
+        // Read only after claiming the slot. A successful re-run may have
+        // canceled the upload since we last looked at the marker.
+        match read(&dir) {
+            Ok(None) => {
+                if self.protected.unschedule(id) {
+                    self.status(id, Some(TranscriptStatus::Failed(Failure::Schedule)));
+                    self.notice(id, Failure::Schedule.message().into());
+                }
+            }
+            Err(e) => {
+                log::warn!("meeting {id}: retry marker temporarily unreadable ({e})");
+                self.postpone(id, unix_now_ms() + BUSY_WAIT_MS);
+            }
+            Ok(Some(_)) if settings.meeting.final_pass != FinalPass::Deepgram => {
+                log::info!("meeting {id}: final pass turned off; retries dropped");
+                remove(&dir);
+                self.status(id, None);
+            }
+            Ok(Some(pending)) => self.retry(id, &dir, pending, &settings),
         }
-        super::finish::enforce_audio_cap(&self.protected, &self.events, Some(id));
+        // A failed rewrite or removal can leave a durable marker for the
+        // next launch. Keep its recording even at a zero-byte cap.
+        if !self.due.contains_key(id) && matches!(dir.join(MARKER).try_exists(), Ok(false)) {
+            self.protected.unschedule(id);
+        }
+        self.protected.release(id);
+        self.protected.enforce_cap(&self.events);
     }
 
-    fn retry(&mut self, id: &str, dir: &Path, pending: Pending) {
+    fn postpone(&mut self, id: &str, at: i64) {
+        self.due.insert(id.into(), at);
+        self.status(
+            id,
+            Some(TranscriptStatus::Pending {
+                retry_at_ms: Some(at),
+            }),
+        );
+    }
+
+    fn retry(&mut self, id: &str, dir: &Path, pending: Pending, settings: &Settings) {
         log::info!(
             "meeting {id}: final pass retry {} of {}",
             pending.retries + 1,
             BACKOFF_MS.len()
         );
-        match super::rerun::deepgram_pass(
+        let result = super::rerun::deepgram_pass(
             &self.root,
             id,
             pending.audio_ms,
-            &self.settings,
+            settings,
             self.audio_key.as_ref(),
-        ) {
+        );
+        self.retry_result(id, dir, pending, settings, result);
+    }
+
+    fn retry_result(
+        &mut self,
+        id: &str,
+        dir: &Path,
+        pending: Pending,
+        settings: &Settings,
+        result: Result<Vec<super::LiveSegment>, Failure>,
+    ) {
+        match result {
             Ok(segments) => {
                 let lines = super::finish::NotesInput::of(&segments);
                 let speakers = super::speakers::lines_of(&segments);
-                let _ = self.events.send(MeetingEvent::Refined {
-                    id: id.to_string(),
-                    segments,
-                });
-                super::speakers::name_speakers(&self.settings, id, &speakers, &self.events);
-                if pending.needs_notes && self.settings.meeting.summary {
-                    super::finish::send_notes(&self.settings, id, &lines, &self.events);
+                if let Err(reason) = super::finish::save_refined(&self.events, id, segments, false)
+                {
+                    // A provider response is not a committed transcript. The
+                    // original schedule and cap protection survive restart.
+                    self.status(id, Some(TranscriptStatus::Failed(Failure::Save)));
+                    self.notice(
+                        id,
+                        format!("{reason} Restart Hark to retry the saved recording."),
+                    );
+                    return;
+                }
+                super::speakers::name_speakers(settings, id, &speakers, &self.events);
+                if pending.needs_notes && settings.meeting.summary {
+                    super::finish::send_notes(settings, id, &lines, &self.events);
                 }
                 remove(dir);
                 self.status(id, None);
                 self.notice(id, "The transcript for this meeting is ready.".to_string());
             }
-            Err(failure) if failure.retryable() => {
-                match pending.after_failed_retry(unix_now_ms()) {
-                    Some(next) => match write(dir, next) {
-                        Ok(()) => {
-                            self.due.insert(id.to_string(), next.next_ms);
-                            self.status(id, Some(next.status()));
+            Err(failure) => self.retry_failed(id, dir, pending, failure),
+        }
+    }
+
+    fn retry_failed(&mut self, id: &str, dir: &Path, pending: Pending, failure: Failure) {
+        if failure.keeps_schedule() {
+            if let Some(next) = pending.after_failed_retry(unix_now_ms()) {
+                match write(dir, next) {
+                    Ok(()) => {
+                        self.postpone(id, next.next_ms);
+                        if failure == Failure::Keychain {
+                            self.notice(id, format!("{} Hark will try again.", failure.message()));
                         }
-                        Err(e) => {
-                            log::warn!("meeting {id}: retry not rescheduled ({e})");
-                            self.status(id, Some(TranscriptStatus::Failed(failure)));
-                        }
-                    },
-                    None => {
-                        log::info!("meeting {id}: final pass retries exhausted");
-                        remove(dir);
-                        self.status(id, Some(TranscriptStatus::Failed(failure)));
-                        self.notice(
-                            id,
-                            "Deepgram could not be reached after several tries. Open the \
-                             meeting and choose Transcribe recording to try again."
-                                .to_string(),
-                        );
+                        return;
+                    }
+                    Err(e) => {
+                        log::warn!("meeting {id}: retry not rescheduled ({e})");
+                        // The previous marker is still valid. Stop this run
+                        // instead of spending the same retry in a loop.
+                        self.status(id, Some(TranscriptStatus::Failed(Failure::Schedule)));
+                        self.notice(id, "Hark could not save the new retry time. Restart Hark to resume the previous schedule.".into());
+                        return;
                     }
                 }
             }
-            Err(failure) => {
-                remove(dir);
-                self.status(id, Some(TranscriptStatus::Failed(failure)));
-                self.notice(id, failure.message().to_string());
-            }
+            log::info!("meeting {id}: final pass retries exhausted");
         }
+        remove(dir);
+        self.status(id, Some(TranscriptStatus::Failed(failure)));
+        self.notice(
+            id,
+            if failure.keeps_schedule() {
+                format!("{} Automatic retries have ended.", failure.message())
+            } else {
+                failure.message().to_string()
+            },
+        );
     }
 
     fn status(&self, id: &str, status: Option<TranscriptStatus>) {
@@ -438,7 +527,7 @@ mod tests {
     #[test]
     fn the_schedule_round_trips_through_the_marker() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(read(dir.path()), None);
+        assert_eq!(read(dir.path()).unwrap(), None);
         let p = Pending {
             retries: 3,
             next_ms: 1_760_000_000_000,
@@ -446,10 +535,10 @@ mod tests {
             needs_notes: true,
         };
         write(dir.path(), p).unwrap();
-        assert_eq!(read(dir.path()), Some(p));
+        assert_eq!(read(dir.path()).unwrap(), Some(p));
         assert!(!dir.path().join(format!("{MARKER}.tmp")).exists());
         remove(dir.path());
-        assert_eq!(read(dir.path()), None);
+        assert_eq!(read(dir.path()).unwrap(), None);
         remove(dir.path());
     }
 
@@ -457,7 +546,7 @@ mod tests {
     fn a_damaged_marker_is_retried_now_rather_than_forgotten() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(MARKER), "retries=x").unwrap();
-        let p = read(dir.path()).expect("still pending");
+        let p = read(dir.path()).unwrap().expect("still pending");
         assert_eq!((p.retries, p.next_ms), (0, 0));
     }
 
@@ -479,14 +568,226 @@ mod tests {
         let (events, rx) = mpsc::channel();
         let scheduler = Scheduler {
             root: root.to_path_buf(),
-            settings: Settings::default(),
+            settings: CurrentSettings::default(),
             events,
-            protected: Arc::new(Mutex::new(Vec::new())),
+            protected: Protection::default(),
             audio_key: None,
             stop: Arc::new(AtomicBool::new(false)),
             due: BTreeMap::new(),
         };
         (scheduler, rx)
+    }
+
+    #[test]
+    fn finisher_hands_off_protection_even_if_the_scheduler_has_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let protected = Protection::default();
+        assert!(protected.begin("m"));
+        let first = Pending::first(0, 30_000, false);
+        let queue = Retries::disabled().queue();
+        assert!(!queue.schedule("m", dir.path(), first, &protected).unwrap());
+        protected.release("m");
+        let (tx, rx) = mpsc::channel();
+        protected.enforce_cap(&tx);
+        assert!(
+            matches!(rx.try_recv(), Ok(MeetingEvent::EnforceAudioCap { protected }) if protected == ["m"])
+        );
+        assert_eq!(read(dir.path()).unwrap(), Some(first));
+        assert!(protected.begin("m"));
+    }
+
+    #[test]
+    fn damaged_schedule_reaches_the_audio_check_instead_of_reporting_missing_audio() {
+        for bytes in [
+            &b""[..],
+            &b"retries=x"[..],
+            &b"\xff"[..],
+            &b"retries=4294967295\nnext_ms=-1\naudio_ms=0\nneeds_notes=0"[..],
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("m");
+            let mut spool =
+                hark_audio::spool::SpoolWriter::create(&dir.join(hark_audio::spool::THEM_FILE))
+                    .unwrap();
+            spool.append(&[0; 16_000]).unwrap();
+            spool.close().unwrap();
+            std::fs::write(dir.join(MARKER), bytes).unwrap();
+            let (mut s, rx) = scheduler(root.path());
+            let mut settings = Settings::default();
+            settings.meeting.final_pass = FinalPass::Deepgram;
+            s.settings.publish(Arc::new(settings));
+            s.protected.wait("m");
+            s.check("m", true);
+            assert_eq!(s.due["m"], 0);
+            s.attempt("m");
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(MeetingEvent::TranscriptStatus {
+                    status: Some(TranscriptStatus::Failed(Failure::Silent)),
+                    ..
+                })
+            ));
+            assert!(s.protected.ids().is_empty());
+            assert!(s.due.is_empty());
+            assert_eq!(read(&dir).unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn keychain_failure_advances_the_existing_schedule_without_losing_protection() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("m");
+        std::fs::create_dir(&dir).unwrap();
+        let (mut s, rx) = scheduler(root.path());
+        s.protected.wait("m");
+        let mut p = Pending::first(0, 15_000, true);
+        write(&dir, p).unwrap();
+        s.retry_failed("m", &dir, p, Failure::Keychain);
+        let saved = read(&dir).unwrap().unwrap();
+        assert_eq!(saved.retries, 1);
+        assert!(saved.needs_notes);
+        assert_eq!(s.due["m"], saved.next_ms);
+        assert_eq!(s.protected.ids(), ["m"]);
+        assert!(matches!(rx.try_recv(), Ok(MeetingEvent::TranscriptStatus {
+            status: Some(status), ..
+        }) if status == saved.status()));
+        assert!(
+            matches!(rx.try_recv(), Ok(MeetingEvent::Notice { text, .. }) if text.contains("keychain"))
+        );
+
+        p.retries = 5;
+        s.due.remove("m");
+        s.retry_failed("m", &dir, p, Failure::Keychain);
+        assert_eq!(read(&dir).unwrap(), None);
+        assert!(s.due.is_empty());
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(MeetingEvent::TranscriptStatus {
+                status: Some(TranscriptStatus::Failed(Failure::Keychain)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn rejected_retry_commit_preserves_the_recording_schedule_and_skips_dependent_work() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("m");
+        std::fs::create_dir(&dir).unwrap();
+        let p = Pending::first(0, 10_000, true);
+        write(&dir, p).unwrap();
+        let (mut scheduler, rx) = scheduler(root.path());
+        scheduler.protected.wait("m");
+        let worker = std::thread::spawn(move || {
+            let mut settings = Settings::default();
+            settings.meeting.your_name = "Fixture".into();
+            settings.meeting.guess_speaker_names = false;
+            settings.meeting.summary = false;
+            let dir = scheduler.root.join("m");
+            scheduler.retry_result("m", &dir, p, &settings, Ok(vec![]));
+            scheduler
+        });
+        let MeetingEvent::Refined {
+            saved,
+            check_coverage,
+            ..
+        } = rx.recv().unwrap()
+        else {
+            panic!("expected storage request");
+        };
+        assert!(!check_coverage);
+        assert_eq!(read(&dir).unwrap(), Some(p));
+        saved.send(Err("write failed".into())).unwrap();
+        let scheduler = worker.join().unwrap();
+        assert_eq!(read(&dir).unwrap(), Some(p));
+        assert_eq!(scheduler.protected.ids(), ["m"]);
+        assert!(matches!(
+            &rx.try_iter().collect::<Vec<_>>()[..],
+            [
+                MeetingEvent::TranscriptStatus {
+                    status: Some(TranscriptStatus::Failed(Failure::Save)),
+                    ..
+                },
+                MeetingEvent::Notice { .. },
+            ]
+        ));
+    }
+
+    #[test]
+    fn a_failed_reschedule_preserves_the_previous_marker_for_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("m");
+        std::fs::create_dir(&dir).unwrap();
+        let (mut s, rx) = scheduler(root.path());
+        let p = Pending::first(0, 15_000, true);
+        write(&dir, p).unwrap();
+        s.protected.wait("m");
+        std::fs::create_dir(dir.join(format!("{MARKER}.tmp"))).unwrap();
+        s.retry_failed("m", &dir, p, Failure::Keychain);
+        assert!(s.due.is_empty());
+        assert_eq!(read(&dir).unwrap(), Some(p));
+        assert_eq!(s.protected.ids(), ["m"]);
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(MeetingEvent::TranscriptStatus {
+                status: Some(TranscriptStatus::Failed(Failure::Schedule)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_disappeared_marker_clears_pending_unless_a_rerun_already_settled_it() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut s, rx) = scheduler(root.path());
+        s.protected.wait("m");
+        s.attempt("m");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(MeetingEvent::TranscriptStatus {
+                status: Some(TranscriptStatus::Failed(Failure::Schedule)),
+                ..
+            })
+        ));
+        assert!(s.protected.ids().is_empty());
+        let (mut s, rx) = scheduler(root.path());
+        s.attempt("m");
+        assert!(!rx
+            .try_iter()
+            .any(|e| matches!(e, MeetingEvent::TranscriptStatus { .. })));
+    }
+
+    #[test]
+    fn disabled_scheduler_keeps_due_work_until_reenabled() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("m");
+        std::fs::create_dir(&dir).unwrap();
+        write(&dir, Pending::first(0, 1_000, false)).unwrap();
+        let (mut s, events) = scheduler(root.path());
+        let mut enabled = Settings::default();
+        enabled.meeting.enabled = false;
+        s.settings.publish(Arc::new(enabled.clone()));
+        enabled.meeting.enabled = true;
+        enabled.meeting.final_pass = FinalPass::None;
+        s.protected.wait("m");
+        s.check("m", true);
+        assert!(s.next_due().is_none());
+        s.attempt("m");
+        assert!(s.due.contains_key("m"));
+        assert!(read(&dir).unwrap().is_some());
+        assert_eq!(s.protected.ids(), ["m"]);
+        let (tx, rx) = mpsc::channel();
+        let current = s.settings.clone();
+        let worker = std::thread::spawn(move || s.run(rx));
+        current.publish(Arc::new(enabled));
+        tx.send(Msg::SettingsChanged).unwrap();
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(10)),
+            Ok(MeetingEvent::TranscriptStatus { status: None, .. })
+        ));
+        tx.send(Msg::Shutdown).unwrap();
+        worker.join().unwrap();
+        assert_eq!(read(&dir).unwrap(), None);
     }
 
     #[test]
@@ -523,11 +824,11 @@ mod tests {
         let p = Pending::first(0, 1_000, false);
         write(&dir, p).unwrap();
         let (mut s, rx) = scheduler(root.path());
-        s.protected.lock().unwrap().push("m".to_string());
+        assert!(s.protected.begin("m"));
         s.due.insert("m".to_string(), 0);
         s.attempt("m");
         assert!(s.due["m"] > unix_now_ms(), "tried again later");
-        assert_eq!(read(&dir), Some(p), "no retry was spent");
+        assert_eq!(read(&dir).unwrap(), Some(p), "no retry was spent");
         assert!(rx.try_recv().is_err(), "nothing reported");
     }
 
@@ -538,15 +839,17 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         write(&dir, Pending::first(0, 1_000, false)).unwrap();
         let (mut s, rx) = scheduler(root.path());
-        s.settings.meeting.final_pass = FinalPass::None;
+        let mut settings = Settings::default();
+        settings.meeting.final_pass = FinalPass::None;
+        s.settings.publish(Arc::new(settings));
         s.due.insert("m".to_string(), 0);
         s.attempt("m");
-        assert_eq!(read(&dir), None);
+        assert_eq!(read(&dir).unwrap(), None);
         assert!(s.due.is_empty());
         assert!(matches!(
             rx.try_recv(),
             Ok(MeetingEvent::TranscriptStatus { status: None, .. })
         ));
-        assert!(s.protected.lock().unwrap().is_empty(), "slot released");
+        assert!(s.protected.ids().is_empty(), "slot released");
     }
 }

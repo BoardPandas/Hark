@@ -218,10 +218,20 @@ export function generateAntigravityHooks({ settings, bellRe, emit, failures }) {
 
         let matcher = block.matcher;
         if (AGY_TOOL_EVENTS.has(event) && matcher && matcher !== "*") {
-          const tokens = matcher.split("|");
+          const tokens = /^[\w, |\-]+$/.test(matcher) ? matcher.split(/\s*[,|]\s*/) : matcher.split("|");
           const mapped = [];
+          // Lazy calls all share one name. An MCP server/tool restriction would
+          // have to inspect ServerName and ToolName inside the hook itself.
+          const allMcp = (t) => /^\^?mcp__\.\*(?:__\.\*)?\$?$/.test(t);
+          if (tokens.some((t) => t.includes("mcp__") && !allMcp(t))) {
+            failures.push(
+              `.claude/settings.json: ${event} MCP matcher "${matcher}" cannot preserve its scope in Antigravity. ` +
+                "Lazy calls share call_mcp_tool. Use mcp__.* only with a hook that checks the server and tool.",
+            );
+            continue;
+          }
           for (const t of tokens) {
-            if (/^mcp__[\w.*-]+$/.test(t)) mapped.push(t);
+            if (allMcp(t)) mapped.push("call_mcp_tool", "mcp_.*");
             else if (!Object.hasOwn(AGY_HOOK_MATCHER_MAP, t)) {
               failures.push(
                 `.claude/settings.json: ${event} matcher token "${t}" has no Antigravity mapping. Add it to AGY_HOOK_MATCHER_MAP in scripts/antigravity-format.mjs.`,
@@ -248,7 +258,7 @@ export function generateAntigravityHooks({ settings, bellRe, emit, failures }) {
 
         if (AGY_TOOL_EVENTS.has(event)) {
           needsPreInvocationQueue = true;
-          addToolHook(event, matcher ?? "*", entry);
+          addToolHook(event, matcher || "*", entry);
         } else {
           if (!group[event]) group[event] = [];
           group[event].push(entry);

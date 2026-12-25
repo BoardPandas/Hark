@@ -28,7 +28,7 @@ pub const DELAY: &str = "xhigh";
 /// is dropped, and `/realtime?intent=transcription` is appended. No secret is
 /// in it: the key rides a header.
 pub fn realtime_url(base_url: &str) -> Result<String, SttError> {
-    let base = base_url.trim().trim_end_matches('/');
+    let base = base_url.trim();
     let scheme_end = base.find("://").map_or(0, |at| at + 3);
     let (scheme, rest) = base.split_at(scheme_end);
     let socket_scheme = match scheme.to_ascii_lowercase().as_str() {
@@ -40,7 +40,8 @@ pub fn realtime_url(base_url: &str) -> Result<String, SttError> {
             ))
         }
     };
-    if rest.is_empty() {
+    let rest = rest.trim_end_matches('/');
+    if rest.is_empty() || rest.starts_with(['/', '?', '#', ':']) {
         return Err(fail("the OpenAI base URL has no host"));
     }
     Ok(format!(

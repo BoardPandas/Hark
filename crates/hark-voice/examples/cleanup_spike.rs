@@ -2,19 +2,19 @@
 //!
 //! For each candidate chat model whose provider key is configured via env
 //! (`OPENAI_API_KEY`): rewrite fixture transcripts per voice
-//! prompt (eyeball quality), measure warm latency (N runs, p50/p95), report
+//! prompt, check Hark's rewrite guards, measure warm latency (N runs, p50/p95), report
 //! token usage vs our derived `max_completion_tokens` (reasoning headroom),
-//! and check GPT-5 temperature rejection, `reasoning_effort` acceptance
-//! on gpt-5-nano, the `{"error":...}`
-//! envelope on forced 400/401, and `is_timeout()`/`is_connect()`
+//! and check the status and `{"error":...}` envelope for an invalid key
+//! and unknown model, plus `is_timeout()`/`is_connect()`
 //! classification on the buffered-JSON transport path.
 //!
 //! Knobs: `SPIKE_RUNS` (default 10), `SPIKE_DELAY_MS` between timed runs
 //! (default 0), `SPIKE_SKIP_DRILLS=1`.
 //!
-//! The probe uses the adapter's prompt assembly. Its candidate models are
-//! separate from the defaults in `hark-config/src/voice.rs`.
+//! Compare Hark's OpenAI preset with a pinned model, using the adapter's
+//! prompt assembly and the same model-specific defaults as Settings.
 
+use hark_config::{ProviderKind, VoiceProvider};
 use hark_stt::metrics::{contains_term, LatencyTally};
 use hark_stt::shared_client;
 use hark_voice::openai_compatible::{
@@ -22,8 +22,8 @@ use hark_voice::openai_compatible::{
     retry_after_secs,
 };
 use hark_voice::{
-    error_for_status, error_for_transport, present_terms, system_prompt, CleanupError, Voice,
-    CLEANUP_TIMEOUT_MS,
+    error_for_status, error_for_transport, over_expanded, present_terms, reads_as_reply,
+    system_prompt, CleanupError, Voice, CLEANUP_TIMEOUT_MS,
 };
 use reqwest::blocking::Client;
 use std::time::{Duration, Instant};
@@ -46,10 +46,10 @@ const FIXTURE_LONG: &str = "okay so um the way the way hark handles spellbook co
 /// One candidate model arm: provider endpoint + per-arm preset params.
 struct ModelArm {
     provider: &'static str,
-    base_url: &'static str,
-    model: &'static str,
+    base_url: String,
+    model: String,
     temperature: Option<f32>,
-    reasoning_effort: Option<&'static str>,
+    reasoning_effort: Option<String>,
     api_key: String,
 }
 
@@ -76,27 +76,28 @@ fn env_nonempty(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
-fn model_arms() -> Vec<ModelArm> {
-    let mut arms = Vec::new();
-    if let Some(key) = env_nonempty("OPENAI_API_KEY") {
-        arms.push(ModelArm {
-            provider: "openai",
-            base_url: "https://api.openai.com/v1",
-            model: "gpt-5-nano",
-            temperature: None, // GPT-5 family locks temperature to the default
-            reasoning_effort: Some("minimal"),
-            api_key: key.clone(),
-        });
-        arms.push(ModelArm {
-            provider: "openai",
-            base_url: "https://api.openai.com/v1",
-            model: "gpt-4.1-mini",
-            temperature: Some(0.2),
-            reasoning_effort: None,
-            api_key: key,
-        });
-    }
-    arms
+fn model_arms(key: &str) -> [ModelArm; 2] {
+    let preset = VoiceProvider {
+        kind: ProviderKind::Openai,
+        base_url: None,
+        model: None,
+        temperature: None,
+        reasoning_effort: None,
+        key_account: None,
+    };
+    let comparison = VoiceProvider {
+        model: Some("gpt-4.1-mini".into()),
+        temperature: Some(0.2),
+        ..preset.clone()
+    };
+    [preset, comparison].map(|p| ModelArm {
+        provider: p.kind.label(),
+        base_url: p.resolved_base_url().expect("OpenAI has a default URL"),
+        model: p.resolved_model(),
+        temperature: p.resolved_temperature(),
+        reasoning_effort: p.resolved_reasoning_effort(),
+        api_key: key.to_owned(),
+    })
 }
 
 /// Per-request prompt via the library assembly (the exact code path the
@@ -141,6 +142,16 @@ fn post_chat(
     })
 }
 
+fn request_body(arm: &ModelArm, voice: Voice, text: &str) -> Vec<u8> {
+    build_request_body(
+        &arm.model,
+        &spike_prompt(voice, text),
+        text,
+        arm.temperature,
+        arm.reasoning_effort.as_deref(),
+    )
+}
+
 /// Full request -> parsed text, mapped through the production error taxonomy.
 fn clean_once(
     client: &Client,
@@ -148,18 +159,11 @@ fn clean_once(
     voice: Voice,
     text: &str,
 ) -> Result<(String, HttpOutcome), CleanupError> {
-    let body = build_request_body(
-        arm.model,
-        &spike_prompt(voice, text),
-        text,
-        arm.temperature,
-        arm.reasoning_effort,
-    );
     let outcome = post_chat(
         client,
-        &chat_completions_url(arm.base_url),
+        &chat_completions_url(&arm.base_url),
         &arm.api_key,
-        body,
+        request_body(arm, voice, text),
     )
     .map_err(|e| error_for_transport(arm.provider, CLEANUP_TIMEOUT_MS, &e))?;
     if !(200..300).contains(&outcome.status) {
@@ -180,27 +184,40 @@ fn usage_summary(body: &str, cap_sent: u32) -> String {
         Ok(v) => v,
         Err(_) => return "usage: unparseable".into(),
     };
+    let count = |field: &serde_json::Value| {
+        field
+            .as_u64()
+            .map_or_else(|| "-".to_string(), |n| n.to_string())
+    };
+    let reason = v["choices"][0]["finish_reason"]
+        .as_str()
+        .filter(|label| {
+            matches!(
+                *label,
+                "stop" | "length" | "content_filter" | "tool_calls" | "function_call"
+            )
+        })
+        .unwrap_or("unknown");
     format!(
         "cap {cap_sent}, completion_tokens {}, reasoning_tokens {}, finish_reason {}",
-        v["usage"]["completion_tokens"],
-        v["usage"]["completion_tokens_details"]["reasoning_tokens"],
-        v["choices"][0]["finish_reason"]
+        count(&v["usage"]["completion_tokens"]),
+        count(&v["usage"]["completion_tokens_details"]["reasoning_tokens"]),
+        reason
     )
 }
 
 fn main() {
-    let arms = model_arms();
+    let Some(key) = env_nonempty("OPENAI_API_KEY") else {
+        println!("provider openai: skipped (no OPENAI_API_KEY set)");
+        return;
+    };
+    let arms = model_arms(key.trim());
     let report = Report {
         keys: arms.iter().map(|a| a.api_key.clone()).collect(),
     };
     let r = &report;
 
     r.say("=== Hark cleanup model probe ===");
-    if arms.is_empty() {
-        r.say("provider openai: skipped (no OPENAI_API_KEY set)");
-        r.say("no providers configured; set at least one key and re-run.");
-        return;
-    }
 
     let client = shared_client().expect("client builds");
     let runs: usize = env_nonempty("SPIKE_RUNS")
@@ -210,7 +227,8 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
 
-    // --- rewrite quality per voice (eyeball) + reasoning headroom ---
+    // --- rewrite guards per voice + reasoning headroom ---
+    let max_ratio = hark_config::Voice::default().max_expansion_ratio;
     let fixtures = [
         ("short", FIXTURE_SHORT),
         ("medium", FIXTURE_MEDIUM),
@@ -236,10 +254,12 @@ fn main() {
             match clean_once(&client, arm, voice, text) {
                 Ok((cleaned, outcome)) => {
                     r.say(format!(
-                        "[{vname}/{fixture_name}] {} ms ({}): {:?}",
+                        "[{vname}/{fixture_name}] {} ms ({}), {} words, over-expanded: {}, reads as reply: {}",
                         outcome.request_ms,
                         usage_summary(&outcome.body, cap),
-                        cleaned
+                        cleaned.split_whitespace().count(),
+                        over_expanded(text, &cleaned, max_ratio),
+                        reads_as_reply(text, &cleaned),
                     ));
                     if fixture_name == "long" {
                         let intact = PROTECTED_TERMS.iter().all(|t| contains_term(&cleaned, t));
@@ -298,82 +318,32 @@ fn main() {
     if env_nonempty("SPIKE_SKIP_DRILLS").is_none() {
         r.say("\n--- verification drills ---");
 
-        // 1. GPT-5 temperature rejection: research says any non-default
-        //    temperature is a 400. Also proves the error envelope on a real 400.
-        if let Some(nano) = arms.iter().find(|a| a.model == "gpt-5-nano") {
-            let body = build_request_body(
-                nano.model,
-                &spike_prompt(Voice::Clean, FIXTURE_SHORT),
-                FIXTURE_SHORT,
-                Some(0.2), // deliberately illegal on the GPT-5 family
-                None,
-            );
-            let url = chat_completions_url(nano.base_url);
-            match post_chat(&client, &url, &nano.api_key, body) {
-                Ok(o) if o.status == 400 => r.say(format!(
-                    "  gpt-5 temperature=0.2 -> 400 as expected; envelope: {}",
-                    snippet(&o.body)
-                )),
-                Ok(o) => r.say(format!(
-                    "  gpt-5 temperature=0.2 -> HTTP {} (EXPECTED 400; research wrong?): {}",
-                    o.status,
-                    snippet(&o.body)
-                )),
-                Err(e) => r.say(format!("  gpt-5 temperature drill transport error: {e}")),
-            }
-            // 2. reasoning_effort acceptance on nano (reports are inconsistent).
-            match clean_once(&client, nano, Voice::Clean, FIXTURE_SHORT) {
-                Ok(_) => r.say("  gpt-5-nano accepts reasoning_effort=minimal: OK (200)"),
-                Err(e) => r.say(format!(
-                    "  gpt-5-nano reasoning_effort=minimal REJECTED: {e}"
-                )),
-            }
-        } else {
-            r.say("  gpt-5 drills skipped (no OPENAI_API_KEY)");
-        }
-
-        // 3. Forced 401: bad key against a real endpoint (envelope shape check;
-        //    429 cannot be forced reliably; organic ones are reported above).
+        // A bad model can produce a 404 or another status. Record what
+        // actually happened and check the envelope without printing its body.
         let template = &arms[0];
-        let body = build_request_body(template.model, "sys", "hi", None, None);
-        match post_chat(
-            &client,
-            &chat_completions_url(template.base_url),
-            "sk-invalid-spike-drill",
-            body,
-        ) {
-            Ok(o) => {
-                let mapped =
-                    error_for_status(template.provider, o.status, o.retry_after_s, &o.body);
-                r.say(format!(
-                    "  bad key -> HTTP {} -> {} ; envelope: {}",
-                    o.status,
-                    variant(&mapped),
-                    snippet(&o.body)
-                ));
+        for (what, model, key) in [
+            ("bad key", template.model.as_str(), "sk-invalid-spike-drill"),
+            ("bad model", "hark-no-such-model", template.api_key.as_str()),
+        ] {
+            let body = build_request_body(model, "sys", "hi", None, None);
+            match post_chat(
+                &client,
+                &chat_completions_url(&template.base_url),
+                key,
+                body,
+            ) {
+                Ok(o) => r.say(format!(
+                    "  {what} -> {}",
+                    drill_summary(template.provider, &o)
+                )),
+                Err(e) => r.say(format!(
+                    "  {what} transport error: {}",
+                    error_for_transport(template.provider, CLEANUP_TIMEOUT_MS, &e)
+                )),
             }
-            Err(e) => r.say(format!("  bad-key drill transport error: {e}")),
         }
 
-        // Forced 400: nonexistent model (second real-envelope data point).
-        let body = build_request_body("hark-no-such-model", "sys", "hi", None, None);
-        match post_chat(
-            &client,
-            &chat_completions_url(template.base_url),
-            &template.api_key,
-            body,
-        ) {
-            Ok(o) => r.say(format!(
-                "  bad model -> HTTP {}; envelope: {}",
-                o.status,
-                snippet(&o.body)
-            )),
-            Err(e) => r.say(format!("  bad-model drill transport error: {e}")),
-        }
-
-        // 4. Transport classification on the buffered-JSON path: the multipart
-        //    masking bug (LL-G HIGH) must NOT reproduce: is_timeout/is_connect
-        //    must stay meaningful.
+        // The buffered JSON path must preserve timeout and connect errors.
         for (what, base_url) in [
             ("unreachable DNS", "https://api.hark-spike.invalid/v1"),
             ("non-routable IP", "https://10.255.255.1/v1"),
@@ -407,14 +377,23 @@ fn main() {
             tally.p95().unwrap_or(u128::MAX),
             tally.n()
         )),
-        None => r.say("no latency data collected; configure at least one provider key."),
+        None => r.say("no successful timed runs, check SPIKE_RUNS and the reported errors."),
     }
     r.say("key-leak self-check: OK (no configured key appeared in any report line)");
 }
 
-fn snippet(body: &str) -> String {
-    let trimmed: String = body.trim().chars().take(220).collect();
-    trimmed
+fn drill_summary(provider: &str, outcome: &HttpOutcome) -> String {
+    let status = outcome.status;
+    if (200..300).contains(&status) {
+        return format!("HTTP {status} (unexpected success)");
+    }
+    let mapped = error_for_status(provider, status, outcome.retry_after_s, &outcome.body);
+    let envelope = serde_json::from_str::<serde_json::Value>(&outcome.body)
+        .is_ok_and(|body| body["error"].is_object());
+    format!(
+        "HTTP {status} -> {}, error object: {envelope}",
+        variant(&mapped)
+    )
 }
 
 fn variant(e: &CleanupError) -> &'static str {
@@ -424,5 +403,55 @@ fn variant(e: &CleanupError) -> &'static str {
         CleanupError::RateLimited { .. } => "RateLimited",
         CleanupError::Timeout { .. } => "Timeout",
         CleanupError::Provider { .. } => "Provider",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_compare_the_shipped_preset_and_a_pinned_model() {
+        let [preset, comparison] = model_arms("").map(|arm| {
+            serde_json::from_slice::<serde_json::Value>(&request_body(
+                &arm,
+                Voice::Clean,
+                FIXTURE_SHORT,
+            ))
+            .unwrap()
+        });
+        assert_eq!(preset["model"], "gpt-6-luna");
+        assert_eq!(preset["reasoning_effort"], "none");
+        assert!(preset.get("temperature").is_none());
+        assert_eq!(comparison["model"], "gpt-4.1-mini");
+        assert!(comparison.get("reasoning_effort").is_none());
+        assert_eq!(comparison["temperature"], 0.2);
+    }
+
+    #[test]
+    fn drills_report_observed_status_and_structure_without_echoing_the_body() {
+        let summary = |status| {
+            drill_summary(
+                "openai",
+                &HttpOutcome {
+                    status,
+                    body: r#"{"error":{"message":"private"}}"#.into(),
+                    request_ms: 0,
+                    retry_after_s: None,
+                },
+            )
+        };
+        assert_eq!(summary(401), "HTTP 401 -> Auth, error object: true");
+        assert_eq!(summary(404), "HTTP 404 -> Provider, error object: true");
+        assert_eq!(summary(200), "HTTP 200 (unexpected success)");
+    }
+
+    #[test]
+    fn usage_is_limited_to_counts_and_known_finish_reasons() {
+        let body = r#"{"usage":{"completion_tokens":18,"completion_tokens_details":{"reasoning_tokens":"private"}},"choices":[{"finish_reason":"private"}]}"#;
+        assert_eq!(
+            usage_summary(body, 300),
+            "cap 300, completion_tokens 18, reasoning_tokens -, finish_reason unknown"
+        );
     }
 }

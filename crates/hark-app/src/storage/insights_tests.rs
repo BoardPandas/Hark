@@ -139,7 +139,12 @@ fn committed_dictation_with_failed_prune_refreshes_on_next_successful_write() {
     assert_eq!(wait_for_worker(&worker).len(), 2);
     assert_eq!((handle.generation(), handle.dictation_generation()), (2, 1));
 
-    worker.send(StorageCmd::DeleteEntry(i64::MAX)).unwrap();
+    worker
+        .send(StorageCmd::DeleteEntry(EntryKey {
+            id: i64::MAX,
+            ts_ms: 0,
+        }))
+        .unwrap();
     wait_for_worker(&worker);
     assert_eq!((handle.generation(), handle.dictation_generation()), (2, 1));
 

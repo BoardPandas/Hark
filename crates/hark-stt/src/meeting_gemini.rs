@@ -28,15 +28,7 @@ impl GeminiFiles {
         static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
         let client = CLIENT
             .get_or_init(|| {
-                let tls = hark_crypto::tls::http_client_config()
-                    .map_err(|_| "Cannot initialize Gemini transport.".to_string())?;
-                Client::builder()
-                    .tls_backend_preconfigured(tls)
-                    .connect_timeout(Duration::from_secs(10))
-                    .timeout(Duration::from_secs(180))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .map_err(|_| "Cannot initialize Gemini transport.".into())
+                crate::gemini::gemini_client(Duration::from_secs(10), Duration::from_secs(180))
             })
             .clone()?;
         Ok(Self {
@@ -56,6 +48,22 @@ impl GeminiFiles {
         offset_ms: u64,
         duration_ms: u64,
         keyterms: &[String],
+    ) -> Result<Vec<FinalSegment>, String> {
+        self.transcribe_with_notice(wav, channel, offset_ms, duration_ms, keyterms, &|warning| {
+            log::warn!("{warning}");
+        })
+    }
+
+    /// Deliver a persistent remote cleanup warning separately from a valid
+    /// transcript. A failed window still fails the whole pass.
+    pub fn transcribe_with_notice(
+        &self,
+        wav: Vec<u8>,
+        channel: u8,
+        offset_ms: u64,
+        duration_ms: u64,
+        keyterms: &[String],
+        notice: &dyn Fn(String),
     ) -> Result<Vec<FinalSegment>, String> {
         if channel > 1 || duration_ms == 0 || duration_ms > WINDOW_MS || wav.len() > 10_000_044 {
             return Err("Invalid Gemini audio window.".into());
@@ -89,7 +97,7 @@ impl GeminiFiles {
         let mut remote = RemoteFile {
             api: self,
             name,
-            deleted: false,
+            remaining_attempts: 2,
         };
         let result = (|| {
             let upload = self
@@ -142,8 +150,16 @@ impl GeminiFiles {
                 .ok_or("Gemini returned no structured transcript.")?;
             parse_window(&text, channel, offset_ms, duration_ms)
         })();
-        // Cleanup failure is visible; never claim a remote upload was deleted.
-        remote.delete()?;
+        // Finish the one cleanup retry before deciding what to tell the user.
+        // A DELETE failure alone is no reason to repeat a paid transcription.
+        if !remote.cleanup() {
+            let warning =
+                "Could not delete the Gemini upload. It may remain until provider expiry.";
+            if let Err(error) = result {
+                return Err(format!("{error} {warning}"));
+            }
+            notice(warning.into());
+        }
         result
     }
 
@@ -192,37 +208,32 @@ fn unique_file_name() -> String {
 struct RemoteFile<'a> {
     api: &'a GeminiFiles,
     name: String,
-    deleted: bool,
+    remaining_attempts: u8,
 }
 impl RemoteFile<'_> {
-    fn delete(&mut self) -> Result<(), String> {
-        let response = self
-            .api
-            .client
-            .delete(format!("{}/v1beta/{}", self.api.base, self.name))
-            .header("x-goog-api-key", &self.api.key)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .map_err(|_| {
-                "Could not delete the Gemini upload; it may remain until provider expiry."
-                    .to_string()
-            })?;
-        if !response.status().is_success() && response.status().as_u16() != 404 {
-            return Err(
-                "Could not delete the Gemini upload; it may remain until provider expiry.".into(),
-            );
+    fn cleanup(&mut self) -> bool {
+        while self.remaining_attempts > 0 {
+            self.remaining_attempts -= 1;
+            let response = self
+                .api
+                .client
+                .delete(format!("{}/v1beta/{}", self.api.base, self.name))
+                .header("x-goog-api-key", &self.api.key)
+                .timeout(Duration::from_secs(15))
+                .send();
+            if response.is_ok_and(|r| r.status().is_success() || r.status().as_u16() == 404) {
+                self.remaining_attempts = 0;
+                return true;
+            }
         }
-        self.deleted = true;
-        Ok(())
+        false
     }
 }
 impl Drop for RemoteFile<'_> {
     fn drop(&mut self) {
-        if !self.deleted {
-            // One best-effort cleanup retry on this worker, including unwinding.
-            if self.delete().is_err() {
-                log::warn!("Gemini meeting upload cleanup failed");
-            }
+        // Unwinding or a future early return must still attempt cleanup.
+        if self.remaining_attempts > 0 && !self.cleanup() {
+            log::warn!("Gemini meeting upload cleanup failed");
         }
     }
 }
@@ -421,6 +432,24 @@ mod tests {
         finalize: FinalizeReply,
         delete_status: u16,
     ) -> Result<Vec<FinalSegment>, String> {
+        mock_window(
+            inference,
+            status,
+            finalize,
+            [delete_status; 2],
+            &|warning| {
+                panic!("unexpected warning: {warning}");
+            },
+        )
+    }
+
+    fn mock_window(
+        inference: &str,
+        status: u16,
+        finalize: FinalizeReply,
+        delete_status: [u16; 2],
+        notice: &dyn Fn(String),
+    ) -> Result<Vec<FinalSegment>, String> {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -430,7 +459,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let mut name = String::new();
             let invokes_model = matches!(finalize, FinalizeReply::Valid);
-            let cleanup_retries = usize::from(delete_status >= 400 && delete_status != 404);
+            let cleanup_retries = usize::from(delete_status[0] >= 400 && delete_status[0] != 404);
             let requests = if invokes_model { 4 } else { 3 };
             for step in 0..requests + cleanup_retries {
                 // A cleanup regression must fail the test, not hang the suite
@@ -505,7 +534,11 @@ mod tests {
                     }
                     _ => {
                         assert!(request.starts_with(&format!("DELETE /v1beta/{name} ")));
-                        (delete_status, String::new(), "{}".to_string())
+                        (
+                            delete_status[step + 1 - requests],
+                            String::new(),
+                            "{}".to_string(),
+                        )
                     }
                 };
                 write!(socket,"HTTP/1.1 {code} Result\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
@@ -522,7 +555,7 @@ mod tests {
             key: "fixture-key".into(),
             model: "fixture-model".into(),
         };
-        let result = api.transcribe(b"fixture audio".to_vec(), 1, 0, 1000, &[]);
+        let result = api.transcribe_with_notice(b"fixture audio".to_vec(), 1, 0, 1000, &[], notice);
         server.join().unwrap();
         result
     }
@@ -537,6 +570,32 @@ mod tests {
             1
         );
     }
+    #[test]
+    fn a_delete_retry_preserves_valid_text_and_reports_only_unresolved_cleanup() {
+        use std::cell::RefCell;
+        let response = json!({"status":"completed","output_text":r#"{"complete":true,"segments":[{"start":0,"end":1,"speaker":0,"text":"fixture"}]}"#});
+        for retry in [200, 404, 503] {
+            let notices = RefCell::new(Vec::new());
+            let segments = mock_window(
+                &response.to_string(),
+                200,
+                FinalizeReply::Valid,
+                [503, retry],
+                &|warning| notices.borrow_mut().push(warning),
+            )
+            .unwrap();
+            assert_eq!(segments[0].text, "fixture");
+            let notices = notices.into_inner();
+            if retry == 503 {
+                assert_eq!(notices.len(), 1);
+                assert!(notices[0].contains("provider expiry"));
+                assert!(!notices[0].contains("fixture"));
+            } else {
+                assert!(notices.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn failed_deletion_is_visible_even_when_finalization_also_failed() {
         let error =

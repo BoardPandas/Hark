@@ -46,8 +46,9 @@ kind = "deepgram"    # deepgram | openai | gemini | openai-compatible
 # "+"-separated key names, e.g. "LCtrl+LWin", "RCtrl", "F13".
 ptt_key = "LCtrl+LWin"
 # Optional shortcut to re-paste the last dictation without overwriting your
-# clipboard. Omit to follow push-to-talk + V (LCtrl+LWin+V above); set to ""
-# to disable.
+# clipboard. Omit to use push-to-talk + V when safe (LCtrl+LWin+V above).
+# Conflicting shortcuts and chords that would type V stay unassigned.
+# Set to "" to disable.
 # paste_last_key = "LCtrl+LWin+V"
 
 [audio]

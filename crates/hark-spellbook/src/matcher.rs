@@ -5,8 +5,8 @@
 //!   codes degenerate at short lengths and cannot encode digits), matched
 //!   by case-insensitive equality;
 //! - **phonetic**: Double Metaphone code equality (primary or alternate on
-//!   either side) confirmed by a Jaro-Winkler score, the false-positive
-//!   guard.
+//!   either side). The Spellbook can restore accents on an exact ASCII
+//!   spelling. Fuzzy matches require Jaro-Winkler confirmation.
 
 use crate::tokenize::{separator, tokenize, Token};
 use rphonetic::{DoubleMetaphone, Encoder};
@@ -20,10 +20,38 @@ use rphonetic::{DoubleMetaphone, Encoder};
 /// corrupts one word, an invocation false positive pastes a paragraph.
 pub(crate) const JW_CONFIRM_THRESHOLD: f64 = 0.85;
 
-/// Double Metaphone primary + alternate codes.
+/// Double Metaphone primary + alternate codes. Empty means exact-only.
+#[derive(Default)]
 pub(crate) struct Codes {
     primary: String,
     alternate: String,
+}
+
+/// One-to-one Latin accent folds. Unlike the encoder's lossy substitutions,
+/// these can also confirm an otherwise identical ASCII transcription.
+fn latin_base(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
+        'ď' | 'đ' => 'd',
+        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => 'e',
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => 'g',
+        'ĥ' | 'ħ' => 'h',
+        'í' | 'ì' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => 'i',
+        'ĵ' => 'j',
+        'ķ' => 'k',
+        'ĺ' | 'ļ' | 'ľ' | 'ł' => 'l',
+        'ñ' | 'ń' | 'ņ' | 'ň' => 'n',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ŏ' | 'ő' => 'o',
+        'ŕ' | 'ŗ' | 'ř' => 'r',
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => 's',
+        'ţ' | 'ť' | 'ŧ' | 'ț' => 't',
+        'ú' | 'ù' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => 'u',
+        'ŵ' => 'w',
+        'ý' | 'ÿ' | 'ŷ' => 'y',
+        'ź' | 'ż' | 'ž' => 'z',
+        _ => c,
+    }
 }
 
 /// Fold a word into the ASCII subset Double Metaphone is defined over.
@@ -37,25 +65,18 @@ pub(crate) struct Codes {
 /// those differ only in rendering and must not differ in matching. Accented
 /// Latin letters fold to their base letter, which is what rphonetic already
 /// did for them ("müller" and "muller" share a code) and is worth keeping.
-/// Anything else — other scripts, emoji — has no Double Metaphone meaning and
-/// is dropped; a word left with an empty code degrades to exact-only matching,
-/// which `term_word` already enforces on the term side.
-fn ascii_fold(lower: &str) -> String {
+/// A character outside this table makes the whole token exact-only.
+/// Dropping it could allow a prefix match to consume unrelated text.
+fn ascii_fold(lower: &str) -> Option<String> {
     lower
         .chars()
-        .filter_map(|c| match c {
+        .map(|c| match latin_base(c) {
             c if c.is_ascii() => Some(c),
             '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => Some('\''),
             '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => Some('"'),
             '\u{2010}'..='\u{2015}' | '\u{2212}' => Some('-'),
-            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'æ' => Some('a'),
-            'é' | 'è' | 'ê' | 'ë' => Some('e'),
-            'í' | 'ì' | 'î' | 'ï' => Some('i'),
-            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'œ' => Some('o'),
-            'ú' | 'ù' | 'û' | 'ü' => Some('u'),
-            'ñ' => Some('n'),
-            'ç' => Some('c'),
-            'ý' | 'ÿ' => Some('y'),
+            'æ' => Some('a'),
+            'œ' => Some('o'),
             'ß' => Some('s'),
             _ => None,
         })
@@ -63,10 +84,19 @@ fn ascii_fold(lower: &str) -> String {
 }
 
 pub(crate) fn encode(dm: &DoubleMetaphone, lower: &str) -> Codes {
-    let ascii = ascii_fold(lower);
+    let folded;
+    let ascii = if lower.is_ascii() {
+        lower
+    } else {
+        let Some(word) = ascii_fold(lower) else {
+            return Codes::default();
+        };
+        folded = word;
+        &folded
+    };
     Codes {
-        primary: dm.encode(&ascii),
-        alternate: dm.encode_alternate(&ascii),
+        primary: dm.encode(ascii),
+        alternate: dm.encode_alternate(ascii),
     }
 }
 
@@ -172,6 +202,9 @@ pub(crate) fn build_entries(dm: &DoubleMetaphone, terms: &[String]) -> Vec<TermE
 pub(crate) fn build_alias_entries(entries: &[(String, Vec<String>)]) -> Vec<TermEntry> {
     let mut aliases: Vec<TermEntry> = entries
         .iter()
+        // A missing TOML target defaults to "". Never let its aliases
+        // delete dictation. Nonblank symbol-only replacements are valid.
+        .filter(|(term, _)| !term.trim().is_empty())
         .flat_map(|(term, aliases)| {
             aliases.iter().filter_map(move |alias| {
                 let words: Vec<TermWord> = tokenize(alias)
@@ -227,24 +260,30 @@ pub(crate) fn matched_end(
     tokens: &[Token],
     token_codes: &[Codes],
     min_jw: f64,
-    allow_possessive: bool,
+    spelling_correction: bool,
 ) -> Option<usize> {
     debug_assert_eq!(entry.words.len(), tokens.len());
     let mut end = tokens.last()?.end;
     for (word, (token, codes)) in entry.words.iter().zip(tokens.iter().zip(token_codes)) {
         let mut heard = token.lower.as_str();
-        if allow_possessive && !entry.alias && token.end == end && word.token.lower != heard {
+        if spelling_correction && !entry.alias && token.end == end && word.token.lower != heard {
             heard = token.stem();
-            end -= token.lower.len() - heard.len();
+            end = token.stem_end;
         }
-        if !word_matches(word, heard, codes, min_jw) {
+        if !word_matches(word, heard, codes, min_jw, spelling_correction) {
             return None;
         }
     }
     Some(end)
 }
 
-fn word_matches(word: &TermWord, heard: &str, token_codes: &Codes, min_jw: f64) -> bool {
+fn word_matches(
+    word: &TermWord,
+    heard: &str,
+    token_codes: &Codes,
+    min_jw: f64,
+    spelling_correction: bool,
+) -> bool {
     // Equal spellings match on either path (and need no JW confirm).
     if word.token.lower == heard {
         return true;
@@ -254,9 +293,21 @@ fn word_matches(word: &TermWord, heard: &str, token_codes: &Codes, min_jw: f64) 
     };
     // A path or compound like "granted/denied" can share the prefix's
     // entire phonetic code. Never let a fuzzy hit consume the rest.
-    codes_intersect(term_codes, token_codes)
-        && heard.chars().all(char::is_alphabetic)
-        && strsim::jaro_winkler(&word.token.lower, heard) >= min_jw
+    if !codes_intersect(term_codes, token_codes) || !heard.chars().all(char::is_alphabetic) {
+        return false;
+    }
+    // Two omitted accents alone can put Dvořák/dvorak below 0.85. Restore
+    // accents only on a full letter-for-letter match in the Spellbook.
+    // Fuzzy matches and invocation triggers always score the original words.
+    let term = &word.token.lower;
+    if spelling_correction
+        && !term.is_ascii()
+        && heard.is_ascii()
+        && term.chars().map(latin_base).eq(heard.chars())
+    {
+        return true;
+    }
+    strsim::jaro_winkler(term, heard) >= min_jw
 }
 
 /// Mean Jaro-Winkler similarity between this term's words and a same-length

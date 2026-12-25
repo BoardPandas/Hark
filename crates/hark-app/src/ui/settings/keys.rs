@@ -172,10 +172,26 @@ impl KeySection {
         if self.account != account {
             self.account = account.to_string();
             self.status = hark_keychain::key_status(account);
-            self.paste.clear();
-            self.notice = None;
-            self.confirm = None;
+            self.clear_editor();
         }
+    }
+
+    pub(super) fn clear_editor(&mut self) {
+        self.paste.clear();
+        self.notice = None;
+        self.confirm = None;
+    }
+
+    fn paste_field(&mut self, ui: &mut Ui) -> egui::Response {
+        let mut field = TextEdit::singleline(&mut self.paste)
+            .password(true)
+            .hint_text("Paste API key")
+            .desired_width(280.0)
+            .show(ui);
+        // Password masking still lets egui keep the plaintext in undo
+        // history and restore it after a provider or account change.
+        field.state.clear_undoer();
+        field.response.response
     }
 
     /// Re-read the cached status (call after saves or external changes).
@@ -194,9 +210,7 @@ impl KeySection {
     pub(super) fn apply_change(&mut self, change: &KeyChange) {
         if self.id_salt != change.source && same_account(&self.account, &change.account) {
             self.status = change.status.clone();
-            self.paste.clear();
-            self.confirm = None;
-            self.notice = None;
+            self.clear_editor();
         }
     }
 
@@ -255,12 +269,7 @@ impl KeySection {
         }
         ui.horizontal_wrapped(|ui| {
             if policy != StorePolicy::SaveFirst {
-                let response = ui.add(
-                    TextEdit::singleline(&mut self.paste)
-                        .password(true)
-                        .hint_text("Paste API key")
-                        .desired_width(280.0),
-                );
+                let response = self.paste_field(ui);
                 let shared = policy == StorePolicy::Shared;
                 let entered =
                     !shared && response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
@@ -371,6 +380,24 @@ fn status_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cleared_key_cannot_be_restored_by_undo_in_the_next_editor() {
+        let ctx = egui::Context::default();
+        let mut key = KeySection::with_status("cleanup", "old-account", KeyStatus::Missing);
+        key.paste = "synthetic value".into();
+        // The first frame requests focus. On the second, egui records undo history.
+        for _ in 0..2 {
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                key.paste_field(ui).request_focus();
+            });
+            frame.textures_delta.clear();
+        }
+        let id = ctx.memory(|m| m.focused()).expect("focused key field");
+        key.clear_editor();
+        let undo = TextEdit::load_state(&ctx, id).unwrap().undoer();
+        assert!(!undo.has_undo(&(Default::default(), key.paste)));
+    }
 
     #[test]
     fn a_cleanup_gateway_change_blocks_every_editor_for_its_account() {

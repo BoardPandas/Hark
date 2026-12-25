@@ -14,8 +14,7 @@
 //! `source()` chain for the underlying `io::Error`, which keeps its real
 //! `ErrorKind`, before giving up and reporting a generic transport error.
 
-use crate::error::{error_for_status, error_for_transport, json_error_detail, SttError};
-use crate::openai_compatible::retry_after_secs;
+use crate::error::{checked_response, error_for_transport, json_error_detail, SttError};
 use reqwest::blocking::{Body, Client};
 use std::io::Read;
 use std::time::Duration;
@@ -354,20 +353,9 @@ pub fn deepgram_final_pass_encoded(
         .send()
         .map_err(|e| classify_final_pass_error(label, FINAL_PASS_TIMEOUT_MS, &e))?;
 
-    let status = response.status();
-    let retry_after_s = retry_after_secs(response.headers());
-    let text = response
+    let text = checked_response(label, response)?
         .text()
         .map_err(|e| classify_final_pass_error(label, FINAL_PASS_TIMEOUT_MS, &e))?;
-
-    if !status.is_success() {
-        return Err(error_for_status(
-            label,
-            status.as_u16(),
-            retry_after_s,
-            &text,
-        ));
-    }
     parse_final_pass(&text, audio_ms)
 }
 

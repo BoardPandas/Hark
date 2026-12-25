@@ -1,11 +1,5 @@
-//! Dump every frame a Gemini Live session sends, for diagnosing the wire
-//! protocol against the real API.
-//!
-//! The adapter classifies frames and throws away what it does not recognise,
-//! which is correct in production and useless when the question is "what is
-//! the server actually saying?". This prints frames raw, in order, with
-//! timings, so a protocol mistake is visible rather than inferred from a
-//! timeout.
+//! Diagnose the Gemini Live wire protocol against the real API. Show frame
+//! types, known keys, timings and close codes without exposing server text.
 //!
 //! ```sh
 //! GEMINI_API_KEY=... cargo run -p hark-stt --features live \
@@ -17,50 +11,29 @@
 //! `PROBE_NO_WAIT=1` to skip waiting for `setupComplete` — which reproduces
 //! the bug this probe was written to confirm. `PROBE_WAV=<path>` sends your
 //! own 16 kHz mono clip instead of the fixture, and `PROBE_REALTIME=1` paces
-//! it at 100 ms per frame the way the streaming path does.
+//! it at 100 ms per frame the way the streaming path does. `PROBE_GAIN`
+//! scales only the wire test. Both adapter checks use the original clip.
 //!
 //! The API key rides in the socket URL, so nothing here prints a URL.
 
+#[path = "support/live.rs"]
+mod live;
+
 use futures_util::{SinkExt, StreamExt};
 use hark_stt::gemini_live::{
-    activity_end_message, activity_start_message, audio_message, audio_stream_end_message,
-    live_url, samples_to_pcm16_le, setup_message, TranscribeMode, CHUNK_SAMPLES,
+    absorb, activity_end_message, activity_start_message, audio_message, audio_stream_end_message,
+    live_url, samples_to_pcm16_le, setup_message, ServerEvent, TranscribeMode, CHUNK_SAMPLES,
+    CONNECT_TIMEOUT_MS, SEND_TIMEOUT_MS,
 };
 use hark_stt::wav;
 use hark_stt::{ProviderConfig, ProviderKind};
+use serde_json::Value;
 use std::time::{Duration, Instant};
-use tokio_tungstenite::tungstenite::Message;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
 
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
-}
-
-/// The Live API sends its JSON in BINARY frames, not text ones. A probe that
-/// only printed `Message::Text` showed an empty conversation.
-fn body_of(frame: &Message) -> Option<String> {
-    match frame {
-        Message::Text(t) => Some(t.to_string()),
-        Message::Binary(b) => Some(String::from_utf8_lossy(b).replace('\n', "")),
-        _ => None,
-    }
-}
-
-fn main() {
-    // Show the adapter's own log lines; the diagnostics it emits on a failed
-    // finalise are the whole point of running this.
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("debug")).init();
-    // Built by hand rather than with #[tokio::main]: that macro needs tokio's
-    // `macros` feature, and widening a shipped dependency for one example is
-    // the wrong trade. This is the same current_thread runtime the adapter
-    // builds for itself.
-    let (model, mode, key, wav_bytes) = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime")
-        .block_on(probe());
-    // Outside the runtime context now, so the adapter can build its own.
-    through_the_adapter(&model, mode, &key, &wav_bytes);
-    through_a_live_session(&model, mode, &key, &wav_bytes);
 }
 
 fn probe_config(model: &str, mode: TranscribeMode, key: &str) -> ProviderConfig {
@@ -79,15 +52,12 @@ fn probe_config(model: &str, mode: TranscribeMode, key: &str) -> ProviderConfig 
 /// The clip fed through the streaming session at real time, the way the
 /// pipeline feeds it during a hold. The replay above and this take different
 /// finalise budgets, so a probe of one says nothing about the other.
-fn through_a_live_session(model: &str, mode: TranscribeMode, key: &str, wav_bytes: &[u8]) {
+fn through_a_live_session(config: &ProviderConfig, samples: &[f32]) {
     println!("\n=== through a live session, at real time ===");
-    let Some(live) = hark_stt::build_live(&probe_config(model, mode, key)) else {
+    let Some(live) = hark_stt::build_live(config) else {
         println!("no live session in this build");
         return;
     };
-    let samples = wav::parse_wav_16k_mono(wav_bytes)
-        .expect("16 kHz mono PCM16")
-        .samples;
     let mut session = match live.start_session() {
         Ok(s) => s,
         Err(e) => return println!("session did not open: {e}"),
@@ -101,9 +71,9 @@ fn through_a_live_session(model: &str, mode: TranscribeMode, key: &str, wav_byte
     let released = Instant::now();
     match session.finish() {
         Ok(t) => println!(
-            "transcript ({} ms after release): {}",
+            "transcript ({} ms after release): {} chars",
             released.elapsed().as_millis(),
-            t.text
+            t.text.chars().count()
         ),
         Err(e) => println!(
             "FAILED {} ms after release: {e}",
@@ -112,7 +82,11 @@ fn through_a_live_session(model: &str, mode: TranscribeMode, key: &str, wav_byte
     }
 }
 
-async fn probe() -> (String, TranscribeMode, String, Vec<u8>) {
+fn main() {
+    // WebSocket dependency logs can include the URL and raw frame content.
+    env_logger::Builder::new()
+        .filter_module("hark_stt", log::LevelFilter::Debug)
+        .init();
     let Some(key) = env("GEMINI_API_KEY") else {
         eprintln!("set GEMINI_API_KEY to run this probe");
         std::process::exit(2);
@@ -122,8 +96,6 @@ async fn probe() -> (String, TranscribeMode, String, Vec<u8>) {
         Some("smart") => TranscribeMode::Smart,
         _ => TranscribeMode::Verbatim,
     };
-    let wait_for_ack = env("PROBE_NO_WAIT").is_none();
-
     let fixture = env("PROBE_WAV")
         .unwrap_or_else(|| format!("{}/fixtures/spike_clip.wav", env!("CARGO_MANIFEST_DIR")));
     let wav_bytes = std::fs::read(&fixture).unwrap_or_else(|e| panic!("{fixture}: {e}"));
@@ -145,149 +117,152 @@ async fn probe() -> (String, TranscribeMode, String, Vec<u8>) {
         pcm.len(),
         pcm.len().div_ceil(CHUNK_SAMPLES * 2)
     );
+    let config = probe_config(&model, mode, &key);
+    let started = Instant::now();
+    let result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(probe(&config, &pcm, realtime, &started));
+    if let Err(reason) = result {
+        println!("{} !! {reason}", at(&started));
+    }
+    // Each adapter runs its own runtime. Exercise both even if the wire
+    // probe failed (for example, when deliberately skipping the setup ack).
+    through_the_adapter(&config, &wav_bytes);
+    through_a_live_session(&config, &info.samples);
+}
+
+fn at(started: &Instant) -> String {
+    format!("{:>6} ms", started.elapsed().as_millis())
+}
+
+/// The adapter classifies both kinds of JSON frames and logs known protocol
+/// keys at debug level. Never format a Final event, which holds user text.
+fn observe(frame: Message, started: &Instant) -> Result<ServerEvent, String> {
+    let (kind, body) = match &frame {
+        Message::Text(text) => ("text", text.as_str()),
+        Message::Binary(bytes) => (
+            "binary",
+            std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8")?,
+        ),
+        _ => {
+            println!("{} <- control frame", at(started));
+            return Ok(ServerEvent::Other);
+        }
+    };
+    let event = absorb(body, &mut Vec::new()).map_err(|e| e.to_string())?;
+    let label = match event {
+        ServerEvent::SetupComplete => "setupComplete",
+        ServerEvent::TurnComplete => "turn complete",
+        ServerEvent::Interim => "interim",
+        ServerEvent::Final(_) => "final segment",
+        ServerEvent::Other => "other",
+    };
+    println!("{} <- [{kind}, {} bytes] {label}", at(started), body.len());
+    Ok(event)
+}
+
+async fn send<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<S>,
+    message: Value,
+    what: &str,
+) -> Result<(), String> {
+    tokio::time::timeout(
+        Duration::from_millis(SEND_TIMEOUT_MS),
+        socket.send(Message::text(message.to_string())),
+    )
+    .await
+    .map_err(|_| format!("{what} send timed out"))?
+    .map_err(|e| format!("{what} send failed: {}", live::failure(&e)))
+}
+
+async fn probe(
+    config: &ProviderConfig,
+    pcm: &[u8],
+    realtime: bool,
+    started: &Instant,
+) -> Result<(), String> {
+    let wait_for_ack = env("PROBE_NO_WAIT").is_none();
     println!("waiting for setupComplete before sending audio: {wait_for_ack}");
-    println!("---");
-
-    let t0 = Instant::now();
-    let at = |t: &Instant| format!("{:>6} ms", t.elapsed().as_millis());
-
-    let tls = hark_crypto::tls::ws_client_config().expect("PQ TLS config");
-    let (mut socket, _) = match tokio_tungstenite::connect_async_tls_with_config(
-        live_url(&key),
+    let tls = hark_crypto::tls::ws_client_config().map_err(|_| "TLS configuration failed")?;
+    let connect = tokio_tungstenite::connect_async_tls_with_config(
+        live_url(&config.api_key),
         None,
         false,
         Some(tokio_tungstenite::Connector::Rustls(tls)),
-    )
-    .await
-    {
-        Ok(ok) => ok,
-        // Never print the error verbatim: tungstenite echoes the URL, which
-        // carries the key.
-        Err(e) => {
-            eprintln!(
-                "connect failed: {}",
-                hark_stt::gemini_live::scrub(&e.to_string())
-            );
-            std::process::exit(1);
-        }
-    };
-    println!("{} connected", at(&t0));
-
-    let setup = setup_message(
-        &model,
-        &["Hark".to_string(), "Levenshtein".to_string()],
-        mode,
     );
-    println!("{} -> setup {}", at(&t0), setup);
-    socket
-        .send(Message::Text(setup.to_string().into()))
+    let (mut socket, _) = tokio::time::timeout(Duration::from_millis(CONNECT_TIMEOUT_MS), connect)
         .await
-        .expect("setup send");
-
+        .map_err(|_| "connection timed out")?
+        .map_err(|e| format!("connect failed: {}", live::failure(&e)))?;
+    println!("{} connected", at(started));
+    let setup = setup_message(&config.model, &config.bias_terms, config.live_mode);
+    send(&mut socket, setup, "setup").await?;
+    println!("{} -> setup", at(started));
     if wait_for_ack {
         loop {
-            match tokio::time::timeout(Duration::from_secs(5), socket.next()).await {
-                Ok(Some(Ok(ref f))) if body_of(f).is_some() => {
-                    let body = body_of(f).expect("checked");
-                    println!("{} <- {body}", at(&t0));
-                    if body.contains("setupComplete") {
-                        break;
-                    }
-                }
-                Ok(Some(Ok(Message::Close(f)))) => {
-                    println!("{} <- CLOSE {f:?}", at(&t0));
-                    return (model, mode, key, wav_bytes);
-                }
-                Ok(Some(Ok(other))) => println!("{} <- {other:?}", at(&t0)),
-                Ok(Some(Err(e))) => {
-                    println!("{} <- read error: {e}", at(&t0));
-                    return (model, mode, key, wav_bytes);
-                }
-                Ok(None) => {
-                    println!("{} <- stream ended before setupComplete", at(&t0));
-                    return (model, mode, key, wav_bytes);
-                }
-                Err(_) => {
-                    println!("{} !! no setupComplete within 5 s", at(&t0));
-                    break;
-                }
+            let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .map_err(|_| "no setupComplete within 5 s")?;
+            if observe(live::received(frame)?, started)? == ServerEvent::SetupComplete {
+                break;
             }
         }
     }
+    send(&mut socket, activity_start_message(), "activityStart").await?;
+    println!("{} -> activityStart", at(started));
+    if send_audio(&mut socket, pcm, realtime, started).await? {
+        return Ok(());
+    }
+    send(&mut socket, activity_end_message(), "activityEnd").await?;
+    send(&mut socket, audio_stream_end_message(), "audioStreamEnd").await?;
+    println!("{} -> activityEnd + audioStreamEnd", at(started));
 
-    // Activity detection is disabled in setup, so the turn must be opened
-    // explicitly or the server never starts one.
-    socket
-        .send(Message::Text(activity_start_message().to_string().into()))
-        .await
-        .expect("activityStart send");
-    println!("{} -> activityStart", at(&t0));
-
-    let mut sent = 0;
-    for chunk in pcm.chunks(CHUNK_SAMPLES * 2) {
-        socket
-            .send(Message::Text(audio_message(chunk).to_string().into()))
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), socket.next())
             .await
-            .expect("audio send");
+            .map_err(|_| "nothing further within 10 s")?;
+        if observe(live::received(frame)?, started)? == ServerEvent::TurnComplete {
+            println!("{} == turn complete", at(started));
+            break;
+        }
+    }
+    socket
+        .close(None)
+        .await
+        .map_err(|e| format!("close failed: {}", live::failure(&e)))
+}
+
+async fn send_audio<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut WebSocketStream<S>,
+    pcm: &[u8],
+    realtime: bool,
+    started: &Instant,
+) -> Result<bool, String> {
+    let chunks = pcm.chunks(CHUNK_SAMPLES * 2);
+    let count = chunks.len();
+    let mut sent = 0;
+    for chunk in chunks {
+        send(socket, audio_message(chunk), "audio").await?;
         sent += 1;
-        // The streaming path feeds the socket as the user speaks; a replay
-        // arrives all at once. The server does not treat the two alike.
         if realtime {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        // Drain whatever arrived without waiting, so interims appear in order.
-        while let Ok(Some(Ok(frame))) = tokio::time::timeout(Duration::ZERO, socket.next()).await {
-            if let Some(body) = body_of(&frame) {
-                println!("{} <- {body}", at(&t0));
+        let complete = live::drain(socket, |frame| {
+            Ok(observe(frame, started)? == ServerEvent::TurnComplete)
+        })
+        .await
+        .map_err(|e| format!("after audio frame {sent}: {e}"))?;
+        if complete {
+            if sent < count {
+                return Err(format!("turn ended after {sent} of {count} audio frames"));
             }
+            return Ok(true);
         }
     }
-    println!("{} -> sent {sent} audio frames", at(&t0));
-
-    socket
-        .send(Message::Text(activity_end_message().to_string().into()))
-        .await
-        .expect("activityEnd send");
-    socket
-        .send(Message::Text(audio_stream_end_message().to_string().into()))
-        .await
-        .expect("audioStreamEnd send");
-    println!("{} -> activityEnd + audioStreamEnd", at(&t0));
-
-    loop {
-        match tokio::time::timeout(Duration::from_secs(10), socket.next()).await {
-            Ok(Some(Ok(ref f))) if body_of(f).is_some() => {
-                let body = body_of(f).expect("checked");
-                println!("{} <- {body}", at(&t0));
-                // Stop where the adapter stops, so the probe measures the same
-                // thing the product experiences.
-                if body.contains("generationComplete") || body.contains("turnComplete") {
-                    println!("{} == turn complete", at(&t0));
-                    break;
-                }
-            }
-            Ok(Some(Ok(Message::Close(f)))) => {
-                println!("{} <- CLOSE {f:?}", at(&t0));
-                break;
-            }
-            Ok(Some(Ok(other))) => println!("{} <- {other:?}", at(&t0)),
-            Ok(Some(Err(e))) => {
-                println!("{} <- read error: {e}", at(&t0));
-                break;
-            }
-            Ok(None) => {
-                println!("{} <- stream ended", at(&t0));
-                break;
-            }
-            Err(_) => {
-                println!("{} !! nothing further within 10 s", at(&t0));
-                break;
-            }
-        }
-    }
-    let _ = socket.close(None).await;
-    println!("--- raw protocol done in {} ms", t0.elapsed().as_millis());
-    (model, mode, key, wav_bytes)
+    println!("{} -> sent {sent} audio frames", at(started));
+    Ok(false)
 }
 
 /// The same clip through the real adapter, which is what actually has to work.
@@ -296,24 +271,77 @@ async fn probe() -> (String, TranscribeMode, String, Vec<u8>) {
 /// Called from `main`, NOT from inside `probe()`: `transcribe` owns its own
 /// runtime and drives it with `block_on`, which cannot nest inside another
 /// runtime's context.
-fn through_the_adapter(model: &str, mode: TranscribeMode, key: &str, wav_bytes: &[u8]) {
+fn through_the_adapter(config: &ProviderConfig, wav_bytes: &[u8]) {
     println!("\n=== through the real adapter ===");
-    let config = probe_config(model, mode, key);
     let client = hark_stt::shared_client().expect("client");
-    let adapter = hark_stt::build(&config, client).expect("adapter builds");
+    let adapter = hark_stt::build(config, client).expect("adapter builds");
     let started = Instant::now();
     match adapter.transcribe(wav_bytes) {
         Ok(t) => {
             println!(
-                "transcript ({} ms): {}",
+                "transcript ({} ms): {} chars",
                 started.elapsed().as_millis(),
-                t.text
+                t.text.chars().count()
             );
             match t.cleaned {
-                Some(c) => println!("cleaned: {c}"),
+                Some(c) => println!("cleaned: {} chars", c.chars().count()),
                 None => println!("cleaned: none (verbatim mode)"),
             }
         }
         Err(e) => println!("FAILED after {} ms: {e}", started.elapsed().as_millis()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::protocol::{frame::coding::CloseCode, CloseFrame, Role};
+
+    #[test]
+    fn close_after_first_audio_frame_stops_upload_and_hides_peer_text() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (client, peer) = tokio::io::duplex(32_768);
+                let mut socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+                let mut peer = WebSocketStream::from_raw_socket(peer, Role::Server, None).await;
+                peer.send(Message::binary(
+                    br#"{"serverContent":{"interimInputTranscription":{}}}"#.as_slice(),
+                ))
+                .await
+                .unwrap();
+                peer.send(Message::Close(Some(CloseFrame {
+                    code: CloseCode::Policy,
+                    reason: "private peer text".into(),
+                })))
+                .await
+                .unwrap();
+                let pcm = vec![0; CHUNK_SAMPLES * 4];
+                let err = send_audio(&mut socket, &pcm, false, &Instant::now())
+                    .await
+                    .unwrap_err();
+                assert!(err.contains("after audio frame 1"));
+                assert!(err.contains("1008 (Policy)"));
+                assert!(!err.contains("private"));
+            });
+    }
+
+    #[test]
+    fn a_failed_send_identifies_the_operation_without_panicking() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (client, peer) = tokio::io::duplex(1024);
+                let mut socket = WebSocketStream::from_raw_socket(client, Role::Client, None).await;
+                drop(peer);
+                let err = send(&mut socket, activity_end_message(), "activityEnd")
+                    .await
+                    .unwrap_err();
+                assert!(err.starts_with("activityEnd send failed:"));
+            });
     }
 }

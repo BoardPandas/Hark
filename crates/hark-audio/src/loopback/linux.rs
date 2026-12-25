@@ -28,12 +28,13 @@
 //!   mid-meeting are attached as they show up. If the tree has no output
 //!   node when enumeration completes, the capture falls back to the default
 //!   sink, the same shape as the coordinator's Windows fallback, and says so
-//!   in the log.
+//!   in the log. After an app tap starts, gaps wait for another node in
+//!   that same process tree without widening capture to the whole sink.
 //!
 //! The capture format is fixed in the EnumFormat POD at F32/16 kHz/mono;
 //! PipeWire inserts an audioconvert adapter (the counterpart of Windows'
-//! `AUTOCONVERTPCM`) and keeps delivering silence through gaps in the app's
-//! playback, so the sample count stays the timeline.
+//! `AUTOCONVERTPCM`). The mixer supplies silence while all taps are paused
+//! or absent, so the sample count stays the timeline.
 
 use super::{LoopbackError, LoopbackHandle, LoopbackTarget, LOOPBACK_RATE};
 use crate::ring::{ring, Consumer, Producer};
@@ -41,15 +42,18 @@ use pipewire as pw;
 use pw::properties::properties;
 use pw::spa::pod::Pod;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[path = "linux_mix.rs"]
 mod mix;
 use mix::{Mixer, PacketClock};
+#[path = "linux_route.rs"]
+mod route;
+use route::{Routing, Source};
 
 /// The loop timer's period: bounds shutdown latency and paces substream
 /// bookkeeping. Same shape as the Windows thread's 100 ms wait timeout.
@@ -69,44 +73,15 @@ struct Shared {
     captured_frames: Arc<AtomicU64>,
 }
 
-/// One `target.object` a substream captures.
-enum Source {
-    /// `object.serial` of a `Stream/Output/Audio` node: that app stream.
-    StreamNode(String),
-    /// `node.name` of a sink, monitored via `stream.capture.sink`.
-    SinkMonitor(String),
+/// Fields drop in declaration order. A PipeWire listener unregisters a
+/// native hook and must do so before its stream or proxy is destroyed.
+struct Registration<L, O> {
+    _listener: L,
+    _owner: O,
 }
 
-struct Routing {
-    monitor_wanted: bool,
-    include_root: Option<u32>,
-    fell_back: bool,
-}
-
-impl Routing {
-    fn fallback(
-        &mut self,
-        enumerated: bool,
-        ever_streamed: bool,
-        no_sources: bool,
-        sink: Option<&str>,
-    ) -> Option<Source> {
-        if self.include_root.is_some()
-            && enumerated
-            && !self.fell_back
-            && !ever_streamed
-            && no_sources
-        {
-            let sink = sink?;
-            log::info!("loopback: no audio stream for the meeting app's process tree; capturing the default sink instead");
-            self.fell_back = true;
-            self.monitor_wanted = true;
-            self.include_root = None;
-            return Some(Source::SinkMonitor(sink.to_owned()));
-        }
-        None
-    }
-}
+type Substream = Registration<pw::stream::StreamListener<()>, pw::stream::StreamRc>;
+type Binding = Registration<Box<dyn pw::proxy::Listener>, Box<dyn pw::proxy::ProxyT>>;
 
 /// Callbacks and `tick` share this state on one thread. Keep borrows short
 /// because callbacks fired inside `open_substream` can re-enter it.
@@ -117,19 +92,10 @@ struct Thread {
     /// Live substreams by key (`stream:<serial>` / `monitor:default`), with
     /// their registered listeners: a dropped listener unregisters its
     /// callbacks, so the two live and die together.
-    substreams: HashMap<String, (pw::stream::StreamRc, pw::stream::StreamListener<()>)>,
-    /// Substreams to open, and keys gone from the graph. Callbacks queue;
-    /// the timer tick applies: a pw callback must not mutate the very maps
-    /// its own registration iterates.
-    add: Vec<(String, Source)>,
-    dead: Vec<String>,
-    /// Sink node names seen in the registry, for the no-metadata fallback.
-    sinks: Vec<(u32, String)>,
-    /// The default sink's node name, from metadata.
-    default_sink: Option<String>,
+    substreams: HashMap<String, Substream>,
     route: Routing,
-    /// The initial registry enumeration has completed.
-    enumerated: bool,
+    /// Previously streaming taps and negotiated, temporarily idle app taps.
+    linked: HashSet<String>,
     /// Any substream reached Streaming at least once.
     ever_streamed: bool,
     /// True once start() has been satisfied: the quit conditions then shift
@@ -139,10 +105,9 @@ struct Thread {
     fatal: Option<String>,
     /// When this capture started, bounding the start phase: a stream that
     /// never links must not hang the meeting (the recorder waits on us).
-    started: std::time::Instant,
-    /// Registry node id -> object.serial, for retiring substreams when an
-    /// app's output node disappears.
-    node_ids: HashMap<u32, String>,
+    started: Instant,
+    /// A failed tap may be replaced. Bound attempts to link a live target.
+    recovering: Option<Instant>,
 }
 
 /// How long the start phase may take before giving up, mirroring the Windows
@@ -229,37 +194,12 @@ fn capture(
         .connect_rc(None)
         .map_err(|e| failed("cannot connect to PipeWire", e))?;
 
-    let origin_ns = monotonic_ns();
-    shared.start_ns.store(origin_ns, Ordering::Release);
-    let state = Rc::new(RefCell::new(Thread {
-        core: core.clone(),
-        mixer: Rc::new(RefCell::new(Mixer::new(
-            origin_ns,
-            producer,
-            shared.captured_frames.clone(),
-        ))),
+    let state = Rc::new(RefCell::new(Thread::new(
+        core.clone(),
+        &target,
+        producer,
         shared,
-        substreams: HashMap::new(),
-        add: Vec::new(),
-        dead: Vec::new(),
-        sinks: Vec::new(),
-        default_sink: None,
-        route: Routing {
-            monitor_wanted: matches!(target, LoopbackTarget::ExcludeTree(_)),
-            include_root: match target {
-                LoopbackTarget::IncludeTree(pid) => Some(pid),
-                // Endpoint never gets here: `start_process_loopback` refuses it.
-                LoopbackTarget::ExcludeTree(_) | LoopbackTarget::Endpoint { .. } => None,
-            },
-            fell_back: false,
-        },
-        enumerated: false,
-        ever_streamed: false,
-        running: false,
-        fatal: None,
-        started: std::time::Instant::now(),
-        node_ids: HashMap::new(),
-    }));
+    )));
 
     // Registry (nodes + sinks) and metadata (the default sink) listeners.
     // Their registrations outlive the enumeration below: they stay in this
@@ -268,10 +208,10 @@ fn capture(
         .get_registry_rc()
         .map_err(|e| failed("cannot get the PipeWire registry", e))?;
     let registry_weak = registry.downgrade();
-    let held: HeldObjects = Rc::new(RefCell::new(Vec::new()));
+    let held = Rc::new(RefCell::new(HashMap::new()));
 
     let reg_state = state.clone();
-    let held_meta = held.clone();
+    let held_objects = held.clone();
     let removed_state = state.clone();
     let _reg_l = registry
         .add_listener_local()
@@ -286,62 +226,42 @@ fn capture(
                     let class = get("media.class");
                     let serial = get("object.serial");
                     if class == "Audio/Sink" && !get("node.name").is_empty() {
-                        let name = get("node.name");
-                        let mut s = reg_state.borrow_mut();
-                        if !s.sinks.iter().any(|(_, n)| *n == name) {
-                            s.sinks.push((obj.id, name));
-                        }
+                        reg_state
+                            .borrow_mut()
+                            .route
+                            .add_sink(obj.id, get("node.name"));
                         return;
                     }
-                    if class == "Stream/Output/Audio" && !serial.is_empty() {
-                        let (root, wanted) = {
-                            let s = reg_state.borrow();
-                            (s.route.include_root, s.route.include_root.is_some())
-                        };
+                    if class == "Stream/Output/Audio"
+                        && !serial.is_empty()
+                        && reg_state.borrow().route.per_app()
+                    {
                         // Registry globals filter `application.*`, so the
                         // owning pid only shows up in the bound node's info
                         // props — bind and decide there (Include mode only;
                         // Exclude never targets app nodes).
-                        if wanted {
-                            reg_state
-                                .borrow_mut()
-                                .node_ids
-                                .insert(obj.id, serial.clone());
-                            if let Ok(node) = reg.bind::<pw::node::Node, _>(obj) {
-                                let node_state = reg_state.clone();
-                                let node_serial = serial;
-                                let l = node
-                                    .add_listener_local()
-                                    .info(move |info| {
-                                        let props = info.props();
-                                        let pid = props
-                                            .and_then(|p| p.get("application.process.id"))
-                                            .and_then(|v| v.parse::<u32>().ok());
-                                        let Some((root, pid)) = root.zip(pid) else {
-                                            return;
-                                        };
-                                        if !is_descendant(pid, root) {
-                                            return;
-                                        }
-                                        let mut s = node_state.borrow_mut();
-                                        // Once the sink is the fallback, adding
-                                        // an app tap too would record it twice.
-                                        if s.route.fell_back {
-                                            return;
-                                        }
-                                        let key = format!("stream:{node_serial}");
-                                        let queued = s.add.iter().any(|(k, _)| *k == key)
-                                            || s.substreams.contains_key(&key);
-                                        if !queued {
-                                            s.add.push((
-                                                key,
-                                                Source::StreamNode(node_serial.clone()),
-                                            ));
-                                        }
-                                    })
-                                    .register();
-                                held_meta.borrow_mut().push((Box::new(node), Box::new(l)));
-                            }
+                        if let Ok(node) = reg.bind::<pw::node::Node, _>(obj) {
+                            let node_state = reg_state.clone();
+                            let id = obj.id;
+                            let l = node
+                                .add_listener_local()
+                                .info(move |info| {
+                                    let props = info.props();
+                                    let pid = props
+                                        .and_then(|p| p.get("application.process.id"))
+                                        .and_then(|v| v.parse::<u32>().ok());
+                                    if let Some(pid) = pid {
+                                        node_state.borrow_mut().route.app_node(id, &serial, pid);
+                                    }
+                                })
+                                .register();
+                            held_objects.borrow_mut().insert(
+                                id,
+                                Binding {
+                                    _listener: Box::new(l),
+                                    _owner: Box::new(node),
+                                },
+                            );
                         }
                     }
                 }
@@ -356,43 +276,25 @@ fn capture(
                             if key != Some("default.audio.sink") {
                                 return 0;
                             }
-                            let Some(name) = value.and_then(default_sink_name) else {
-                                return 0;
-                            };
-                            let mut s = meta_state.borrow_mut();
-                            let changed = s.default_sink.as_deref() != Some(name);
-                            s.default_sink = Some(name.to_string());
-                            if changed && s.route.monitor_wanted {
-                                // Rebuild a LIVE monitor on the next tick; the
-                                // swap's gap is one discontinuity, like a
-                                // device change. An initial monitor has no gap.
-                                if s.substreams.contains_key("monitor:default") {
-                                    s.shared.discontinuities.fetch_add(1, Ordering::Relaxed);
-                                    s.dead.push("monitor:default".into());
-                                }
-                                s.add.push((
-                                    "monitor:default".into(),
-                                    Source::SinkMonitor(name.to_string()),
-                                ));
-                            }
+                            meta_state.borrow_mut().route.set_default_sink(value);
                             0
                         })
                         .register();
-                    held_meta.borrow_mut().push((Box::new(m), Box::new(l)));
+                    held_objects.borrow_mut().insert(
+                        obj.id,
+                        Binding {
+                            _listener: Box::new(l),
+                            _owner: Box::new(m),
+                        },
+                    );
                 }
                 _ => {}
             }
         })
         .global_remove(move |id| {
-            // An app's output node is gone: retire its substream by the
-            // serial remembered at bind time.
-            let serial = removed_state.borrow_mut().node_ids.remove(&id);
-            if let Some(serial) = serial {
-                removed_state
-                    .borrow_mut()
-                    .dead
-                    .push(format!("stream:{serial}"));
-            }
+            removed_state.borrow_mut().route.remove(id);
+            let removed = held.borrow_mut().remove(&id);
+            drop(removed);
         })
         .register();
 
@@ -403,7 +305,7 @@ fn capture(
         roundtrip(&mainloop, &core, Duration::from_secs(1))
             .map_err(|e| LoopbackError::Start(e.to_string()))?;
     }
-    state.borrow_mut().enumerated = true;
+    let _connection = watch_connection(&mainloop, &core, state.clone());
 
     let quit = mainloop.clone();
     let tick_state = state.clone();
@@ -412,7 +314,10 @@ fn capture(
             quit.quit();
         }
     });
-    timer.update_timer(Some(TICK), Some(TICK));
+    timer
+        .update_timer(Some(TICK), Some(TICK))
+        .into_result()
+        .map_err(|_| LoopbackError::Start("cannot arm the PipeWire capture timer".into()))?;
 
     // Phase 1: run until a substream streams, or start fails.
     mainloop.run();
@@ -433,13 +338,26 @@ fn capture(
 
     // Phase 2: run until shutdown or a fatal stream error.
     mainloop.run();
-    let mut s = state.borrow_mut();
-    s.mixer.borrow_mut().finish();
-    if let Some(detail) = s.fatal.take() {
-        s.shared.stream_error.store(true, Ordering::Relaxed);
-        log::error!("loopback stream error: {detail}");
-    }
+    state.borrow_mut().finish();
     Ok(())
+}
+
+/// Discovery's listeners expire after each roundtrip. A dead core cannot
+/// rebuild any tap, so stop either phase and let the recorder report loss.
+fn watch_connection(
+    mainloop: &pw::main_loop::MainLoopRc,
+    core: &pw::core::CoreRc,
+    state: Rc<RefCell<Thread>>,
+) -> pw::core::Listener {
+    let quit = mainloop.clone();
+    core.add_listener_local()
+        .error(move |id, _seq, code, _message| {
+            if id == pw::core::PW_ID_CORE {
+                state.borrow_mut().fatal = Some(format!("PipeWire connection failed ({code})"));
+                quit.quit();
+            }
+        })
+        .register()
 }
 
 /// Run one bounded PipeWire discovery pass for loopback or microphone detection.
@@ -508,118 +426,137 @@ fn tick(state: &Rc<RefCell<Thread>>) -> bool {
     if state.borrow().shared.shutdown.load(Ordering::Relaxed) {
         return true;
     }
-    state.borrow().mixer.borrow_mut().flush_due(monotonic_ns());
-    let dead = std::mem::take(&mut state.borrow_mut().dead);
+    let dead = {
+        let mut s = state.borrow_mut();
+        let streamed = s.ever_streamed;
+        s.route.reconcile(streamed);
+        std::mem::take(&mut s.route.dead)
+    };
     for key in dead {
-        let removed = state.borrow_mut().substreams.remove(&key);
-        state.borrow().mixer.borrow_mut().remove_source(&key);
-        if let Some((stream, listener)) = removed {
-            drop(listener);
-            drop(stream);
-        }
+        let removed = state.borrow_mut().retire(&key);
+        // Native destruction can re-enter PipeWire. Hold no state borrow.
+        drop(removed);
     }
-    // Hoisted out of the loop head: a `borrow_mut()` temporary in a `for`
-    // scrutinee lives for the whole loop and every borrow inside would panic.
-    let adds = std::mem::take(&mut state.borrow_mut().add);
+    // Keep desired sources until the registry removes them. A disconnected
+    // tap can then be reopened even when no new node info event follows.
+    let adds: Vec<_> = {
+        let s = state.borrow();
+        s.route
+            .wanted
+            .iter()
+            .filter(|(key, _)| !s.substreams.contains_key(*key))
+            .map(|(key, source)| (key.clone(), source.clone()))
+            .collect()
+    };
     for (key, source) in adds {
-        if state.borrow().substreams.contains_key(&key) {
-            continue;
-        }
         match open_substream(state, &key, source) {
             Ok(opened) => {
                 state.borrow_mut().substreams.insert(key, opened);
             }
             Err(e) => {
-                state.borrow().mixer.borrow_mut().remove_source(&key);
+                let mut s = state.borrow_mut();
+                s.linked.remove(&key);
+                s.mixer.borrow_mut().remove_source(&key);
                 log::warn!("loopback: cannot open {key}: {e}");
             }
         }
     }
-    // Prefer the default from metadata. Otherwise use the lowest registry id.
-    {
-        let s = &mut *state.borrow_mut();
-        let sink = s.default_sink.as_deref().or_else(|| {
-            s.sinks
-                .iter()
-                .min_by_key(|(id, _)| *id)
-                .map(|(_, name)| name.as_str())
-        });
-        if s.route.monitor_wanted
-            && s.default_sink.is_none()
-            && s.enumerated
-            && !s.substreams.contains_key("monitor:default")
-            && !s.add.iter().any(|(k, _)| k == "monitor:default")
-        {
-            if let Some(name) = sink {
-                s.add.push((
-                    "monitor:default".into(),
-                    Source::SinkMonitor(name.to_owned()),
-                ));
-            }
+    let mut s = state.borrow_mut();
+    if s.running {
+        s.mixer.borrow_mut().flush_due(monotonic_ns());
+    }
+    if s.fatal.is_some() {
+        return true;
+    }
+    if !s.running {
+        if s.ever_streamed {
+            return true;
         }
-        // The Include fallback: the app's tree had no audio, capture the sink.
-        let no_sources = s.substreams.is_empty() && s.add.is_empty();
-        if let Some(source) = s
-            .route
-            .fallback(s.enumerated, s.ever_streamed, no_sources, sink)
-        {
-            s.add.push(("monitor:default".into(), source));
+        if s.route.wanted.is_empty() {
+            s.fatal = Some("no audio output to capture".into());
+        } else if s.started.elapsed() >= START_TIMEOUT {
+            s.fatal = Some("no system audio could be opened in time".into());
         }
-        // The monitor died mid-meeting (sink unplugged): metadata has not
-        // changed, so rebuild it ourselves, counting the gap.
-        if s.route.monitor_wanted
-            && s.running
-            && s.ever_streamed
-            && !s.substreams.contains_key("monitor:default")
-            && !s.add.iter().any(|(k, _)| k == "monitor:default")
-        {
-            if let Some(name) = s.default_sink.clone() {
-                s.shared.discontinuities.fetch_add(1, Ordering::Relaxed);
-                s.add
-                    .push(("monitor:default".into(), Source::SinkMonitor(name)));
-            }
+    } else if let Err(detail) = s.check_recovery(Instant::now()) {
+        s.fatal = Some(detail.into());
+    }
+    s.fatal.is_some()
+}
+
+impl Thread {
+    fn new(
+        core: pw::core::CoreRc,
+        target: &LoopbackTarget,
+        producer: Producer,
+        shared: Shared,
+    ) -> Self {
+        let origin_ns = monotonic_ns();
+        shared.start_ns.store(origin_ns, Ordering::Release);
+        Self {
+            core,
+            mixer: Rc::new(RefCell::new(Mixer::new(
+                origin_ns,
+                producer,
+                shared.captured_frames.clone(),
+            ))),
+            shared,
+            substreams: HashMap::new(),
+            route: Routing::new(target),
+            linked: HashSet::new(),
+            ever_streamed: false,
+            running: false,
+            fatal: None,
+            started: Instant::now(),
+            recovering: None,
         }
     }
 
-    // The start phase completes with the first streaming substream: the
-    // phase-1 loop quits so `start` can unblock and phase 2 begins.
-    {
-        let s = state.borrow();
-        if !s.running && s.ever_streamed {
-            return true;
+    fn finish(&mut self) {
+        self.mixer.borrow_mut().finish();
+        if let Some(detail) = self.fatal.take() {
+            self.shared.stream_error.store(true, Ordering::Relaxed);
+            log::error!("loopback stream error: {detail}");
         }
     }
-    // The start phase has run out of time: a stream that never links must
-    // not hang the meeting.
-    if !state.borrow().running
-        && state.borrow().started.elapsed() > START_TIMEOUT
-        && !state.borrow().ever_streamed
-    {
-        state.borrow_mut().fatal = Some("no system audio could be opened in time".to_string());
-        return true;
+
+    fn retire(&mut self, key: &str) -> Option<Substream> {
+        if self.linked.remove(key) {
+            self.shared.discontinuities.fetch_add(1, Ordering::Relaxed);
+        }
+        self.mixer.borrow_mut().remove_source(key);
+        self.substreams.remove(key)
     }
-    // Start phase over, nothing streaming and nothing left to try; or the
-    // Include tree's every stream is gone.
-    let (starting_dead, tree_dead) = {
-        let s = state.borrow();
-        (
-            !s.running
-                && s.enumerated
-                && s.substreams.is_empty()
-                && s.add.is_empty()
-                && !s.ever_streamed,
-            s.running && s.route.include_root.is_some() && s.substreams.is_empty(),
-        )
-    };
-    if starting_dead || tree_dead {
-        state.borrow_mut().fatal = Some(if state.borrow().route.include_root.is_some() {
-            "the meeting app's audio streams are gone".into()
-        } else {
-            "no audio output to capture".into()
-        });
-        return true;
+
+    fn check_recovery(&mut self, now: Instant) -> Result<(), &'static str> {
+        if !self.linked.is_empty() || self.route.playback_gap()? {
+            self.recovering = None;
+        } else if now.duration_since(*self.recovering.get_or_insert(now)) >= START_TIMEOUT {
+            return Err("could not reconnect to system audio");
+        }
+        Ok(())
     }
-    false
+
+    fn stream_state(&mut self, key: &str, new: pw::stream::StreamState) {
+        use pw::stream::StreamState;
+        self.mixer
+            .borrow_mut()
+            .set_paused(key, new == StreamState::Paused);
+        match new {
+            StreamState::Streaming => {
+                self.ever_streamed = true;
+                self.linked.insert(key.to_owned());
+            }
+            // The app may create a replacement stream well before resuming
+            // playback. Only Streaming can satisfy the initial startup gate.
+            StreamState::Paused if self.route.per_app() => {
+                self.linked.insert(key.to_owned());
+            }
+            StreamState::Error(_) | StreamState::Unconnected => {
+                self.route.dead.push(key.to_owned())
+            }
+            StreamState::Connecting | StreamState::Paused => {}
+        }
+    }
 }
 
 /// Create and connect one capture substream for `source`. Marks the thread
@@ -629,7 +566,7 @@ fn open_substream(
     state: &Rc<RefCell<Thread>>,
     key: &str,
     source: Source,
-) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<()>), pw::Error> {
+) -> Result<Substream, pw::Error> {
     let (core, mixer, discontinuities) = {
         let s = state.borrow();
         (
@@ -648,6 +585,9 @@ fn open_substream(
             // Plain capture: `target.object` on a stream node taps exactly
             // that node's audio (measured; see the module docs).
             props.insert(*pw::keys::TARGET_OBJECT, serial.clone());
+            // If the app vanishes during linking, WirePlumber must not
+            // redirect this tap to an unrelated default capture source.
+            props.insert("node.dont-fallback", "true");
         }
         Source::SinkMonitor(sink) => {
             props.insert(*pw::keys::STREAM_CAPTURE_SINK, "true".to_string());
@@ -676,17 +616,12 @@ fn open_substream(
                 return;
             };
             if old != new {
-                log::info!("loopback substream {error_key}: {old:?} -> {new:?}");
-            }
-            match new {
-                pw::stream::StreamState::Streaming => {
-                    state.borrow_mut().ever_streamed = true;
+                if matches!(new, pw::stream::StreamState::Error(_)) {
+                    log::warn!("loopback substream {error_key} failed");
+                } else {
+                    log::info!("loopback substream {error_key}: {new:?}");
                 }
-                pw::stream::StreamState::Error(ref e) => {
-                    log::warn!("loopback substream {error_key} failed: {e}");
-                    state.borrow_mut().dead.push(error_key.clone());
-                }
-                _ => {}
+                state.borrow_mut().stream_state(&error_key, new);
             }
         })
         .process(move |stream, _| {
@@ -755,7 +690,10 @@ fn open_substream(
         pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
         &mut params,
     )?;
-    Ok((stream, listener))
+    Ok(Substream {
+        _listener: listener,
+        _owner: stream,
+    })
 }
 
 /// Ask for per-buffer PTS; stream timing remains the compatibility fallback.
@@ -846,10 +784,6 @@ fn is_descendant(pid: u32, root: u32) -> bool {
     false
 }
 
-/// Bound registry objects (metadata, nodes) with their listeners: both must
-/// outlive the capture, and they die together.
-type HeldObjects = Rc<RefCell<Vec<(Box<dyn pw::proxy::ProxyT>, Box<dyn pw::proxy::Listener>)>>>;
-
 /// Accept either a bare node name or a `{"name":"..."}` metadata object.
 fn default_sink_name(value: &str) -> Option<&str> {
     let value = value.trim();
@@ -871,11 +805,9 @@ fn default_sink_name(value: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixStream;
 
-    #[test]
-    fn discovery_timeout_and_disconnect_exit_the_real_pipewire_loop() {
-        use std::os::unix::net::UnixStream;
-
+    fn private_peer() -> (pw::main_loop::MainLoopRc, pw::core::CoreRc, UnixStream) {
         let config_dir = tempfile::tempdir().unwrap();
         let config = config_dir.path().join("client.conf");
         std::fs::write(
@@ -883,15 +815,21 @@ mod tests {
             "context.modules = [ { name = libpipewire-module-protocol-native } ]",
         )
         .unwrap();
+        pw::init();
+        let mainloop = pw::main_loop::MainLoopRc::new(None).unwrap();
+        let props = properties! {
+            "config.name" => config.to_str().unwrap(),
+        };
+        let context = pw::context::ContextRc::new(&mainloop, Some(props)).unwrap();
+        let (client, peer) = UnixStream::pair().unwrap();
+        let core = context.connect_fd_rc(client.into(), None).unwrap();
+        (mainloop, core, peer)
+    }
+
+    #[test]
+    fn discovery_timeout_and_disconnect_exit_the_real_pipewire_loop() {
         for disconnect in [false, true] {
-            pw::init();
-            let mainloop = pw::main_loop::MainLoopRc::new(None).unwrap();
-            let props = properties! {
-                "config.name" => config.to_str().unwrap(),
-            };
-            let context = pw::context::ContextRc::new(&mainloop, Some(props)).unwrap();
-            let (client, peer) = UnixStream::pair().unwrap();
-            let core = context.connect_fd_rc(client.into(), None).unwrap();
+            let (mainloop, core, peer) = private_peer();
             let peer = (!disconnect).then_some(peer);
             let error = roundtrip(&mainloop, &core, Duration::from_millis(50)).unwrap_err();
             assert_eq!(
@@ -907,19 +845,199 @@ mod tests {
     }
 
     #[test]
-    fn missing_app_stream_queues_the_existing_default_sink_before_startup_failure() {
-        let mut route = Routing {
-            monitor_wanted: false,
-            include_root: Some(123),
-            fell_back: false,
+    fn disconnect_after_discovery_flushes_pending_audio_and_latches_track_loss() {
+        let (mainloop, core, peer) = private_peer();
+        let (producer, consumer) = ring(1024);
+        let shared = Shared::default();
+        let state = Rc::new(RefCell::new(Thread::new(
+            core.clone(),
+            &LoopbackTarget::ExcludeTree(7),
+            producer,
+            shared.clone(),
+        )));
+        {
+            let mut s = state.borrow_mut();
+            s.running = true;
+            let mut mixer = s.mixer.borrow_mut();
+            mixer.add_source("one");
+            mixer.add_source("two");
+            mixer.push("one", shared.start_ns.load(Ordering::Acquire), &[0.5; 137]);
+        }
+        assert_eq!(consumer.total_written(), 0);
+        let _listener = watch_connection(&mainloop, &core, state.clone());
+        let quit = mainloop.clone();
+        let guard = mainloop.loop_().add_timer(move |_| quit.quit());
+        guard
+            .update_timer(Some(Duration::from_secs(1)), None)
+            .into_result()
+            .unwrap();
+        drop(peer);
+        mainloop.run();
+        state.borrow_mut().finish();
+        assert!(shared.stream_error.load(Ordering::Relaxed));
+        assert_eq!(consumer.read_range(0, 137).unwrap(), vec![0.5; 137]);
+    }
+
+    #[test]
+    fn first_app_stream_can_disappear_before_the_startup_tick() {
+        use pw::stream::StreamState;
+        let (_mainloop, core, _peer) = private_peer();
+        let (producer, _) = ring(1024);
+        let pid = std::process::id();
+        let state = Rc::new(RefCell::new(Thread::new(
+            core,
+            &LoopbackTarget::IncludeTree(pid),
+            producer,
+            Shared::default(),
+        )));
+        {
+            let mut s = state.borrow_mut();
+            s.route.add_sink(1, "unrelated".into());
+            s.route.app_node(2, "41", pid);
+            s.stream_state("stream:41", StreamState::Streaming);
+            s.route.remove(2);
+        }
+        assert!(tick(&state), "let the recorder start");
+        assert!(state.borrow().fatal.is_none());
+        state.borrow_mut().running = true;
+        assert!(!tick(&state), "keep the app tap alive");
+        let mut s = state.borrow_mut();
+        assert!(s.route.wanted.is_empty());
+        s.route.app_node(2, "47", pid);
+        assert!(s.route.wanted.contains_key("stream:47"));
+        s.stream_state("stream:47", StreamState::Paused);
+        let now = Instant::now();
+        assert!(s.check_recovery(now).is_ok());
+        assert!(s.check_recovery(now + START_TIMEOUT * 2).is_ok());
+    }
+
+    #[test]
+    fn paused_replacement_keeps_silence_flowing_and_preserves_the_resume_margin() {
+        use pw::stream::StreamState;
+        let (_mainloop, core, _peer) = private_peer();
+        let (producer, consumer) = ring(10 * LOOPBACK_RATE as usize);
+        let mut s = Thread::new(
+            core,
+            &LoopbackTarget::IncludeTree(std::process::id()),
+            producer,
+            Shared::default(),
+        );
+        let origin = s.shared.start_ns.load(Ordering::Acquire);
+        s.mixer.borrow_mut().add_source("old");
+        s.stream_state("old", StreamState::Streaming);
+        s.running = true;
+        s.mixer.borrow_mut().push("old", origin, &[0.25; 160]);
+        s.retire("old");
+        s.mixer.borrow_mut().add_source("replacement");
+        s.stream_state("replacement", StreamState::Paused);
+
+        // Drain every 100 ms for longer than both the ring and the watchdog.
+        let mut read = 160;
+        for tick in 1..=1_210_u64 {
+            s.mixer.borrow_mut().flush_due(origin + tick * 100_000_000);
+            let written = consumer.total_written();
+            assert_eq!(written, (tick * 1_600).saturating_sub(4_000).max(160));
+            assert!(consumer
+                .read_range(read, written)
+                .unwrap()
+                .iter()
+                .all(|x| *x == 0.0));
+            read = written;
+        }
+        assert_eq!(
+            s.shared.captured_frames.load(Ordering::Acquire),
+            121 * 16_000
+        );
+
+        // The first buffer resumes 125 ms behind the graph clock. Its audio
+        // must still fit into the 250 ms that the mixer held back.
+        s.stream_state("replacement", StreamState::Streaming);
+        let now = origin + 121_000_000_000;
+        assert_eq!(
+            s.mixer
+                .borrow_mut()
+                .push("replacement", now - 125_000_000, &[0.5; 160]),
+            0
+        );
+        let written = consumer.total_written();
+        let resumed = consumer.read_range(read, written).unwrap();
+        assert_eq!(resumed.len(), 2_160);
+        assert!(resumed[..2_000].iter().all(|x| *x == 0.0));
+        assert_eq!(&resumed[2_000..], &[0.5; 160]);
+        s.mixer.borrow_mut().add_source("other");
+        s.stream_state("other", StreamState::Paused);
+        s.mixer.borrow_mut().flush_due(now + 1_000_000_000);
+        assert_eq!(
+            consumer.total_written(),
+            121 * 16_000,
+            "one tap is still streaming"
+        );
+    }
+
+    #[test]
+    fn unconnected_stream_is_retired_and_recovery_is_bounded() {
+        use pw::stream::StreamState;
+
+        let (_mainloop, core, _peer) = private_peer();
+        let (producer, _) = ring(1024);
+        let mut s = Thread::new(
+            core,
+            &LoopbackTarget::ExcludeTree(7),
+            producer,
+            Shared::default(),
+        );
+        let key = "monitor:default";
+        let now = Instant::now();
+        s.route.add_sink(1, "sink".into());
+        s.route.reconcile(false);
+        s.stream_state(key, StreamState::Streaming);
+        s.stream_state(key, StreamState::Paused);
+        assert!(s.route.dead.is_empty());
+        s.stream_state(key, StreamState::Unconnected);
+        assert_eq!(s.route.dead, [key]);
+        assert!(s.route.wanted.contains_key(key));
+        s.retire(key);
+        assert_eq!(s.shared.discontinuities.load(Ordering::Relaxed), 1);
+        assert!(s.check_recovery(now).is_ok());
+        s.stream_state(key, StreamState::Streaming);
+        assert!(s.check_recovery(now + START_TIMEOUT).is_ok());
+        s.retire(key);
+        assert!(s.check_recovery(now + START_TIMEOUT).is_ok());
+        assert!(s.check_recovery(now + START_TIMEOUT * 2).is_err());
+    }
+
+    #[test]
+    fn registrations_always_release_the_listener_before_its_owner() {
+        struct Witness<'a>(&'a RefCell<Vec<&'static str>>, &'static str);
+        impl Drop for Witness<'_> {
+            fn drop(&mut self) {
+                self.0.borrow_mut().push(self.1);
+            }
+        }
+        let order = RefCell::new(Vec::new());
+        let registration = || Registration {
+            _owner: Witness(&order, "owner"),
+            _listener: Witness(&order, "listener"),
         };
-        let queued = route.fallback(true, false, true, Some("default-sink"));
-        assert!(matches!(queued, Some(Source::SinkMonitor(name)) if name == "default-sink"));
-        assert!(route.monitor_wanted);
-        assert!(route.fell_back);
-        assert!(route
-            .fallback(true, false, false, Some("default-sink"))
-            .is_none());
+        let mut live = HashMap::from([(1, registration()), (2, registration())]);
+        drop(live.remove(&1));
+        drop(live);
+        assert_eq!(*order.borrow(), ["listener", "owner", "listener", "owner"]);
+    }
+
+    #[test]
+    fn missing_app_stream_queues_the_existing_default_sink_before_startup_failure() {
+        let mut route = Routing::new(&LoopbackTarget::IncludeTree(std::process::id()));
+        route.set_default_sink(Some("default-sink"));
+        route.reconcile(false);
+        assert!(
+            matches!(route.wanted.get("monitor:default"), Some(Source::SinkMonitor(name)) if name == "default-sink")
+        );
+        assert!(!route.per_app());
+        route.app_node(7, "45", std::process::id());
+        route.reconcile(false);
+        assert_eq!(route.wanted.len(), 1);
+        assert!(route.dead.is_empty());
     }
 
     #[test]
