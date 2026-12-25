@@ -8,6 +8,11 @@
 - **Sections:** 76 AUTOGEN sections
 - **Source citations:** 1036 (all converted to absolute GitHub blob URLs pinned to the generation commit)
 
+## Test purge and CI (2026-12-24)
+
+- The initial purge at `e34ed00` passed all 10 hosted checks. Ten repeated Linux workspace runs passed 1,540 tests each with one model-fixture test ignored. The previous suite passed 9 of 10 runs, with one wall-clock test failure.
+- The follow-up updates Release and Packaging for parallel CI jobs and cache writes on `main`, and updates Transcription for the timer-free drain assertions.
+
 ## Inno Setup 7 and tray-icon 0.29 (0.74.9, 2026-12-23)
 
 - Ran the edited Inno Setup steps on Windows with a self-signed certificate and a throwaway `AppId`: the extracted setup engine and `unins000.exe` were signed, a 6.7.1 install updated in place, and uninstall left nothing behind. Azure signing itself was not run.

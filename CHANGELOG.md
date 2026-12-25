@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.32] - 2026-12-24
+
+### Changed
+
+- CI starts builds and coverage alongside formatting and wiring checks. Pull requests restore shared build caches and only `main` saves them, reducing cache churn and Windows rebuilds.
+- The Gemini and OpenAI live-drain tests use a runtime with its timer disabled, so a timer regression fails regardless of machine load.
+
 ## [0.74.22] - 2026-12-24
 
 **Known gaps:** nothing tests the update check's own decision that a release is newer than the version you have. The two tests that seemed to only compared version numbers, so they are gone.
@@ -19,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Tests that failed at random on a busy machine no longer do: the Gemini and OpenAI live timing checks, and the meeting speaker-name requests.
+- Reduced load sensitivity in the Gemini and OpenAI live timing checks and the meeting speaker-name tests.
 
 ## [0.74.14] - 2026-12-24
 

@@ -683,27 +683,10 @@ fn a_drain_sees_frames_that_landed_outside_the_runtime() {
 
 #[test]
 fn an_empty_drain_never_waits_on_a_timer() {
-    // `timeout(Duration::ZERO, ..)` parked until the next 1 ms timer
-    // tick on every empty drain, which Windows stretches to ~15.6 ms:
-    // parked drains run in step with that tick, so nearly all of them take
-    // a whole one, while a loaded machine slows only some. The 25th fastest
-    // of 100 tells the two apart; a total does not.
-    use crate::LiveSession;
-    let (mut session, peer) = streamed_session(Script::default());
-    let mut waits: Vec<_> = (0..100)
-        .map(|_| {
-            let started = Instant::now();
-            session.push(&[]).unwrap();
-            started.elapsed()
-        })
-        .collect();
-    waits.sort();
-    assert!(
-        waits[24] < Duration::from_millis(1),
-        "empty drains took {waits:?}"
-    );
-    drop(session);
-    peer.join().unwrap();
+    let (runtime, mut socket, _peer) = crate::live_transport::idle_socket_without_timer();
+    runtime
+        .block_on(drain(&mut socket, &mut Turn::default()))
+        .unwrap();
 }
 
 #[test]
