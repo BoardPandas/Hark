@@ -432,7 +432,9 @@ jobs:
       # Verbatim the standard in CLAUDE.md, including --all-targets: without it
       # cargo skips test targets entirely, so lints in tests go unchecked
       # (LL-G rust/cargo-check-skips-test-targets).
+      # Not on Windows: `windows-clippy` below runs it there, beside these tests.
       - name: cargo clippy
+        if: matrix.os != 'windows-latest'
         run: cargo clippy --all-targets -- -D warnings
 
       - name: cargo test
@@ -445,3 +447,42 @@ jobs:
           cargo build -p hark-app
           bash scripts/package-macos.sh target/debug/hark-app dist "$(node -p 'require("./package.json").version')" arm64
           test "$(dist/Hark.app/Contents/MacOS/hark-app --version)" = "Hark $(node -p 'require("./package.json").version')"
+
+  # The Windows half of `rust`'s clippy step, on a machine of its own. Windows is
+  # the slowest leg of every run, and clippy and the test build share almost no
+  # compiled output, so running one after the other only made them wait. On a
+  # dependency bump that was four minutes.
+  #
+  # A separate job rather than another `rust` matrix entry, so the check names
+  # above stay as they are; "clippy + tests (windows-latest)" now means the tests.
+  # release.yml splits its Windows checks the same way and restores this cache.
+  windows-clippy:
+    name: clippy (windows-latest)
+    runs-on: >-
+      ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || 'windows-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
+        with:
+          toolchain: stable
+          components: clippy
+
+      # Not `rust-checks`: two jobs saving one key would each keep half a cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # clippy never links, so it needs no native libraries. Pointing sherpa's
+      # build script at an empty folder stops it downloading and unpacking 1 GB.
+      - name: Skip the sherpa-onnx download
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/no-sherpa-libs"
+          echo "SHERPA_ONNX_LIB_DIR=$RUNNER_TEMP/no-sherpa-libs" >> "$GITHUB_ENV"
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.56] - 2026-12-24
+
+### Changed
+
+- CI and release checks run the Windows linter and the Windows tests side by side. The app is the same as 0.74.55.
+
 ## [0.74.55] - 2026-12-24
 
 ### Changed

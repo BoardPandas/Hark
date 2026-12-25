@@ -20,7 +20,8 @@
 # JOB SHAPE
 #
 #   version                  verifies the tag
-#   |- windows-check         fmt, clippy, test          -.
+#   |- windows-check         fmt, test                  -.
+#   |- windows-clippy        clippy                     -+
 #   |- windows-build         release exe, clean build   -+-> windows  sign, package, attach
 #   |- linux-check           fmt, clippy, test          -.
 #   |- linux-build           binary + .deb .rpm .tar.gz -+-> linux    attach
@@ -28,11 +29,12 @@
 #   |- macos-check           fmt, clippy, test          -.
 #   `- macos-build           release binary, clean build-+-> macos    sign, notarize, attach
 #
-#   release   needs version + all three checks; creates the release object.
+#   release   needs version + every check; creates the release object.
 #             Every publish job above also needs it.
 #
 # Every platform is split three ways -- checks, a build, and a final job that
-# `needs` both -- for speed and for trust.
+# `needs` both -- for speed and for trust. Windows, the slowest, runs clippy in a
+# check job of its own.
 #
 # Speed. Until 0.68.9 each platform ran fmt, clippy, test and the release build
 # back to back in one job, uncached: a tag run can read main's caches but not
@@ -211,7 +213,7 @@ jobs:
   # checkout: the action only talks to the API.
   release:
     name: Release object
-    needs: [version, windows-check, linux-check, macos-check]
+    needs: [version, windows-check, windows-clippy, linux-check, macos-check]
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -256,7 +258,7 @@ jobs:
   # linux-check and macos-check run their own copies rather than trusting
   # this one.
   windows-check:
-    name: Windows checks (fmt, clippy, test)
+    name: Windows checks (fmt, test)
     needs: version
     # Only an approved retry on a release ref can use UTHER.
     runs-on: >-
@@ -277,7 +279,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
         with:
           toolchain: stable
-          components: rustfmt, clippy
+          components: rustfmt
 
       # The cache ci.yml's `rust` job saves on main for this OS (same
       # shared-key), restored and never saved. A tag run cannot usefully save
@@ -325,14 +327,50 @@ jobs:
       - name: cargo fmt
         run: cargo fmt --all -- --check
 
+      - name: cargo test
+        run: cargo test --workspace
+
+  # clippy for Windows, beside `windows-check` rather than inside it, for the
+  # reason in ci.yml's `windows-clippy`. `release` needs both, so a lint failure
+  # still stops everything from publishing.
+  windows-clippy:
+    name: Windows checks (clippy)
+    needs: version
+    runs-on: >-
+      ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
+          (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || 'windows-latest' }}
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable branch @ 2026-12-10
+        with:
+          toolchain: stable
+          components: clippy
+
+      # Restored, never saved, as in `windows-check`.
+      - name: Restore main's CI cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows-clippy
+          save-if: false
+
+      # Keep in sync with ci.yml: clippy never links, so no native libraries.
+      - name: Skip the sherpa-onnx download
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/no-sherpa-libs"
+          echo "SHERPA_ONNX_LIB_DIR=$RUNNER_TEMP/no-sherpa-libs" >> "$GITHUB_ENV"
+
       # --all-targets matches ci.yml: without it cargo skips test targets
       # entirely, so lints in tests go unchecked (LL-G
       # rust/cargo-check-skips-test-targets).
       - name: cargo clippy
         run: cargo clippy --all-targets -- -D warnings
-
-      - name: cargo test
-        run: cargo test --workspace
 
   # A clean, uncached release build. Only the exe leaves this job, as an
   # artifact for the signing job; nothing here can sign or publish.
@@ -385,7 +423,7 @@ jobs:
   # into the installer, verifies every signature and attaches the installer.
   windows:
     name: Windows (sign, package, attach)
-    needs: [version, release, windows-check, windows-build]
+    needs: [version, release, windows-check, windows-clippy, windows-build]
     runs-on: >-
       ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
           (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
