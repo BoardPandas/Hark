@@ -24,7 +24,7 @@ members = [
 # Kept in lockstep with package.json (the release source of truth): the built
 # binary reports this via env!("CARGO_PKG_VERSION"), and the update checker
 # compares it against GitHub release tags. release.yml fails if they drift.
-version = "0.74.51"
+version = "0.74.52"
 edition = "2021"
 # Tracks current stable (1.100.0, 2026-11-09), raised deliberately rather than
 # derived from a dependency: CI and every packaging leg build on stable, and
@@ -33,11 +33,20 @@ edition = "2021"
 rust-version = "1.100"
 license = "MIT"
 
+# Debug builds keep file and line numbers for Hark's own crates, enough for a
+# backtrace, and no debug info for the ~500 dependencies. Full info was 3.3 GB of
+# the 4.1 GB of test and example binaries, written and linked again by every
+# checkout. To step through code in a debugger, override it for one build:
+#   CARGO_PROFILE_DEV_DEBUG=full cargo build
+[profile.dev]
+debug = "line-tables-only"
+
 # Audio maths is most of the CPU time in `cargo test` and crawls unoptimised:
 # with these, hark-audio's tests take 1.7 s of CPU instead of 10. They rarely
 # change, so they compile once and stay cached; Hark's own crates keep the fast,
 # debuggable dev build.
 [profile.dev.package]
+"*" = { debug = false }
 aec3 = { opt-level = 3 }
 mp3lame-sys = { opt-level = 3 }
 rubato = { opt-level = 3 }

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.52] - 2026-12-24
+
+### Changed
+
+- Development builds are smaller: debug builds keep file and line numbers for Hark's own crates and drop debug info for dependencies. Debug info was 3.3 GB of 4.1 GB in the test and example binaries. To step through code in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=full`. Release builds are unchanged.
+
 ## [0.74.51] - 2026-12-24
 
 ### Changed

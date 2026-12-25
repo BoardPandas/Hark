@@ -102,7 +102,7 @@ Hark is a desktop app with no web infrastructure: no server, database service, a
 | Tray + UI | `tray-icon` + `eframe`/`egui` (native, no webview) | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:22](../CLAUDE.md#L22)) |
 | Persistence | `rusqlite` (AES-256-GCM encrypted user text + numeric stats), encrypted meeting audio (`HARKENC1`), TOML, and the operating-system keychain (API keys + 256-bit `storage-master-key`) | ([README: Tech stack](../README.md#tech-stack), [CLAUDE.md:23](../CLAUDE.md#L23)) |
 
-The workspace declares Rust 1.100 as its minimum supported toolchain. The floor tracks current stable, which CI and every packaging leg build on; it is no longer set by the bundled SQLite build ([Cargo.toml:28-32](../Cargo.toml#L28-L32)).
+The workspace declares Rust 1.100 as its minimum supported toolchain. The floor tracks current stable, which CI and every packaging leg build on; it is no longer set by the bundled SQLite build ([Cargo.toml:28-32](../Cargo.toml#L28-L32)). The dev profile keeps line tables for the workspace crates only, drops debug info for dependencies, and optimizes the six audio-math crates used by tests ([Cargo.toml:36-55](../Cargo.toml#L36-L55)).
 
 The desktop binary takes its version from Cargo. Release checks require that version to match `package.json`, which also defines the Node-based repository checks. ([Cargo.toml:23-27](../Cargo.toml#L23-L27), [package.json:1-15](../package.json#L1-L15))
 
