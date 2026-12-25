@@ -612,3 +612,7 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 ## Gemini dictation HTTP warm-up (0.74.40, 2026-12-24)
 
 - On Linux, the eight focused warm-up tests passed. Loopback measured one fewer Gemini speech GET with no HTTP cleanup and with separate HTTP cleanup. Shared-base cleanup and OpenAI Live REST fallback each sent one GET. The workspace passed 1,639 tests with one real-model test ignored. Formatting, strict Clippy and both documentation guards passed.
+
+## Hidden window repaints (0.74.41, 2026-12-24)
+
+- The builder's Linux tree passed 289 hark-app tests and strict Clippy. Visibility and repaint measurements came from an X11 harness. The owner reported that the native Windows smoke test passed on Dolor using the cloud-only development build at `b530f2a`.

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.41] - 2026-12-24
+
+### Fixed
+
+- Hark stops repainting the hidden recording indicator and meeting prompt while idle in the tray.
+
 ## [0.74.40] - 2026-12-24
 
 ### Changed

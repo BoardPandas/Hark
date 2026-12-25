@@ -12,7 +12,6 @@ pub(super) fn paint(
     monitor: Option<egui::Vec2>,
 ) {
     let ctx = ui.ctx();
-    ctx.request_repaint_after_for(Duration::from_millis(100), egui::ViewportId::ROOT);
     // Shape the persistent window while hidden, before revealing it. Preserve
     // the nonactivating native path: insertion still targets the user's app.
     #[cfg(windows)]
@@ -20,13 +19,26 @@ pub(super) fn paint(
     let state = feedback.state(recording.load(Ordering::Relaxed));
     #[cfg(windows)]
     keep_on_top(ctx, state);
+    // Belongs to the window, not to one pipeline run: a settings save replaces
+    // `feedback` under a visible pill, which must still be hidden.
+    let shown = egui::Id::unique("hark_overlay_shown");
     if state == State::Hidden {
         #[cfg(target_os = "macos")]
         crate::macos::overlay_visible("Hark recording", false);
-        #[cfg(not(target_os = "macos"))]
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Once per showing: a viewport command also asks for another pass, so
+        // sending it on every hidden pass never let the pill sleep.
+        if ctx
+            .data_mut(|data| data.remove_temp::<bool>(shown))
+            .is_some()
+        {
+            #[cfg(not(target_os = "macos"))]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
         return;
     }
+    ctx.data_mut(|data| data.insert_temp(shown, true));
+    ctx.request_repaint_after_for(Duration::from_millis(100), egui::ViewportId::ROOT);
     super::place(ctx, monitor);
     #[cfg(target_os = "macos")]
     crate::macos::overlay_visible("Hark recording", true);
@@ -228,5 +240,134 @@ mod tests {
             State::Listening,
             now + Duration::from_millis(20)
         ));
+    }
+}
+
+/// The pill's own viewport, driven headlessly. Not on macOS: there AppKit
+/// shows and hides the window, and it refuses calls off the main thread.
+#[cfg(all(test, not(target_os = "macos")))]
+mod visibility_tests {
+    use super::*;
+    use egui::{ViewportCommand, ViewportId};
+    use hark_pipeline::PipelineEvent;
+    use std::sync::{Arc, Mutex};
+
+    struct Rig {
+        ctx: egui::Context,
+        repaints: Arc<Mutex<Vec<ViewportId>>>,
+    }
+
+    /// What one pass of the pill asked for.
+    #[derive(Debug, PartialEq)]
+    struct Pass {
+        commands: Vec<ViewportCommand>,
+        root_wakes: usize,
+        own_wakes: usize,
+    }
+
+    const NOTHING: Pass = Pass {
+        commands: vec![],
+        root_wakes: 0,
+        own_wakes: 0,
+    };
+
+    impl Rig {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let repaints = Arc::new(Mutex::new(Vec::new()));
+            let seen = repaints.clone();
+            ctx.set_repaint_observer(move |info| seen.lock().unwrap().push(info.viewport_id));
+            let rig = Rig { ctx, repaints };
+            // egui settles its fonts and theme on the first passes.
+            for _ in 0..3 {
+                rig.pass(&Feedback::new());
+            }
+            rig
+        }
+
+        fn pass(&self, feedback: &Feedback) -> Pass {
+            let id = crate::overlay::viewport_id();
+            let mut input = egui::RawInput {
+                viewport_id: id,
+                ..Default::default()
+            };
+            input.viewports.insert(id, Default::default());
+            self.repaints.lock().unwrap().clear();
+            let meter = LevelMeter::new();
+            let recording = AtomicBool::new(false);
+            let mut output = self
+                .ctx
+                .run_ui(input, |ui| paint(ui, &meter, &recording, feedback, None));
+            // No renderer consumes the font atlas here.
+            output.textures_delta.clear();
+            let repaints = self.repaints.lock().unwrap();
+            let wakes = |of| repaints.iter().filter(|id| **id == of).count();
+            Pass {
+                commands: output.viewport_output[&id].commands.clone(),
+                root_wakes: wakes(ViewportId::ROOT),
+                own_wakes: wakes(id),
+            }
+        }
+
+        fn assert_shows(&self, feedback: &Feedback) {
+            let pass = self.pass(feedback);
+            assert!(
+                pass.commands.contains(&ViewportCommand::Visible(true)),
+                "{pass:?}"
+            );
+            assert!(pass.root_wakes > 0 && pass.own_wakes > 0, "{pass:?}");
+        }
+
+        /// One hide command and one root wake, then nothing at all.
+        fn assert_hides_once(&self, feedback: &Feedback) {
+            let pass = self.pass(feedback);
+            assert_eq!(pass.commands, [ViewportCommand::Visible(false)]);
+            assert_eq!(pass.root_wakes, 1);
+            for _ in 0..3 {
+                assert_eq!(self.pass(feedback), NOTHING);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_pill_sends_nothing_and_wakes_nobody() {
+        let rig = Rig::new();
+        assert_eq!(rig.pass(&Feedback::new()), NOTHING);
+    }
+
+    #[test]
+    fn the_pill_hides_once_per_showing_and_can_show_again() {
+        let rig = Rig::new();
+        let feedback = Feedback::new();
+        for _ in 0..2 {
+            feedback.publish(&PipelineEvent::Processing);
+            rig.assert_shows(&feedback);
+            rig.assert_shows(&feedback);
+            feedback.publish(&PipelineEvent::Cancelled);
+            rig.assert_hides_once(&feedback);
+        }
+    }
+
+    /// A settings save restarts the pipeline, which swaps the feedback under
+    /// a pill that is still on screen.
+    #[test]
+    fn a_pill_left_up_by_a_replaced_pipeline_still_hides() {
+        let rig = Rig::new();
+        let old = Feedback::new();
+        old.publish(&PipelineEvent::Processing);
+        rig.assert_shows(&old);
+        old.disable();
+        let new = Feedback::new();
+        rig.assert_hides_once(&new);
+
+        // The same with the new run already showing its own state.
+        new.publish(&PipelineEvent::Processing);
+        rig.assert_shows(&new);
+        let newer = Feedback::new();
+        newer.publish(&PipelineEvent::Processing);
+        rig.assert_shows(&newer);
+        newer.publish(&PipelineEvent::Cancelled);
+        rig.assert_hides_once(&newer);
     }
 }
