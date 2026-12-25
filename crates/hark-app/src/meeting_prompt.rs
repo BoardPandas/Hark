@@ -100,7 +100,9 @@ impl PromptWindow {
             let wanted = prompt.map(|(name, shown)| (name.to_string(), shown));
             let was = shared.showing.as_ref().map(|(_, s)| *s);
             let now = wanted.as_ref().map(|(_, s)| *s);
-            let appeared = now.is_some() && now != was;
+            // An answered prompt is still offered on the pass that hands its
+            // reply over; showing it again would flash it back up.
+            let appeared = now.is_some() && now != was && shared.reply.is_none();
             let gone = was.is_some() && now.is_none();
             if appeared || gone {
                 shared.showing = wanted;
@@ -109,7 +111,7 @@ impl PromptWindow {
                 .showing
                 .as_ref()
                 .map(|(_, s)| *s)
-                .filter(|s| shared.painted != Some(*s) && s.elapsed() >= NOT_PAINTED_AFTER);
+                .filter(|s| shared.painted != Some(*s));
             (shared.reply.take(), appeared, gone, unpainted)
         };
 
@@ -134,13 +136,19 @@ impl PromptWindow {
             log::info!("meeting prompt: withdrawn");
             ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Visible(false));
         }
-        if let Some(shown) = unpainted {
-            if self.warned != Some(shown) {
+        if let Some(shown) = unpainted.filter(|s| self.warned != Some(*s)) {
+            let left = NOT_PAINTED_AFTER.saturating_sub(shown.elapsed());
+            if left.is_zero() {
                 self.warned = Some(shown);
                 log::warn!(
                     "meeting prompt: shown {} s ago but never painted",
                     shown.elapsed().as_secs()
                 );
+            } else {
+                // Only a root pass can notice, and an idle root runs none.
+                // Asked for on every pass, because any pass in between drops
+                // a delayed request.
+                ctx.request_repaint_after_for(left, egui::ViewportId::ROOT);
             }
         }
         if let Some(reply) = reply {
@@ -190,7 +198,8 @@ fn paint(ui: &mut egui::Ui, shared: &Mutex<Shared>) {
         return;
     };
     let Some((name, shown)) = state.showing.clone() else {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        // Already hidden: by `show` when withdrawn, below when answered.
+        // Repeating the command here kept a hidden prompt repainting forever.
         return;
     };
     #[cfg(target_os = "macos")]
@@ -527,5 +536,152 @@ mod tests {
         let (long, width) = measure("Microsoft Teams (work or school) meeting window");
         assert!(long > short, "{long} pt is not taller than {short} pt");
         assert!(width <= SIZE.x, "{width} pt wide in {}", SIZE.x);
+    }
+}
+
+/// The root's and the prompt's passes, driven headlessly. Not on macOS: there
+/// AppKit shows the window, and it refuses calls off the main thread.
+#[cfg(all(test, not(target_os = "macos")))]
+mod lifecycle_tests {
+    use super::*;
+    use egui::{ViewportCommand, ViewportId};
+
+    struct Rig {
+        ctx: egui::Context,
+        window: PromptWindow,
+        repaints: Arc<Mutex<Vec<(ViewportId, Duration)>>>,
+        callback: Option<Arc<egui::DeferredViewportUiCallback>>,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            ctx.set_embed_viewports(false);
+            let repaints = Arc::new(Mutex::new(Vec::new()));
+            let seen = repaints.clone();
+            ctx.set_repaint_observer(move |info| {
+                seen.lock().unwrap().push((info.viewport_id, info.delay));
+            });
+            let mut rig = Rig {
+                ctx,
+                window: PromptWindow::new(),
+                repaints,
+                callback: None,
+            };
+            // egui settles its fonts and theme on the first passes.
+            for _ in 0..3 {
+                rig.root(None);
+                rig.prompt();
+            }
+            rig
+        }
+
+        /// A root pass: what it sent to the prompt's window, and the reply.
+        fn root(&mut self, shown: Option<Instant>) -> (Vec<ViewportCommand>, Option<Reply>) {
+            self.repaints.lock().unwrap().clear();
+            let mut reply = None;
+            let window = &mut self.window;
+            let mut output = self.ctx.run_ui(egui::RawInput::default(), |ui| {
+                reply = window.show(ui.ctx(), shown.map(|at| ("Teams", at)));
+            });
+            output.textures_delta.clear();
+            let prompt = &output.viewport_output[&viewport_id()];
+            self.callback = prompt.viewport_ui_cb.clone();
+            (prompt.commands.clone(), reply)
+        }
+
+        /// A pass of the prompt's own window: every command it sent.
+        fn prompt(&mut self) -> Vec<ViewportCommand> {
+            self.repaints.lock().unwrap().clear();
+            let callback = self.callback.clone().expect("registered by a root pass");
+            let mut input = egui::RawInput {
+                viewport_id: viewport_id(),
+                ..Default::default()
+            };
+            input.viewports.insert(viewport_id(), Default::default());
+            let mut output = self.ctx.run_ui(input, |ui| callback(ui));
+            output.textures_delta.clear();
+            output.viewport_output[&viewport_id()].commands.clone()
+        }
+
+        fn root_wakes(&self) -> Vec<Duration> {
+            let repaints = self.repaints.lock().unwrap();
+            repaints
+                .iter()
+                .filter(|(id, _)| *id == ViewportId::ROOT)
+                .map(|(_, delay)| *delay)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_hidden_prompt_sends_nothing_and_wakes_nobody() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.root(None), (vec![], None));
+        assert_eq!(*rig.repaints.lock().unwrap(), []);
+        assert_eq!(rig.prompt(), []);
+        assert_eq!(*rig.repaints.lock().unwrap(), []);
+    }
+
+    #[test]
+    fn a_withdrawn_prompt_hides_once() {
+        let mut rig = Rig::new();
+        let shown = Some(Instant::now());
+        assert_eq!(rig.root(shown).0, [ViewportCommand::Visible(true)]);
+        rig.prompt();
+        assert_eq!(rig.root(shown).0, []);
+        assert_eq!(rig.root(None).0, [ViewportCommand::Visible(false)]);
+        assert_eq!(rig.prompt(), []);
+        assert_eq!(rig.root(None).0, []);
+    }
+
+    /// The caller still offers the prompt on the pass that hands it the
+    /// reply, and only then withdraws it.
+    #[test]
+    fn an_answered_prompt_hides_itself_and_is_not_shown_again() {
+        let mut rig = Rig::new();
+        // Old enough to time out, which answers it without a click.
+        let shown = Some(Instant::now() - TIMEOUT);
+        assert_eq!(rig.root(shown).0, [ViewportCommand::Visible(true)]);
+        assert_eq!(rig.prompt(), [ViewportCommand::Visible(false)]);
+        assert_eq!(rig.root_wakes(), [Duration::ZERO]);
+        let dismissed = Some(Reply::Answer(Answer::Dismissed));
+        assert_eq!(rig.root(shown), (vec![], dismissed));
+        assert_eq!(rig.root(None), (vec![], None));
+        assert_eq!(rig.prompt(), []);
+        // The next call still gets its prompt.
+        let next = Some(Instant::now());
+        assert_eq!(rig.root(next).0, [ViewportCommand::Visible(true)]);
+    }
+
+    /// Only a root pass can notice a prompt that never painted, and nothing
+    /// else wakes an idle root.
+    #[test]
+    fn an_unpainted_prompt_keeps_waking_the_root_until_it_is_reported() {
+        let mut rig = Rig::new();
+        let recent = Instant::now() - Duration::from_secs(1);
+        for _ in 0..3 {
+            rig.root(Some(recent));
+            let wakes = rig.root_wakes();
+            assert!(
+                matches!(wakes[..], [d] if !d.is_zero() && d < NOT_PAINTED_AFTER),
+                "{wakes:?}"
+            );
+            assert_eq!(rig.window.warned, None);
+        }
+        let overdue = Instant::now() - NOT_PAINTED_AFTER;
+        rig.root(Some(overdue));
+        assert_eq!(rig.window.warned, Some(overdue));
+        rig.root(Some(overdue));
+        assert_eq!(rig.root_wakes(), []);
+
+        // One that did paint is neither chased nor reported.
+        let painted = Instant::now() - Duration::from_secs(1);
+        rig.root(Some(painted));
+        rig.prompt();
+        rig.root(Some(painted));
+        assert_eq!(rig.root_wakes(), []);
+        assert_eq!(rig.window.warned, Some(overdue));
     }
 }

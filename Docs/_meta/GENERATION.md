@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Hidden window repaints (0.74.41, 2026-12-24)
+
+- Reviewed the working tree over `4d2721d`. Updated the overlay and idle repaint behavior in the architecture, configuration, storage, desktop and meetings pages. The global baseline remains `784272c`.
+
 ## Gemini dictation HTTP warm-up (0.74.40, 2026-12-24)
 
 - Reviewed the working tree over `67d1389`. Updated the architecture, glossary and feature pages for the startup rule that follows the finished-clip and cleanup routes. The global baseline remains `784272c`.

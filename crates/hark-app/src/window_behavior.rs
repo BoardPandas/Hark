@@ -2,6 +2,29 @@
 
 use egui::{Context, ViewportCommand, ViewportId, WindowLevel};
 use hark_config::General;
+use std::time::Duration;
+
+/// How often an open window repaints on its own, so "5 min ago" keeps up
+/// while nobody touches it.
+const CLOCK_TICK: Duration = Duration::from_secs(30);
+
+/// Record whether the main window is open or only in the tray. egui cannot
+/// tell: it reports minimized and occluded windows, not hidden ones, and
+/// still runs `App::ui` for a window hidden in the tray.
+pub fn set_shown(ctx: &Context, shown: bool) {
+    ctx.data_mut(|data| data.insert_temp(shown_id(), shown));
+}
+
+fn shown_id() -> egui::Id {
+    egui::Id::unique("hark_main_window_shown")
+}
+
+/// Keep the clock-relative text of an open window fresh. Call from `App::ui`.
+pub fn tick_clock(ctx: &Context) {
+    if ctx.data(|data| data.get_temp(shown_id())) == Some(true) {
+        ctx.request_repaint_after(CLOCK_TICK);
+    }
+}
 
 #[derive(Default)]
 pub struct Behavior {
@@ -42,6 +65,7 @@ impl Behavior {
         }
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::CancelClose);
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(false));
+        set_shown(ctx, false);
         true
     }
 }
@@ -102,6 +126,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn only_an_open_window_ticks_its_clock() {
+        let ctx = Context::default();
+        let ticks = |ctx: &Context| {
+            frame(ctx, false, tick_clock);
+            // Two passes: egui may ask for one of its own after the first.
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| tick_clock(ui.ctx()));
+            output.textures_delta.clear();
+            output.viewport_output[&ViewportId::ROOT].repaint_delay == CLOCK_TICK
+        };
+        frame(&ctx, false, |_| {});
+        assert!(!ticks(&ctx), "still in the tray");
+        set_shown(&ctx, true);
+        assert!(ticks(&ctx));
+        frame(&ctx, true, |ctx| {
+            assert!(Behavior::default().handle_close(ctx, &General::default(), true));
+        });
+        frame(&ctx, false, |_| {});
+        assert!(!ticks(&ctx), "closed to the tray");
     }
 
     #[test]
