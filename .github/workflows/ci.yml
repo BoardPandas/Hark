@@ -130,6 +130,52 @@ jobs:
       - name: Documentation source-map guard
         run: npm run check:docs
 
+  # Decides whether `coverage`, `rust` and `windows-clippy` have anything to do.
+  # A docs-only or agent-config push used to spend a full three-platform build
+  # proving that no Rust had changed. The rules, and why each is safe, are in
+  # the script; it FAILS OPEN, so an unknown path or any error here runs
+  # everything.
+  #
+  # The comparison base matters more than the list:
+  #   pull request  the merge commit's first parent, so the diff is the whole PR.
+  #   push to main  the last commit whose CI run went GREEN, not the previous
+  #                 commit. `cancel-in-progress` above cancels a push's run when
+  #                 the next one lands, so comparing with the previous commit
+  #                 would let a docs push hide an untested (or red) Rust push.
+  #   manual run    no base, so everything runs.
+  changes:
+    name: What changed
+    runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
+    permissions:
+      contents: read
+      actions: read # to look up the last green run on main
+    outputs:
+      rust: ${{ steps.decide.outputs.rust }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      - name: Change filter tests
+        run: node --test scripts/ci-rust-changed.test.mjs
+
+      - name: Decide whether the Rust jobs are needed
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=""
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) base="$(git rev-parse HEAD^1)" ;;
+            push) base="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha // ""' || true)" ;;
+          esac
+          node scripts/ci-rust-changed.mjs "$base" HEAD
+
   # Formatting is platform-independent; checking it once is enough. Kept separate
   # from `wiring` so it is not run twice by that job's matrix.
   fmt:
@@ -247,6 +293,8 @@ jobs:
   # job's tests; it needs the same system libraries to build.
   coverage:
     name: coverage (llvm-cov)
+    needs: changes
+    if: needs.changes.outputs.rust != 'false'
     runs-on: ${{ vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1' && 'boardpandas-linux-backup' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -350,6 +398,8 @@ jobs:
     name: clippy + tests (${{ matrix.os }})
     env:
       MACOSX_DEPLOYMENT_TARGET: "14.2"
+    needs: changes
+    if: needs.changes.outputs.rust != 'false'
     runs-on: >-
       ${{ startsWith(matrix.os, 'ubuntu-') && vars[format('BP_LINUX_{0}_{1}', github.run_id, github.run_attempt)] == '1'
           && 'boardpandas-linux-backup' || matrix.runner ||
@@ -458,6 +508,8 @@ jobs:
   # release.yml splits its Windows checks the same way and restores this cache.
   windows-clippy:
     name: clippy (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.rust != 'false'
     runs-on: >-
       ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

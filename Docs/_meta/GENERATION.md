@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## CI skips Rust jobs when no Rust changed (0.74.57, 2026-12-24)
+
+- Reviewed over `5234cf6`: the `changes` job in `ci.yml` and `scripts/ci-rust-changed.mjs`. `_toc.yaml` maps the script.
+- Updated `operations/RELEASE_AND_PACKAGING.md`. The global baseline remains `784272c`.
+
 ## Windows clippy in its own job (0.74.56, 2026-12-24)
 
 - Reviewed over `ee48f11`: the new `windows-clippy` jobs in `ci.yml` and `release.yml`, and the release gate that needs them.
