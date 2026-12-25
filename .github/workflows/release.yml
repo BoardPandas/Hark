@@ -215,7 +215,7 @@ jobs:
       contents: write
     steps:
       - name: Create the GitHub release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           name: Hark ${{ needs.version.outputs.version }}
@@ -707,7 +707,7 @@ jobs:
       # Append only. Upload one file at a time (softprops/action-gh-release
       # races temp directories when given multiple paths in `files:`).
       - name: Attach the Windows installer to the release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ needs.version.outputs.tag }}
           files: ${{ steps.asset.outputs.installer }}
