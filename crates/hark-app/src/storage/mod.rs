@@ -1,7 +1,7 @@
 //! The storage worker thread (spec §3.2/§3.3): consumes commands off a
 //! channel, owns the writer `Store`, prunes after each insert, and wakes the
-//! UI (`request_repaint` + a generation counter) after every write. DB writes
-//! happen strictly after injection by construction: the only source of
+//! UI (`request_repaint` + generation counters) after each successful write.
+//! DB writes happen strictly after injection by construction: the only source of
 //! `Record` commands is the pipeline's post-inject `Injected` event.
 //!
 //! The UI thread owns the reader `Store` (paged history queries, stats); all
@@ -10,7 +10,7 @@
 //! cap, so database rows and meeting folders change on one thread.
 
 #[cfg(test)]
-mod insights_tests;
+pub(crate) mod insights_tests;
 pub mod meetings;
 
 use hark_config::Settings;
@@ -96,15 +96,21 @@ pub fn retention(settings: &Settings) -> Retention {
 }
 
 /// UI-side handle: the command sender, the reader connection for queries,
-/// and the write-generation counter pages key their caches on.
+/// and the write generations pages key their caches on.
 pub struct StorageHandle {
     tx: Option<Sender<StorageCmd>>,
     reader: Store,
     audio_key: Option<hark_crypto::AudioKey>,
-    generation: Arc<AtomicU64>,
+    generations: Arc<Generations>,
     worker: Option<JoinHandle<()>>,
     /// Disconnects when the worker returns; never carries a value.
     worker_done: Receiver<()>,
+}
+
+#[derive(Default)]
+struct Generations {
+    all: AtomicU64,
+    dictation: AtomicU64,
 }
 
 impl StorageHandle {
@@ -123,7 +129,12 @@ impl StorageHandle {
 
     /// Bumped after every successful write; pages re-query when it moves.
     pub fn generation(&self) -> u64 {
-        self.generation.load(Ordering::Acquire)
+        self.generations.all.load(Ordering::Acquire)
+    }
+
+    /// Home and Insights only read dictation History and stats.
+    pub fn dictation_generation(&self) -> u64 {
+        self.generations.dictation.load(Ordering::Acquire)
     }
 
     /// The UI thread's read-only connection (WAL: sees committed writes).
@@ -196,21 +207,21 @@ fn start(
     ctx: egui::Context,
 ) -> StorageHandle {
     let (tx, rx) = mpsc::channel();
-    let generation = Arc::new(AtomicU64::new(0));
-    let worker_generation = Arc::clone(&generation);
+    let generations = Arc::new(Generations::default());
+    let worker_generations = Arc::clone(&generations);
     let (done_tx, worker_done) = mpsc::channel();
     let worker = std::thread::Builder::new()
         .name("hark-storage".to_string())
         .spawn(move || {
             let _done: Sender<()> = done_tx;
-            worker_loop(writer, rx, worker_generation, &meetings_dir, ctx)
+            worker_loop(writer, rx, worker_generations, &meetings_dir, ctx)
         })
         .expect("spawning the storage thread cannot fail");
     StorageHandle {
         tx: Some(tx),
         reader,
         audio_key,
-        generation,
+        generations,
         worker: Some(worker),
         worker_done,
     }
@@ -219,36 +230,70 @@ fn start(
 fn worker_loop(
     mut store: Store,
     rx: Receiver<StorageCmd>,
-    generation: Arc<AtomicU64>,
+    generations: Arc<Generations>,
     meetings_dir: &Path,
     ctx: egui::Context,
 ) {
+    let mut dictation_awaits_refresh = false;
     while let Ok(cmd) = rx.recv() {
-        let query_completed = matches!(
-            &cmd,
+        let (affects_dictation, wakes_on_reply) = match &cmd {
+            StorageCmd::Record { .. }
+            | StorageCmd::RecordUndelivered { .. }
+            | StorageCmd::Prune(_)
+            | StorageCmd::DeleteEntry(_)
+            | StorageCmd::ClearEntries
+            | StorageCmd::ResetStats => (true, false),
             StorageCmd::GetInsights { .. }
-                | StorageCmd::GetRecentEntries { .. }
-                | StorageCmd::Meeting(meetings::MeetingCmd::Delete { .. })
-        );
+            | StorageCmd::GetRecentEntries { .. }
+            | StorageCmd::Meeting(meetings::MeetingCmd::Delete { .. }) => (false, true),
+            StorageCmd::Meeting(_) => (false, false),
+        };
         match apply(&mut store, meetings_dir, cmd) {
             Ok(changed) => {
                 if changed {
-                    generation.fetch_add(1, Ordering::Release);
+                    if affects_dictation || dictation_awaits_refresh {
+                        generations.dictation.fetch_add(1, Ordering::Release);
+                        dictation_awaits_refresh = false;
+                    }
+                    generations.all.fetch_add(1, Ordering::Release);
                 }
-                if changed || query_completed {
+                if changed || wakes_on_reply {
                     crate::app::wake_ui(&ctx);
                 }
             }
             // Log labels and causes only; a failed history write must never
             // disturb dictation (the hot path finished before this ran).
-            Err(e) => log::error!("storage write failed: {e}"),
+            Err(error) => {
+                let error = match error {
+                    WriteError::Store(error) => error,
+                    WriteError::PruneAfterRecord(error) => {
+                        // The record committed. Refresh it when the next successful
+                        // write would have invalidated the shared cache key.
+                        dictation_awaits_refresh = true;
+                        error
+                    }
+                };
+                log::error!("storage write failed: {error}");
+            }
         }
+    }
+}
+
+#[derive(Debug)]
+enum WriteError {
+    Store(StoreError),
+    PruneAfterRecord(StoreError),
+}
+
+impl From<StoreError> for WriteError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
     }
 }
 
 /// Execute one command; `Ok(true)` when the database changed (the seam the
 /// tests drive without a thread or an egui context).
-fn apply(store: &mut Store, meetings_dir: &Path, cmd: StorageCmd) -> Result<bool, StoreError> {
+fn apply(store: &mut Store, meetings_dir: &Path, cmd: StorageCmd) -> Result<bool, WriteError> {
     match cmd {
         StorageCmd::Record {
             record,
@@ -257,17 +302,21 @@ fn apply(store: &mut Store, meetings_dir: &Path, cmd: StorageCmd) -> Result<bool
         } => {
             let now_ms = unix_now_ms();
             store.record(&new_dictation(*record, now_ms, true), capture)?;
-            store.prune(retention, now_ms)?;
+            store
+                .prune(retention, now_ms)
+                .map_err(WriteError::PruneAfterRecord)?;
             Ok(true)
         }
         StorageCmd::RecordUndelivered { record, retention } => {
             let now_ms = unix_now_ms();
             store.record(&new_dictation(*record, now_ms, false), true)?;
-            store.prune(retention, now_ms)?;
+            store
+                .prune(retention, now_ms)
+                .map_err(WriteError::PruneAfterRecord)?;
             Ok(true)
         }
         StorageCmd::Prune(retention) => Ok(store.prune(retention, unix_now_ms())? > 0),
-        StorageCmd::DeleteEntry(id) => store.delete_entry(id),
+        StorageCmd::DeleteEntry(id) => Ok(store.delete_entry(id)?),
         StorageCmd::ClearEntries => Ok(store.clear_entries()? > 0),
         StorageCmd::ResetStats => {
             store.reset_stats(unix_now_ms())?;
@@ -283,7 +332,7 @@ fn apply(store: &mut Store, meetings_dir: &Path, cmd: StorageCmd) -> Result<bool
             let _ = reply.send(result);
             Ok(false)
         }
-        StorageCmd::Meeting(cmd) => meetings::apply(store, meetings_dir, cmd),
+        StorageCmd::Meeting(cmd) => Ok(meetings::apply(store, meetings_dir, cmd)?),
     }
 }
 
@@ -362,7 +411,7 @@ mod tests {
         // The ordinary quit: the pump sends the last dictation and exits, and
         // that record must land before the process does.
         let handle = handle_in_memory();
-        let generation = Arc::clone(&handle.generation);
+        let generations = Arc::clone(&handle.generations);
         let pump = handle.sender();
         pump.send(StorageCmd::Record {
             record: record(),
@@ -372,7 +421,8 @@ mod tests {
         .expect("queued");
         drop(pump);
         drop(handle);
-        assert_eq!(generation.load(Ordering::Acquire), 1);
+        assert_eq!(generations.all.load(Ordering::Acquire), 1);
+        assert_eq!(generations.dictation.load(Ordering::Acquire), 1);
     }
 
     #[test]

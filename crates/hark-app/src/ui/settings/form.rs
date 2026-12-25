@@ -317,11 +317,11 @@ fn input_meter(ui: &mut Ui, peak: f32) {
             .fill(color),
     );
     ui.label(RichText::new(note).small().weak());
-    // Drive the meter while this page is open. 20 fps is plenty for a level
-    // bar and an order of magnitude cheaper than the overlay's 60; the cost
-    // stops the moment the user leaves Settings.
-    ui.ctx()
-        .request_repaint_after(std::time::Duration::from_millis(50));
+    // eframe can still paint Settings after Hark closes to the tray.
+    if !crate::window_behavior::hidden_in_tray(ui.ctx()) {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
 }
 
 /// Every publicly selectable voice, in display order. Shared with the tray
@@ -427,6 +427,57 @@ pub(crate) fn voice_display(name: VoiceName) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    #[test]
+    fn input_meter_repaint_pauses_in_tray_and_resumes_on_show() {
+        let ctx = egui::Context::default();
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        ctx.set_repaint_observer({
+            let observed = Arc::clone(&observed);
+            move |info| {
+                if info.viewport_id == egui::ViewportId::ROOT && !info.delay.is_zero() {
+                    observed.lock().unwrap().push(info.delay);
+                }
+            }
+        });
+        let meter_requests = |focused| {
+            let mut input = egui::RawInput::default();
+            input
+                .viewports
+                .get_mut(&egui::ViewportId::ROOT)
+                .unwrap()
+                .focused = focused;
+            ctx.run_ui(input, |ui| input_meter(ui, 0.2))
+                .textures_delta
+                .clear();
+            std::mem::take(&mut *observed.lock().unwrap())
+        };
+
+        let interval = Duration::from_millis(50);
+        assert_eq!(meter_requests(None), [interval]);
+        let mut close = egui::RawInput::default();
+        close
+            .viewports
+            .get_mut(&egui::ViewportId::ROOT)
+            .unwrap()
+            .events
+            .push(egui::ViewportEvent::Close);
+        let _ = ctx.run_logic(&close, |ctx| {
+            assert!(crate::window_behavior::Behavior::default().handle_close(
+                ctx,
+                &hark_config::General::default(),
+                true,
+            ));
+        });
+        assert!(meter_requests(Some(false)).is_empty());
+        // Wayland can leave the window visible and focused after a tray hide.
+        assert_eq!(meter_requests(Some(true)), [interval]);
+
+        crate::window_behavior::set_shown(&ctx, true);
+        assert_eq!(meter_requests(Some(false)), [interval]);
+    }
 
     #[test]
     fn gemini_is_offered_exactly_when_this_build_can_run_it() {

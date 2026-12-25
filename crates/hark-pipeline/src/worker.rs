@@ -27,6 +27,8 @@ mod shape;
 #[cfg(test)]
 mod held_tests;
 #[cfg(test)]
+mod prewarm_tests;
+#[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
 mod tests;
@@ -54,8 +56,8 @@ pub(crate) struct CleanupPlan {
     /// Output longer than this multiple of the input word count is discarded
     /// and the uncleaned transcript injected; 0 disables the check.
     pub max_expansion_ratio: f32,
-    /// Set only when the cleanup endpoint differs from the STT one, so the
-    /// first cleaned dictation also skips a cold TLS handshake.
+    /// A separate warm-up URL when cleanup differs from the speech base URL.
+    /// Otherwise the cleanup plan relies on the shared warm-up.
     pub prewarm_url: Option<String>,
 }
 
@@ -86,8 +88,8 @@ pub(crate) struct Worker {
     pub expander: Expander,
     /// Optional voice cleanup between spellbook pass 1 and injection.
     pub cleanup: Option<CleanupPlan>,
-    /// Base URL to pre-warm (DNS + TCP + TLS) before the first dictation.
-    pub prewarm_url: String,
+    /// Base URL to warm for HTTP transcription or shared-base HTTP cleanup.
+    pub prewarm_url: Option<String>,
     /// The shared HTTP client (same instance the provider adapter holds),
     /// used only for the pre-warm requests.
     pub client: reqwest::blocking::Client,
@@ -130,22 +132,24 @@ pub(crate) struct Worker {
 pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
     // Read the on-device model in while the connection pre-warms below, so the
     // first dictation (primary) or first rescue (backup) skips the cold load.
-    // A helper thread does the reading; nothing here waits for it.
+    // Helper threads do both; nothing here waits for them.
     if let Some(plan) = worker.local.as_mut() {
         plan.start_preload(worker.control.clone());
     }
-    // Primary-mode never issues a cloud request, so warming a connection to a
-    // provider we will not call would just be a pointless network round trip.
-    if worker.provider.is_some() && !worker.control.is_cancelled() {
-        prewarm(&worker.client, &worker.prewarm_url);
+    // Primary has no cloud STT adapter; keep its existing speech warm-up gate.
+    if let Some(url) = worker
+        .prewarm_url
+        .as_deref()
+        .filter(|_| worker.provider.is_some())
+    {
+        start_prewarm(&worker, url);
     }
     if let Some(url) = worker
         .cleanup
         .as_ref()
-        .filter(|_| !worker.control.is_cancelled())
         .and_then(|p| p.prewarm_url.as_deref())
     {
-        prewarm(&worker.client, url);
+        start_prewarm(&worker, url);
     }
 
     let mut state = PipelineState::Idle;
@@ -333,12 +337,35 @@ fn abandoned_hold(worker: &Worker, state: PipelineState, at_abs: u64) -> bool {
     at_abs.saturating_sub(down_abs) > max_hold
 }
 
-/// Warm the connection pool so the first dictation skips the 0.4-0.9 s
-/// cold-start the spike measured (DNS + TCP + TLS handshake). The response
-/// itself is irrelevant; failures only cost the warmth.
+/// Run [`prewarm`] on a detached thread, so a key pressed right after launch
+/// starts recording at once instead of waiting out the provider's answer. The
+/// thread holds the client, the URL and the cancel flag, nothing else.
+fn start_prewarm(worker: &Worker, url: &str) {
+    let (client, control) = (worker.client.clone(), worker.control.clone());
+    let url = url.to_string();
+    let spawned = std::thread::Builder::new()
+        .name("hark-prewarm".to_string())
+        .spawn(move || {
+            if !control.is_cancelled() {
+                prewarm(&client, &url);
+            }
+        });
+    if let Err(e) = spawned {
+        log::warn!(
+            "http pre-warm thread failed to start ({e}); first dictation will pay the cold cost"
+        );
+    }
+}
+
+/// Warm the connection pool so the first dictation can reuse the connection.
+/// Drain the response without buffering it so the connection can be reused.
 fn prewarm(client: &reqwest::blocking::Client, url: &str) {
     let started = Instant::now();
-    match client.get(url).send() {
+    let result = client
+        .get(url)
+        .send()
+        .and_then(|mut response| response.copy_to(&mut std::io::sink()));
+    match result {
         Ok(_) => log::info!(
             "http client pre-warmed in {} ms",
             started.elapsed().as_millis()

@@ -464,6 +464,7 @@ pub(crate) fn wake_ui(ctx: &egui::Context) {
 fn show_window(ctx: &egui::Context) {
     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    window_behavior::set_shown(ctx, true);
 }
 
 /// Bring the OS launch-at-login entry in line with the setting. Best-effort:
@@ -592,6 +593,7 @@ impl eframe::App for HarkApp {
             self.storage_error.as_deref(),
         );
         self.window_behavior.apply(ui.ctx(), &self.settings.general);
+        window_behavior::tick_clock(ui.ctx());
         if self.views.settings.take_close_request() {
             self.window_behavior.quit(ui.ctx());
         }

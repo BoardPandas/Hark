@@ -129,12 +129,13 @@ impl HomePage {
     }
 
     fn refresh_recent(&mut self, storage: &StorageHandle) {
-        if self.generation != Some(storage.generation()) {
+        let generation = storage.dictation_generation();
+        if self.generation != Some(generation) {
             let (reply, rx) = mpsc::channel();
             self.pending = Some(rx);
             self.error = None;
             self.recent.clear();
-            self.generation = Some(storage.generation());
+            self.generation = Some(generation);
             storage.send(StorageCmd::GetRecentEntries { reply });
         }
         if let Some(rx) = &self.pending {
@@ -191,4 +192,72 @@ fn status_line(ui: &mut Ui, status: &PipelineStatus) {
     };
     ui.add_space(theme::GAP);
     ui.label(theme::hued_icon_label_job(ui.style(), icon, text, color));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::insights_tests::{
+        encrypted_worker, meeting_segment, record_command, start_meeting, wait_for_worker,
+    };
+    use jiff::tz::{Offset, TimeZone};
+
+    #[test]
+    fn warmed_home_and_insights_skip_meeting_segment_reads() {
+        let ctx = egui::Context::default();
+        let (_dir, mut storage) = encrypted_worker(ctx.clone());
+        let (worker, commands) = storage.intercept_commands();
+        let mut home = HomePage::new();
+        let mut insights = InsightsCache::new();
+        // Keep the test well away from the cache's local-midnight rollover.
+        let utc_hour = jiff::Timestamp::now()
+            .to_zoned_datetime(TimeZone::UTC)
+            .hour();
+        let time_zone = TimeZone::fixed(Offset::constant(12 - utc_hour));
+        home.insights.tz = time_zone.clone();
+        insights.tz = time_zone;
+
+        let refresh = |home: &mut HomePage, insights: &mut InsightsCache, expected| {
+            home.insights.refresh(&ctx, &storage, 1, false);
+            home.refresh_recent(&storage);
+            let home_requests: Vec<_> = commands.try_iter().collect();
+            insights.refresh(&ctx, &storage, 7, false);
+            let insights_requests: Vec<_> = commands.try_iter().collect();
+            assert_eq!([home_requests.len(), insights_requests.len()], expected);
+            for command in home_requests.into_iter().chain(insights_requests) {
+                worker.send(command).unwrap();
+            }
+        };
+        let assert_content = |home: &HomePage, insights: &InsightsCache, count, latest| {
+            assert!(home.pending.is_none());
+            assert_eq!(home.recent[0].final_text, latest);
+            assert_eq!(
+                home.insights.data.as_ref().unwrap().period.dictations,
+                count
+            );
+            assert_eq!(insights.data.as_ref().unwrap().period.dictations, count);
+        };
+
+        worker.send(start_meeting()).unwrap();
+        worker.send(record_command(0, 100)).unwrap();
+        wait_for_worker(&worker);
+        refresh(&mut home, &mut insights, [2, 1]);
+        wait_for_worker(&worker);
+        refresh(&mut home, &mut insights, [0, 0]);
+        assert_content(&home, &insights, 1, "final 0");
+
+        let shared_before = storage.generation();
+        worker.send(meeting_segment()).unwrap();
+        wait_for_worker(&worker);
+        assert_eq!(storage.generation(), shared_before + 1);
+        refresh(&mut home, &mut insights, [0, 0]);
+        assert_content(&home, &insights, 1, "final 0");
+
+        worker.send(record_command(1, 100)).unwrap();
+        wait_for_worker(&worker);
+        refresh(&mut home, &mut insights, [2, 1]);
+        wait_for_worker(&worker);
+        refresh(&mut home, &mut insights, [0, 0]);
+        assert_content(&home, &insights, 2, "final 1");
+    }
 }

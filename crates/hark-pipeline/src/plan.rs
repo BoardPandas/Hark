@@ -132,9 +132,8 @@ pub(crate) fn build_cleanup(
         }
     };
 
-    // Second pre-warm only when the cleanup endpoint differs from the STT
-    // one (base-URL comparison; a same-host false positive just costs one
-    // harmless extra GET).
+    // A shared base URL relies on the speech warm-up. A different base URL
+    // gets its own GET, even if it happens to be on the same host.
     let prewarm_url = (settings.provider.resolved_base_url().as_deref()
         != Some(resolved.base_url.as_str()))
     .then(|| resolved.base_url.clone());
@@ -195,6 +194,32 @@ pub(crate) fn build_local(settings: &Settings) -> Option<local::LocalPlan> {
     Some(plan)
 }
 
+/// The batch adapter for this run, on the shared client so it reuses the
+/// connection the pre-warm opened. `None` in primary mode, which never contacts
+/// a provider and so must not require a key (that is the whole point of "I
+/// don't want to use a cloud model").
+pub(crate) fn batch_adapter(
+    local_stt: &hark_config::LocalStt,
+    local_ready: bool,
+    cfg: &ProviderConfig,
+    client: reqwest::blocking::Client,
+) -> Result<Option<Box<dyn hark_stt::SttProvider>>, hark_stt::SttError> {
+    if !local_stt.mode.uses_cloud() {
+        log::info!("local STT is primary; no cloud provider will be contacted");
+        return Ok(None);
+    }
+    // A ready local fallback earns the cloud a *shorter* leash: the full 15 s
+    // timeout plus on-device decoding would make a rescued dictation slower
+    // than no fallback at all. The adapter sets it on each request, where it
+    // replaces the client's own timeout.
+    if local_stt.mode == hark_config::LocalMode::Fallback && local_ready {
+        let leash_ms = local_stt.fallback_after_ms;
+        log::info!("on-device fallback armed; cloud requests capped at {leash_ms} ms");
+        return hark_stt::build_with_total_timeout(cfg, client, leash_ms).map(Some);
+    }
+    hark_stt::build(cfg, client).map(Some)
+}
+
 /// The streaming adapter for this run, if the provider has one. Gated on the
 /// same `uses_cloud` as the batch adapter: primary local mode promises no
 /// provider is contacted, and a live session opened on key-down would break
@@ -228,4 +253,16 @@ pub(crate) fn inject_settings(inject: &hark_config::Inject) -> InjectSettings {
         paste_restore_delay_ms: inject.paste_restore_delay_ms,
         clipboard_retries: inject.clipboard_retries,
     }
+}
+
+/// The blocking HTTP base URL used by the finished-clip route or by cleanup
+/// when it shares that URL. Gemini replays over WebSockets, so only a resolved
+/// cleanup plan that relies on the shared warm-up can use this HTTP connection.
+pub(crate) fn speech_prewarm_url(
+    fallback: &ProviderConfig,
+    cleanup: Option<&worker::CleanupPlan>,
+) -> Option<String> {
+    let shared_cleanup = cleanup.is_some_and(|plan| plan.prewarm_url.is_none());
+    (fallback.kind != hark_stt::ProviderKind::GeminiLive || shared_cleanup)
+        .then(|| fallback.base_url.clone())
 }

@@ -127,13 +127,14 @@ pub struct MeetingDetail {
     pub speakers: Vec<SpeakerName>,
 }
 
+// SQLite can check the column's nullness inside CASE without loading overflow pages.
 const SUMMARY_COLS: &str = "m.id, m.started_ms, m.ended_ms, m.title, m.app_hint, m.trigger, \
-                             m.audio_bytes, m.audio_evicted_ms, m.notes_json, m.refined, \
+                             m.audio_bytes, m.audio_evicted_ms, \
+                             CASE WHEN m.notes_json IS NULL THEN 0 ELSE 1 END, m.refined, \
                              (SELECT COUNT(*) FROM meeting_segments s WHERE s.meeting_id = m.id), \
                              m.transcript_status";
 
 fn map_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary> {
-    let notes_json: Option<String> = r.get(8)?;
     Ok(MeetingSummary {
         id: r.get(0)?,
         started_ms: r.get(1)?,
@@ -143,7 +144,7 @@ fn map_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<MeetingSummary> {
         trigger: r.get(5)?,
         audio_bytes: r.get(6)?,
         audio_evicted_ms: r.get(7)?,
-        has_notes: notes_json.is_some(),
+        has_notes: r.get(8)?,
         refined: r.get::<_, i64>(9)? != 0,
         segment_count: r.get(10)?,
         transcript_status: r.get(11)?,
@@ -273,12 +274,16 @@ impl Store {
             "DELETE FROM meeting_segments WHERE meeting_id = ?1",
             params![id],
         )?;
-        for (s, text) in segments.iter().zip(&encrypted_texts) {
-            tx.execute(
+        if !segments.is_empty() {
+            let mut insert = tx.prepare(
                 "INSERT INTO meeting_segments (meeting_id, start_ms, end_ms, channel, speaker, text) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, s.start_ms, s.end_ms, s.channel, s.speaker, text],
             )?;
+            for (s, text) in segments.iter().zip(&encrypted_texts) {
+                insert.execute(params![
+                    id, s.start_ms, s.end_ms, s.channel, s.speaker, text
+                ])?;
+            }
         }
         tx.execute(
             "UPDATE meetings SET refined = ?1 WHERE id = ?2",

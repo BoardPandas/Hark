@@ -2,6 +2,36 @@
 
 use egui::{Context, ViewportCommand, ViewportId, WindowLevel};
 use hark_config::General;
+use std::time::Duration;
+
+/// How often an open window repaints on its own, so "5 min ago" keeps up
+/// while nobody touches it.
+const CLOCK_TICK: Duration = Duration::from_secs(30);
+
+/// Record whether the main window is open or only in the tray. egui cannot
+/// tell: it reports minimized and occluded windows, not hidden ones, and
+/// still runs `App::ui` for a window hidden in the tray.
+pub fn set_shown(ctx: &Context, shown: bool) {
+    ctx.data_mut(|data| data.insert_temp(shown_id(), shown));
+}
+
+fn shown_id() -> egui::Id {
+    egui::Id::unique("hark_main_window_shown")
+}
+
+/// A focused root window can still be visible after a tray hide on Wayland,
+/// where winit cannot hide the window.
+pub fn hidden_in_tray(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp(shown_id())) == Some(false)
+        && !ctx.input(|input| input.viewport().focused == Some(true))
+}
+
+/// Keep the clock-relative text of an open window fresh. Call from `App::ui`.
+pub fn tick_clock(ctx: &Context) {
+    if ctx.data(|data| data.get_temp(shown_id())) == Some(true) {
+        ctx.request_repaint_after(CLOCK_TICK);
+    }
+}
 
 #[derive(Default)]
 pub struct Behavior {
@@ -42,6 +72,7 @@ impl Behavior {
         }
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::CancelClose);
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(false));
+        set_shown(ctx, false);
         true
     }
 }
@@ -89,6 +120,7 @@ mod tests {
                     let should_hide = close_requested && !exit_on_close && has_tray;
                     let commands = frame(&Context::default(), close_requested, |ctx| {
                         assert_eq!(behavior.handle_close(ctx, &settings, has_tray), should_hide);
+                        assert_eq!(hidden_in_tray(ctx), should_hide);
                     });
                     let expected = if should_hide {
                         vec![
@@ -105,6 +137,27 @@ mod tests {
     }
 
     #[test]
+    fn only_an_open_window_ticks_its_clock() {
+        let ctx = Context::default();
+        let ticks = |ctx: &Context| {
+            frame(ctx, false, tick_clock);
+            // Two passes: egui may ask for one of its own after the first.
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| tick_clock(ui.ctx()));
+            output.textures_delta.clear();
+            output.viewport_output[&ViewportId::ROOT].repaint_delay == CLOCK_TICK
+        };
+        frame(&ctx, false, |_| {});
+        assert!(!ticks(&ctx), "still in the tray");
+        set_shown(&ctx, true);
+        assert!(ticks(&ctx));
+        frame(&ctx, true, |ctx| {
+            assert!(Behavior::default().handle_close(ctx, &General::default(), true));
+        });
+        frame(&ctx, false, |_| {});
+        assert!(!ticks(&ctx), "closed to the tray");
+    }
+
+    #[test]
     fn explicit_quit_bypasses_close_to_tray_even_on_the_next_frame() {
         let ctx = Context::default();
         let mut behavior = Behavior::default();
@@ -114,6 +167,7 @@ mod tests {
         );
         assert!(frame(&ctx, true, |ctx| {
             assert!(!behavior.handle_close(ctx, &General::default(), true));
+            assert!(!hidden_in_tray(ctx));
         })
         .is_empty());
     }

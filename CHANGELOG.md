@@ -7,32 +7,97 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.46] - 2026-12-24
+
+**Known gap:** The updater's decision that an available release is newer still lacks a direct regression test.
+
+### Changed
+
+- Removed 59 redundant or low-value tests and trimmed or merged 44. The suite runs faster by optimizing its audio dependencies, avoiding large writes in model fixtures, and reusing fonts in layout tests.
+- CI starts Rust builds and coverage alongside formatting and wiring. Pull requests restore shared build caches, and `main` saves them.
+- Feature documentation identifies regression tests that caught or reproduce real bugs.
+
+### Fixed
+
+- Live-drain regression tests detect timers without relying on wall-clock thresholds. Speaker-name tests use a longer deadline for responding fixtures.
+
+## [0.74.45] - 2026-12-24
+
+### Changed
+
+- Agent instructions only: coding agents now run slow commands and CI watches in the background instead of waiting on them. The app is the same as 0.74.44.
+
+## [0.74.44] - 2026-12-24
+
+### Changed
+
+- Development tooling only: the checks that run around every agent shell command are about 25 times cheaper. The app is the same as 0.74.43.
+
+## [0.74.43] - 2026-12-24
+
+### Changed
+
+- Development tooling only: the documentation check (`npm run check:docs`) reads the project history once instead of starting git about 4,800 times, so it finishes in a few seconds even on a busy machine. The app is the same as 0.74.42.
+
+## [0.74.42] - 2026-12-24
+
+### Fixed
+
+- The microphone level meter in Settings pauses when Hark closes to the tray and resumes when you reopen the window.
+
+## [0.74.41] - 2026-12-24
+
+### Fixed
+
+- Hark stops repainting the hidden recording indicator and meeting prompt while idle in the tray.
+
+## [0.74.40] - 2026-12-24
+
+### Changed
+
+- Gemini Live dictation skips the unused HTTP warm-up when it starts. Optional HTTP voice cleanup still warms its connection.
+
+## [0.74.39] - 2026-12-24
+
+### Changed
+
+- The Meetings list loads less data when you have saved notes, which makes it faster to refresh large meeting histories.
+
+## [0.74.38] - 2026-12-24
+
+### Fixed
+
+- Quitting Hark on Linux now releases the tray thread and lets the app open again.
+
+## [0.74.37] - 2026-12-24
+
+### Fixed
+
+- Dictation starts even while Hark is warming its provider connection after startup, a settings save, or a voice switch.
+
+## [0.74.36] - 2026-12-24
+
+### Changed
+
+- Home and Insights keep showing your dictation history and stats as live meeting transcripts arrive, without reloading them for each meeting segment.
+
 ## [0.74.32] - 2026-12-24
 
 ### Changed
 
-- CI starts builds and coverage alongside formatting and wiring checks. Pull requests restore shared build caches and only `main` saves them, reducing cache churn and Windows rebuilds.
-- The Gemini and OpenAI live-drain tests use a runtime with its timer disabled, so a timer regression fails regardless of machine load.
+- Hark spends less time saving long meeting transcripts after a final pass or reprocessing.
+
+## [0.74.26] - 2026-12-24
+
+### Fixed
+
+- On-device model downloads stop after 30 seconds without data. Resume download keeps the data already downloaded.
 
 ## [0.74.23] - 2026-12-24
 
 ### Changed
 
 - The optional Gemini transcript after a call no longer uploads five-minute stretches of a track that contain no sound, such as a microphone muted on the headset itself. You no longer pay Gemini for them. Quiet speech is still sent.
-
-## [0.74.22] - 2026-12-24
-
-**Known gaps:** nothing tests the update check's own decision that a release is newer than the version you have. The two tests that seemed to only compared version numbers, so they are gone.
-
-### Changed
-
-- No change to the app. The test suite is smaller: 59 tests that could not fail, repeated another test, or tested a library instead of Hark are gone, and 44 more were trimmed or merged.
-- The tests use about half the processor time they did. The audio libraries they lean on are now compiled with optimisation, and the model-file tests no longer write 670 MB of zeros to disk.
-- The documentation for each area now lists the regression tests to keep, because they caught or came from real bugs.
-
-### Fixed
-
-- Reduced load sensitivity in the Gemini and OpenAI live timing checks and the meeting speaker-name tests.
 
 ## [0.74.14] - 2026-12-24
 

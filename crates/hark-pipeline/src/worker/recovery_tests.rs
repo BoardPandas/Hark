@@ -52,7 +52,7 @@ pub(super) fn worker(provider: Box<dyn SttProvider>, control: Arc<RunControl>) -
         corrector: Corrector::new(&[]),
         expander: Expander::new(&[]),
         cleanup: None,
-        prewarm_url: String::new(),
+        prewarm_url: None,
         client: hark_stt::shared_client().unwrap(),
         stream_model: "test".into(),
         batch_model: "test".into(),

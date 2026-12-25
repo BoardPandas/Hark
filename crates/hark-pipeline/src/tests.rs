@@ -440,10 +440,8 @@ fn inject_settings_map_including_strategy() {
     assert_eq!(i.set_paste_delay_ms, 50); // default carried through
 }
 
-// --- cleanup plan wiring. Only paths that never read the real OS
-// keychain are exercised here: Verbatim, warn-and-degrade, STT key
-// reuse, and one Account-path test that the HARK_CLEANUP_KEY env
-// override satisfies before the keyring would be touched. ---
+// --- cleanup plan wiring for Verbatim, warn-and-degrade, and STT key reuse.
+// The Account path is exercised by the worker's loopback warm-up test. ---
 
 fn client() -> reqwest::blocking::Client {
     hark_stt::shared_client().unwrap()
@@ -474,22 +472,4 @@ fn openai_stt_inherits_into_a_cleanup_plan_without_keychain() {
     assert_eq!(plan.cleaner.label(), "openai");
     // Same endpoint as STT: no second pre-warm needed.
     assert_eq!(plan.prewarm_url, None);
-}
-
-#[test]
-fn explicit_provider_with_env_key_prewarns_the_differing_host() {
-    // Deepgram STT + explicit Gemini cleanup: the Account path resolves
-    // via HARK_CLEANUP_KEY before any keyring read, and the differing
-    // endpoint gets its own pre-warm URL.
-    std::env::set_var("HARK_CLEANUP_KEY", "env-test-key");
-    let s = settings_from("[voice.provider]\nkind = \"gemini\"");
-    let plan = build_cleanup(&s, client(), "STT-KEY");
-    std::env::remove_var("HARK_CLEANUP_KEY");
-    let plan = plan.expect("env-keyed explicit provider builds a plan");
-    assert_eq!(plan.model, "gemini-3.5-flash-lite");
-    assert_eq!(plan.cleaner.label(), "gemini");
-    assert_eq!(
-        plan.prewarm_url.as_deref(),
-        Some("https://generativelanguage.googleapis.com/v1beta/openai")
-    );
 }

@@ -17,7 +17,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { posix } from "node:path";
-import { isVersionOnlyDiff } from "./docs-sync-version-only.mjs";
+import { loadHistory } from "./docs-sync-history.mjs";
+import { hasVersionLine, isVersionOnlyDiff } from "./docs-sync-version-only.mjs";
 
 const TOC_PATH = "Docs/_toc.yaml";
 const GENERATION_PATH = "Docs/_meta/GENERATION.md";
@@ -35,9 +36,9 @@ const read = (path) => {
 	}
 };
 
-const git = (args) => {
+const git = (args, options = {}) => {
 	try {
-		return execFileSync("git", args, { encoding: "utf8" }).trim();
+		return execFileSync("git", args, { encoding: "utf8", ...options }).trim();
 	} catch (error) {
 		const detail = error.stderr?.toString().trim() || error.message;
 		fail(`git ${args.join(" ")} failed: ${detail}`);
@@ -160,39 +161,37 @@ for (const path of untracked.split(/\r?\n/).filter(Boolean)) {
 	worktreeChanges.add(path.replaceAll("\\", "/"));
 }
 // A release-version bump alone is not drift (see docs-sync-version-only.mjs).
-for (const path of [...worktreeChanges]) {
+for (const path of [...worktreeChanges].filter(hasVersionLine)) {
 	if (isVersionOnlyDiff(path, git(["diff", "HEAD", "-U0", "--no-renames", "--", path]))) {
 		worktreeChanges.delete(path);
 	}
 }
 
-const commitsForPath = new Map();
-const commitsAfterBaseline = (path) => {
-	if (!commitsForPath.has(path)) {
-		const output = git(["log", "--format=%H", `${ref}..HEAD`, "--", path]);
-		commitsForPath.set(path, output.split(/\r?\n/).filter(Boolean));
-	}
-	return commitsForPath.get(path);
-};
+const { commitsTouching, isAncestor } = loadHistory(ref);
 // Commits that changed a SOURCE for real: release-version bumps are dropped.
-const sourceCommitsAfterBaseline = (path) =>
-	commitsAfterBaseline(path).filter(
-		(commit) =>
-			!isVersionOnlyDiff(
-				path,
-				git(["show", "-U0", "--format=", "--no-renames", commit, "--", path]),
-			),
-	);
-const isAncestor = (older, newer) => {
-	try {
-		execFileSync("git", ["merge-base", "--is-ancestor", older, newer], {
-			stdio: "ignore",
-		});
-		return true;
-	} catch {
-		return false;
+const sourceCommits = new Map();
+const sourceCommitsAfterBaseline = (path) => {
+	if (!sourceCommits.has(path)) {
+		const commits = commitsTouching(path);
+		sourceCommits.set(
+			path,
+			hasVersionLine(path) && commits.length > 0 ? dropVersionBumps(path, commits) : commits,
+		);
 	}
+	return sourceCommits.get(path);
 };
+// One `git show` for all of them: these files change in every commit. The hashes
+// go through stdin because Windows caps a command line at 32 KB.
+const dropVersionBumps = (path, commits) =>
+	git(["show", "--stdin", "-U0", "--format=%x00%H", "--no-renames", "--", path], {
+		input: `${commits.join("\n")}\n`,
+		maxBuffer: 1 << 30,
+	})
+		.split("\0")
+		.slice(1)
+		.map((entry) => [entry.slice(0, entry.search(/\s|$/)), entry])
+		.filter(([, diff]) => !isVersionOnlyDiff(path, diff))
+		.map(([commit]) => commit);
 
 const stale = [];
 for (const candidate of pages) {
@@ -214,7 +213,7 @@ for (const candidate of pages) {
 			sourceCommitsAfterBaseline(path).length > 0,
 	);
 	if (committedSources.length === 0) continue;
-	const pageCommits = commitsAfterBaseline(candidate.doc);
+	const pageCommits = commitsTouching(candidate.doc);
 	const latestPage = pageCommits[0];
 	const uncovered = committedSources.filter((path) => {
 		const sourceCommits = sourceCommitsAfterBaseline(path);

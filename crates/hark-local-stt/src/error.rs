@@ -14,6 +14,11 @@ pub enum LocalSttError {
     #[error("download failed ({file}): {detail}")]
     Http { file: String, detail: String },
 
+    /// The server went quiet for longer than the stall limit. Shown as is in
+    /// Settings. `.part` files are kept, as for `Cancelled`.
+    #[error("The server stopped responding. Starting again resumes where it stopped.")]
+    Stalled,
+
     #[error("cannot write {path}: {source}")]
     Io {
         path: String,

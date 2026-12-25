@@ -5,9 +5,11 @@
 //! 1. **Stream to disk.** The encoder is 652 MB. `Response::bytes()` (what
 //!    `hark-update` does for its small installer) would buffer all of it in
 //!    RAM first.
-//! 2. **Override the request timeout.** The shared client caps requests at
-//!    `hark_stt::TOTAL_TIMEOUT_MS` (15 s) because latency is the product on
-//!    the dictation path. A 670 MB download needs its own, generous bound.
+//! 2. **Limit silence, not the whole transfer.** On reqwest's blocking client
+//!    the client-level timeout applies to the wait for headers and then to
+//!    each read, so it only fires when the server goes quiet. A request-level
+//!    `.timeout()` replaces it with one deadline for the entire body, which
+//!    leaves a silent server unnoticed until then. Never set one here.
 //! 3. **Resume, don't restart.** Partial files are kept as `<name>.part` and
 //!    continued with a `Range:` request, so a cancelled or dropped download
 //!    does not throw away 600 MB of progress.
@@ -19,10 +21,6 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-
-/// Generous ceiling for one file. Not a latency bound — it exists only so a
-/// wedged connection cannot hang the download thread forever.
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Read buffer. Large enough that the syscall rate stays low on a fast link.
 const CHUNK: usize = 256 * 1024;
@@ -50,8 +48,12 @@ impl Progress {
 
 /// Fetch every missing file of `spec` into `dir`, resuming partials.
 ///
-/// Returns `Err(Cancelled)` promptly when `cancel` flips; `.part` files are
-/// left in place so the next call continues from where this one stopped.
+/// `client`'s own timeout is the stall limit: how long the server may send
+/// nothing before this returns `Err(Stalled)`.
+///
+/// Returns `Err(Cancelled)` when `cancel` flips: at once while data is
+/// arriving, and after at most the stall limit when it is not. `.part` files
+/// are left in place so the next call continues from where this one stopped.
 pub fn download(
     spec: &'static ModelSpec,
     dir: &Path,
@@ -133,7 +135,6 @@ fn fetch_one(
 
     let mut request = client
         .get(spec.url_for(file))
-        .timeout(DOWNLOAD_TIMEOUT)
         // Identity encoding: a compressed transfer makes Content-Length
         // disagree with the bytes we write, which breaks resume arithmetic.
         .header(reqwest::header::ACCEPT_ENCODING, "identity");
@@ -141,10 +142,9 @@ fn fetch_one(
         request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
     }
 
-    let response = request.send().map_err(|e| LocalSttError::Http {
-        file: file.name.to_string(),
-        detail: e.to_string(),
-    })?;
+    let response = request
+        .send()
+        .map_err(|e| transfer_error(file, cancel, e.is_timeout(), &e))?;
     let status = response.status();
     if !status.is_success() {
         return Err(LocalSttError::Http {
@@ -187,9 +187,14 @@ fn fetch_one(
             );
             return Err(LocalSttError::Cancelled);
         }
-        let n = reader.read(&mut buf).map_err(|e| LocalSttError::Http {
-            file: file.name.to_string(),
-            detail: e.to_string(),
+        let n = reader.read(&mut buf).map_err(|e| {
+            // reqwest hands its own error to `Read` inside an `io::Error`
+            // whose kind is `Other`, so the timeout is only visible inside.
+            let timed_out = e
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<reqwest::Error>())
+                .is_some_and(reqwest::Error::is_timeout);
+            transfer_error(file, cancel, timed_out, &e)
         })?;
         if n == 0 {
             break;
@@ -225,6 +230,29 @@ fn fetch_one(
         current_file: file.name,
     });
     Ok(())
+}
+
+/// Classify a failed send or read. Cancel wins: the flag cannot interrupt a
+/// blocked call, so a cancelled stall surfaces here as a timeout, and
+/// reporting that would show the user's own cancel as a failure.
+fn transfer_error(
+    file: &ModelFile,
+    cancel: &AtomicBool,
+    timed_out: bool,
+    error: &dyn std::error::Error,
+) -> LocalSttError {
+    if cancel.load(Ordering::Relaxed) {
+        log::info!("model download cancelled while waiting for {}", file.name);
+        return LocalSttError::Cancelled;
+    }
+    if timed_out {
+        log::warn!("model download stalled on {}", file.name);
+        return LocalSttError::Stalled;
+    }
+    LocalSttError::Http {
+        file: file.name.to_string(),
+        detail: error.to_string(),
+    }
 }
 
 /// Hash a completed `.part` against its pinned SHA-512 digest. Streams the
@@ -279,6 +307,9 @@ pub fn remove(dir: &Path) -> Result<(), LocalSttError> {
         source,
     })
 }
+
+#[cfg(test)]
+mod stall_tests;
 
 #[cfg(test)]
 mod tests {

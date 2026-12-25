@@ -585,3 +585,44 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 
 - Updated the release job table and CI runner notes in `operations/RELEASE_AND_PACKAGING.md`.
 - `npm run check:claude` and `npm run check:docs` passed. Both workflow files passed actionlint with the Mini and Ubuntu 26.04 labels declared.
+
+## Model download stalls (0.74.26, 2026-12-24)
+
+- The builder's Linux tree passed 28 hark-local-stt and 281 hark-app tests and strict Clippy. The 30-second stall was measured against a loopback server.
+
+## Prepared inserts for meeting transcript replacement (0.74.32, 2026-12-24)
+
+- Updated the Data Storage and Meetings pages to describe prepared statement reuse and empty replacement behavior. The documentation guard passed against baseline `784272c`.
+- All 25 meeting and speaker tests passed. A temporary encrypted, file-backed fixture also verified rollback after an insert failure, isolation between meetings, and an empty replacement when preparing an insert would fail.
+
+## Dictation cache refresh during meetings (0.74.36, 2026-12-24)
+
+- Updated Data Storage, Architecture, Desktop UI, and Release and Packaging for the cache change and its test-only SQLite dependency.
+- `npm run check:claude` and `npm run check:docs` passed. The documentation guard checked 17 mapped pages with no drift.
+- The headless regression used a temporary encrypted store and observed zero Home or Insights read commands after a meeting segment. Both caches updated after a saved dictation.
+
+## Dictation connection warm-up (0.74.37, 2026-12-24)
+
+- The builder's Linux tree passed the hark-app, hark-pipeline, hark-stt and hark-voice suites and Rust 1.101 Clippy. Startup timings came from a local mock provider.
+
+## Linux tray shutdown (0.74.38, 2026-12-24)
+
+- On the builder's Linux tree, 282 hark-app tests and Rust 1.101 Clippy passed. A private X11/D-Bus harness exercised the tray module.
+
+## Meeting notes presence in summaries (0.74.39, 2026-12-24)
+
+- Updated the schema section of `core/DATA_STORAGE.md` and the storage section of `features/MEETINGS.md`. Existing AUTOGEN markers and the global baseline `784272c` are preserved.
+- `npm run check:claude` and `npm run check:docs` passed. The docs guard checked 17 mapped pages and found zero drift.
+
+## Gemini dictation HTTP warm-up (0.74.40, 2026-12-24)
+
+- On Linux, the eight focused warm-up tests passed. Loopback measured one fewer Gemini speech GET with no HTTP cleanup and with separate HTTP cleanup. Shared-base cleanup and OpenAI Live REST fallback each sent one GET. The workspace passed 1,639 tests with one real-model test ignored. Formatting, strict Clippy and both documentation guards passed.
+
+## Hidden window repaints (0.74.41, 2026-12-24)
+
+- The builder's Linux tree passed 289 hark-app tests and strict Clippy. Visibility and repaint measurements came from an X11 harness. The owner reported that the native Windows smoke test passed on Dolor using the cloud-only development build at `b530f2a`.
+
+## Settings microphone meter in the tray (0.74.42, 2026-12-24)
+
+- Updated the mapped Desktop UI Settings section and preserved its AUTOGEN markers. Both npm guards, formatting, and strict Linux all-targets Clippy pass. The workspace suite passed 1,635 tests, with 1 ignored.
+- A headless egui regression test observes the meter's 50 ms request with unknown window state, a pause on close to tray, and a return to 50 ms when shown. It also covers a focused window after a tray close. The X11 pass-rate measurements came from a stand-in harness with the overlay fix from PR #44.

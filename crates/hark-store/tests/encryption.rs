@@ -220,6 +220,28 @@ fn ciphertext_tampering_and_column_swapping_are_detected() {
 }
 
 #[test]
+fn corrupt_meeting_notes_are_present_in_the_list_and_rejected_in_detail() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("hark.db");
+    let mut store = Store::open_encrypted(&db_path, &ring()).unwrap();
+    store.create_meeting(&meeting("m1", 1_000)).unwrap();
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+
+    conn.execute(
+        "UPDATE meetings SET notes_json = 'hark:enc:v1:invalid' WHERE id = 'm1'",
+        [],
+    )
+    .unwrap();
+    assert!(store.meetings(None).unwrap()[0].has_notes);
+    assert!(matches!(store.meeting("m1"), Err(StoreError::Crypto(_))));
+
+    conn.execute("UPDATE meetings SET notes_json = X'FF' WHERE id = 'm1'", [])
+        .unwrap();
+    assert!(store.meetings(None).unwrap()[0].has_notes);
+    assert!(matches!(store.meeting("m1"), Err(StoreError::Db(_))));
+}
+
+#[test]
 fn dual_read_key_rotation_re_encrypts_rows_under_new_primary_key() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("hark.db");

@@ -65,6 +65,16 @@ check on every file, including `tokens.txt` ([download.rs](../../crates/hark-loc
 prevents upstream `main` weight changes from breaking fresh downloads while
 matching existing users' 2026-07-21 baseline weights byte for byte.
 
+A server that stays connected but sends nothing for 30 s ends the download with
+"The server stopped responding", and the partial file is kept, so one click on
+**Resume download** continues it
+([model_download.rs:17-20](../../crates/hark-app/src/model_download.rs#L17-L20)).
+There is no limit on the whole transfer, so a slow link can take as long as it
+needs. Cancel is immediate while data is arriving. During a silence it takes
+effect when the 30 s run out, because the worker cannot see the flag while it
+waits for the network; the result is still reported as cancelled, not as a
+failure ([download.rs:235-257](../../crates/hark-local-stt/src/download.rs#L235-L257)).
+
 `greedy_search` is not a tuning choice ([engine.rs:83](../../crates/hark-local-stt/src/engine.rs#L83)). `modified_beam_search` with hotwords is
 the open [sherpa-onnx #3267](https://github.com/k2-fsa/sherpa-onnx/issues/3267)
 hallucination bug; Hark never needs it because the spellbook's phonetic
@@ -91,17 +101,16 @@ weights are actually on disk**, the pipeline holds every cloud request to
 the clip is
 ([hark-config/src/local.rs:69](../../crates/hark-config/src/local.rs#L69),
 [:106-108](../../crates/hark-config/src/local.rs#L106-L108),
-[hark-pipeline/src/lib.rs:248-273](../../crates/hark-pipeline/src/lib.rs#L248-L273)).
+[hark-pipeline/src/plan.rs:198-222](../../crates/hark-pipeline/src/plan.rs#L198-L222)).
 
-The leash is applied in two places that must agree. The HTTP client is built
-with `client_with_timeout(leash)`, and the adapter with
-`build_with_total_timeout(…, leash)`. The second is the one that decides: each
-batch adapter sets a timeout on the request itself, which replaces the
-client's, so a short client alone would be stretched back out to the
-clip-length bound
-([hark-stt/src/lib.rs:165-176](../../crates/hark-stt/src/lib.rs#L165-L176),
-[:251-262](../../crates/hark-stt/src/lib.rs#L251-L262)). With no model
-downloaded, nothing changes and the clip-length bound applies.
+The leash is set on each request: the adapter is built with
+`build_with_total_timeout(…, leash)`, and a request's own timeout replaces the
+client's
+([hark-stt/src/lib.rs:165-177](../../crates/hark-stt/src/lib.rs#L165-L177)).
+The adapter can therefore use the same shared HTTP client as everything else,
+which is what lets a Backup-mode dictation reuse the connection the warm-up
+opened. With no model downloaded, nothing changes and the clip-length bound
+applies.
 
 ## Residency
 
@@ -111,14 +120,15 @@ would dominate release-to-inject latency, which is the product.
 **It is loaded when the pipeline starts, not on first use.** In Backup
 (`fallback`) and Primary mode with the model on disk, the worker asks a
 short-lived helper thread, `hark-local-preload`, to read the model in as soon as
-it starts, and goes on to pre-warm the network connection without waiting for
-it. The first dictation in Primary, or the first rescue in Backup, then finds
-the engine already loaded and skips the cold load, which the code puts at about
-1.2 s. Off never loads anything, and a model that is not downloaded has nothing
-to load
+it starts. Any HTTP warm-up runs on a separate `hark-prewarm` thread. The
+worker waits for neither helper, so a key pressed meanwhile starts
+recording at once. The first dictation in Primary, or the first rescue in
+Backup, then finds the engine already loaded and skips the cold load, which the
+code puts at about 1.2 s. Off never loads anything, and a model that is not
+downloaded has nothing to load
 ([local.rs:17-23](../../crates/hark-pipeline/src/local.rs#L17-L23),
 [local.rs:150-166](../../crates/hark-pipeline/src/local.rs#L150-L166),
-[worker.rs:126-132](../../crates/hark-pipeline/src/worker.rs#L126-L132)).
+[worker.rs:132-153](../../crates/hark-pipeline/src/worker.rs#L132-L153)).
 
 The slot that holds the engine has three states: empty, loading, and loaded. A
 dictation that needs the engine while the preload is still running waits for it
@@ -188,7 +198,7 @@ section says so plainly instead of offering a toggle that cannot work
 ```
 hark-local-stt/
   model.rs     ModelSpec, pinned commit URL + file sizes + mandatory sha512, on-disk status
-  download.rs  streaming resumable download, progress, cancel, verify
+  download.rs  streaming resumable download, progress, cancel, stall limit, verify
   engine.rs    LocalEngine (behind `engine`): sherpa-onnx offline transducer
 hark-pipeline/
   local.rs           LocalPlan (resident engine, preloaded at start) + the cloud/local policy
@@ -212,12 +222,15 @@ with a stand-in instead of the real model
 - **Never `.bytes()` a model file.** `hark-update` buffers its small installer
   that way; doing the same to a 652 MB encoder is a 652 MB RAM spike. The
   downloader streams to disk.
-- **The shared HTTP client's 15 s timeout must be overridden per download
-  request**, or every model download dies at 15 seconds.
-- **`Accept-Encoding: identity` on download requests** ([download.rs:139](../../crates/hark-local-stt/src/download.rs#L139)). A compressed transfer
+- **Never put a request-level `.timeout()` on a model download.** On reqwest's
+  blocking client the client-level timeout covers the wait for headers and then
+  each read, so it is a limit on silence. A request-level timeout replaces it
+  with one deadline for the whole body. A 2 h deadline here used to let a silent
+  server block Cancel for up to 2 hours ([download.rs:8-12](../../crates/hark-local-stt/src/download.rs#L8-L12)).
+- **`Accept-Encoding: identity` on download requests** ([download.rs:140](../../crates/hark-local-stt/src/download.rs#L140)). A compressed transfer
   makes `Content-Length` disagree with the bytes written, which silently breaks
   resume arithmetic.
-- **A `200` response to a `Range` request means the server ignored it** ([download.rs:155-161](../../crates/hark-local-stt/src/download.rs#L155-L161)). Append
+- **A `200` response to a `Range` request means the server ignored it** ([download.rs:155-163](../../crates/hark-local-stt/src/download.rs#L155-L163)). Append
   in that case and you corrupt the file; the downloader restarts from zero.
 - **`.part` suffixes must be additive, not `with_extension`.** `with_extension`
   would turn `encoder.int8.onnx` into `encoder.int8.part` and collide across

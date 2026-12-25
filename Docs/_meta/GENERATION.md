@@ -1,19 +1,53 @@
 # Generation Metadata
 
-## CI and live-drain tests (0.74.32, 2026-12-24)
+## Test purge and CI (0.74.46, 2026-12-24)
 
-- Reviewed the follow-up over `e34ed00`. Rust and coverage jobs start alongside the wiring and formatting jobs, and all Rust cache writers are restricted to `main`. The two live-drain regression tests now run with I/O enabled and the timer disabled.
-- Updated Release and Packaging and Transcription. The global baseline remains `784272c`.
+- Reviewed the test and CI changes against `277ecbc`. Removed 59 tests and trimmed or merged 44, and made the streaming drain tests independent of the timer driver.
+- Updated Release and Packaging for parallel checks and cache writes on `main`. The feature pages flag regression tests to keep. The global baseline remains `784272c`.
+
+## Settings microphone meter in the tray (0.74.42, 2026-12-24)
+
+- Reviewed the working tree over `b6216d7` for the Settings meter and root close-to-tray visibility. Mapped both source files to the Desktop UI Settings section and documented the 50 ms refresh, pause on hide, and resume behavior. The global baseline remains `784272c`.
+
+## Hidden window repaints (0.74.41, 2026-12-24)
+
+- Reviewed the working tree over `4d2721d`. Updated the overlay and idle repaint behavior in the architecture, configuration, storage, desktop and meetings pages. The global baseline remains `784272c`.
+
+## Gemini dictation HTTP warm-up (0.74.40, 2026-12-24)
+
+- Reviewed the working tree over `67d1389`. Updated the architecture, glossary and feature pages for the startup rule that follows the finished-clip and cleanup routes. The global baseline remains `784272c`.
+
+## Meeting notes presence in summaries (0.74.39, 2026-12-24)
+
+- Reviewed the working tree over `ee38eca` and the four summary projections in `crates/hark-store/src/meetings.rs`.
+- Updated the mapped pages `core/DATA_STORAGE.md` and `features/MEETINGS.md`. The global baseline remains `784272c`.
+
+## Linux tray shutdown (0.74.38, 2026-12-24)
+
+- Reviewed the working tree over `29a3084`. Documented the tray shutdown order in `features/DESKTOP_UI.md`. The global baseline remains `784272c`.
+
+## Dictation connection warm-up (0.74.37, 2026-12-24)
+
+- Reviewed the working tree over `1690b70`. Updated the architecture and feature pages for non-blocking warm-up and shared connection pooling in Backup mode. The global baseline remains `784272c`.
+
+## Dictation cache refresh during meetings (0.74.36, 2026-12-24)
+
+- Reviewed the working tree over `6194829` and updated the affected sections in `core/DATA_STORAGE.md`, `core/ARCHITECTURE.md`, `features/DESKTOP_UI.md`, and `operations/RELEASE_AND_PACKAGING.md`.
+- The global baseline remains `784272c`.
+
+## Prepared inserts for meeting transcript replacement (0.74.32, 2026-12-24)
+
+- Reviewed `hark-store/src/meetings.rs` over `6e85e51` for statement scope, empty replacements and transaction order.
+- Updated `core/DATA_STORAGE.md` and `features/MEETINGS.md`. The global baseline remains `784272c`.
+
+## Model download stalls (0.74.26, 2026-12-24)
+
+- Reviewed the working tree over `ff3f72f`. Updated `features/ON_DEVICE_STT.md` for stalled downloads, cancellation and resume. The global baseline remains `784272c`.
 
 ## Silent windows skipped in the Gemini final pass (0.74.23, 2026-12-24)
 
 - Reviewed the working tree over `720cb6b`: `gemini_final.rs` and `silence.rs` in `hark-pipeline/src/meeting`.
 - Updated the Gemini Files section of `features/MEETINGS.md`. The global baseline remains `784272c`.
-
-## Test purge (0.74.22, 2026-12-24)
-
-- Reviewed the working tree over `1bac155`: 59 tests deleted and 44 trimmed or merged across the workspace, and time limits loosened or rewritten in tests that failed on a loaded machine. No product code changed. `Cargo.toml` gained a dev-profile block that optimises the audio libraries for tests.
-- `GETTING_STARTED.md` and `RELEASE_AND_PACKAGING.md` describe that block. The 15 other mapped pages each gained a *Regression tests to keep* list (`OVERVIEW.md` and `GLOSSARY.md` explain it). `ON_DEVICE_STT.md` no longer cites a deleted test, and line citations into `tokenize.rs` and `gemini_live/session_tests.rs` moved with the code. AUTOGEN markers are preserved. The global baseline remains `784272c`.
 
 ## Deepgram meeting price with Spellbook terms (0.74.14, 2026-12-24)
 

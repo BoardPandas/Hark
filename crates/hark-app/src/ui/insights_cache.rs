@@ -44,7 +44,7 @@ impl InsightsCache {
         // Local midnight respects DST; this schedules one wake, not a polling loop.
         ctx.request_repaint_after(until_next_day(now, &self.tz));
         let key = Key {
-            generation: storage.generation(),
+            generation: storage.dictation_generation(),
             days,
             date: now.to_zoned_datetime(self.tz.clone()).date(),
             analyze_text,
