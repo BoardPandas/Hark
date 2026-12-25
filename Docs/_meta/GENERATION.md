@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Prepared inserts for meeting transcript replacement (0.74.32, 2026-12-24)
+
+- Reviewed `hark-store/src/meetings.rs` over `6e85e51` for statement scope, empty replacements and transaction order.
+- Updated `core/DATA_STORAGE.md` and `features/MEETINGS.md`. The global baseline remains `784272c`.
+
 ## Model download stalls (0.74.26, 2026-12-24)
 
 - Reviewed the working tree over `ff3f72f`. Updated `features/ON_DEVICE_STT.md` for stalled downloads, cancellation and resume. The global baseline remains `784272c`.
