@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.42] - 2026-12-24
+
+### Fixed
+
+- The microphone level meter in Settings pauses when Hark closes to the tray and resumes when you reopen the window.
+
 ## [0.74.41] - 2026-12-24
 
 ### Fixed

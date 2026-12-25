@@ -1,5 +1,9 @@
 # Generation Metadata
 
+## Settings microphone meter in the tray (0.74.42, 2026-12-24)
+
+- Reviewed the working tree over `b6216d7` for the Settings meter and root close-to-tray visibility. Mapped both source files to the Desktop UI Settings section and documented the 50 ms refresh, pause on hide, and resume behavior. The global baseline remains `784272c`.
+
 ## Hidden window repaints (0.74.41, 2026-12-24)
 
 - Reviewed the working tree over `4d2721d`. Updated the overlay and idle repaint behavior in the architecture, configuration, storage, desktop and meetings pages. The global baseline remains `784272c`.

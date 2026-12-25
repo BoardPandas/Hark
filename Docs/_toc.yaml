@@ -1070,6 +1070,8 @@ pages:
           - "crates/hark-app/src/ui/selectable.rs"
           - "crates/hark-app/src/ui/stats.rs"
           - "crates/hark-app/src/ui/settings/mod.rs"
+          - "crates/hark-app/src/ui/settings/form.rs"
+          - "crates/hark-app/src/window_behavior.rs"
         diagrams_needed: false
         diagram_types: []
       - id: hark_12_desktop_ui_theme
