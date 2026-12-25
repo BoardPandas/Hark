@@ -43,6 +43,28 @@ Updates now download this installer and run it (`hark-update`).
 `workflow_dispatch` (Actions tab, "Release") is a manual fallback: it takes an
 existing tag and does the same build-sign-publish.
 
+## Faster runners (optional)
+
+Four repository variables (Settings > Secrets and variables > Actions >
+Variables) move the jobs that compile onto faster machines. All are unset by
+default, which means GitHub's standard runners. Deleting one switches back on the
+next run.
+
+| Variable | Jobs | Suggested value |
+|---|---|---|
+| `CI_WINDOWS_RUNNER` | CI's Windows legs (`rust`, `windows-clippy`), `windows-check`, `windows-clippy` | `blacksmith-8vcpu-windows-2025` |
+| `CI_LINUX_RUNNER` | CI's Linux leg, `coverage`, `linux-check` | `blacksmith-8vcpu-ubuntu-2604` |
+| `RELEASE_WINDOWS_RUNNER` | `windows-build` | `blacksmith-16vcpu-windows-2025` |
+| `RELEASE_LINUX_RUNNER` | `linux-build`, `arch-build` | `blacksmith-16vcpu-ubuntu-2404` (must be 24.04; the job checks) |
+
+Before setting one, make sure something answers to the label. For Blacksmith, an
+organization admin installs its GitHub App and gives it this repository. A label
+no runner answers to leaves the job queued. It does not fail.
+
+The two `RELEASE_*` variables decide which machine compiles the binaries that
+ship. Signing, notarization and publishing never use these variables: `windows`,
+`macos`, `linux`, `arch` and `release` keep their own runners.
+
 ## Required GitHub Actions secrets
 
 Synced from Doppler into the repo's Actions secrets. The workflow reads these

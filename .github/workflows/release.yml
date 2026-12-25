@@ -86,6 +86,13 @@ on:
 # and the four publish jobs, none of which runs cargo. A job that compiles code
 # never holds a token able to publish.
 #
+# RUNNERS. The check jobs follow ci.yml's CI_WINDOWS_RUNNER and CI_LINUX_RUNNER
+# variables; the build jobs have their own, RELEASE_WINDOWS_RUNNER and
+# RELEASE_LINUX_RUNNER, because what they compile is what ships. All four are
+# unset by default. The jobs that sign or publish take no variable: the signing
+# identities and write tokens stay on GitHub's machines (or UTHER's signing
+# account).
+#
 # EVERY `uses:` IN THIS WORKFLOW IS PINNED BY COMMIT SHA. The publish jobs hold
 # that write token and the signing identities, so a floating tag or branch ref
 # would let an upstream retag run arbitrary code with the power to sign and
@@ -264,7 +271,7 @@ jobs:
     runs-on: >-
       ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
           (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || 'windows-latest' }}
+          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || vars.CI_WINDOWS_RUNNER || 'windows-latest' }}
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -339,7 +346,7 @@ jobs:
     runs-on: >-
       ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
           (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || 'windows-latest' }}
+          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || vars.CI_WINDOWS_RUNNER || 'windows-latest' }}
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -380,7 +387,7 @@ jobs:
     runs-on: >-
       ${{ github.run_attempt != '1' && vars[format('BP_WINDOWS_{0}_{1}', github.run_id, github.run_attempt)] == '1' &&
           (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
-          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || 'windows-latest' }}
+          && fromJSON('["self-hosted","Windows","X64","boardpandas-uther"]') || vars.RELEASE_WINDOWS_RUNNER || 'windows-latest' }}
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -753,7 +760,7 @@ jobs:
   linux-check:
     name: Linux checks (fmt, clippy, test)
     needs: version
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.CI_LINUX_RUNNER || 'ubuntu-26.04' }}
     steps:
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -834,15 +841,23 @@ jobs:
   # on ubuntu-26.04. Building on 26.04 would raise the floor past Ubuntu 24.04
   # LTS and Debian 13, and `ubuntu-latest` moves to 26.04 in November 2026, so
   # leaving this on `-latest` would raise it silently. Moving the floor is a
-  # product decision: change LINUX.md and this label together.
+  # product decision: change LINUX.md and this label together. RELEASE_LINUX_RUNNER
+  # can name a faster machine, and the first step fails the job unless that machine
+  # is Ubuntu 24.04 too.
   #
   # Builds AND packages here, uncached, because cargo-deb and cargo-generate-rpm
   # read target/release directly; only the finished packages leave the job.
   linux-build:
     name: Linux build (binary, deb, rpm, tarball)
     needs: version
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'ubuntu-24.04' }}
     steps:
+      - name: Check the glibc floor (Ubuntu 24.04)
+        run: |
+          . /etc/os-release
+          [ "$ID-$VERSION_ID" = ubuntu-24.04 ] \
+            || { echo "::error::linux-build must run on Ubuntu 24.04, not $ID $VERSION_ID: its glibc is the floor for every Linux package"; exit 1; }
+
       - name: Check out the tagged commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1134,7 +1149,8 @@ jobs:
   arch-build:
     name: Arch build (pkg.tar.zst)
     needs: version
-    runs-on: ubuntu-26.04
+    # The build happens inside the container, so the host's Ubuntu version is moot.
+    runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'ubuntu-26.04' }}
     # Digest-pinned for the same reason every `uses:` here is SHA-pinned:
     # `archlinux:base-devel` is a mutable tag rebuilt every few days, and this
     # job builds a package users install. A stale digest costs nothing but

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.58] - 2026-12-24
+
+### Added
+
+- Four repository settings can move CI and release builds onto faster machines. They are off by default. The app is the same as 0.74.57.
+
 ## [0.74.57] - 2026-12-24
 
 ### Changed
