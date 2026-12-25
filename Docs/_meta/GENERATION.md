@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Dictation cache refresh during meetings (0.74.36, 2026-12-24)
+
+- Reviewed the working tree over `6194829` and updated the affected sections in `core/DATA_STORAGE.md`, `core/ARCHITECTURE.md`, `features/DESKTOP_UI.md`, and `operations/RELEASE_AND_PACKAGING.md`.
+- The global baseline remains `784272c`.
+
 ## Prepared inserts for meeting transcript replacement (0.74.32, 2026-12-24)
 
 - Reviewed `hark-store/src/meetings.rs` over `6e85e51` for statement scope, empty replacements and transaction order.

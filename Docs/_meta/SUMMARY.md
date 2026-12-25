@@ -589,3 +589,9 @@ The AI review workflows for 0.50.5 through 0.53.0 skipped their review because
 
 - Updated the Data Storage and Meetings pages to describe prepared statement reuse and empty replacement behavior. The documentation guard passed against baseline `784272c`.
 - All 25 meeting and speaker tests passed. A temporary encrypted, file-backed fixture also verified rollback after an insert failure, isolation between meetings, and an empty replacement when preparing an insert would fail.
+
+## Dictation cache refresh during meetings (0.74.36, 2026-12-24)
+
+- Updated Data Storage, Architecture, Desktop UI, and Release and Packaging for the cache change and its test-only SQLite dependency.
+- `npm run check:claude` and `npm run check:docs` passed. The documentation guard checked 17 mapped pages with no drift.
+- The headless regression used a temporary encrypted store and observed zero Home or Insights read commands after a meeting segment. Both caches updated after a saved dictation.

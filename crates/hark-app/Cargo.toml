@@ -214,4 +214,6 @@ cc = "1"
 [dev-dependencies]
 # Well-formedness check on the Word export's XML parts.
 quick-xml = "0.43"
+# Inject a prune failure after an encrypted record has committed.
+rusqlite = "0.44.0"
 tempfile = "3"
