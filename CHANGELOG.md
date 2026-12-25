@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.65] - 2026-12-25
+
+### Fixed
+
+- The Invocations page stays responsive with hundreds of invocations. Checking for triggers that cannot fire took longer and longer as the list grew, enough to make scrolling stutter from about 200 entries. With fewer than about 50 you will not notice a difference.
+
 ## [0.74.64] - 2026-12-25
 
 ### Changed

@@ -10,6 +10,8 @@ use egui::TextStyle;
 
 struct InvocationEntries<'a> {
     entries: &'a [Invocation],
+    /// Why each entry cannot fire, by index; `estimate` and `paint` share it.
+    reasons: Vec<Option<&'static str>>,
     /// Applied after the book is drawn, as the list does.
     edit: Option<usize>,
     delete: Option<usize>,
@@ -30,6 +32,7 @@ impl InvocationsPage {
         }
         let mut pages = InvocationEntries {
             entries: &invocations.entries,
+            reasons: skip::skip_reasons(&invocations.entries),
             edit: None,
             delete: None,
         };
@@ -67,7 +70,7 @@ impl Entries for InvocationEntries<'_> {
             width,
         );
         height += theme::GAP + body.size().y;
-        if skip_reason(self.entries, index).is_some() {
+        if self.reasons[index].is_some() {
             height += theme::GAP + small;
         }
         height + theme::GAP + theme::CONTROL_HEIGHT
@@ -89,8 +92,8 @@ impl Entries for InvocationEntries<'_> {
         // Written out in full, line breaks kept: the book is where the text
         // an invocation types can be read, not just previewed.
         ui.add(egui::Label::new(RichText::new(&entry.expansion)).wrap());
-        if let Some(reason) = skip_reason(self.entries, index) {
-            reason_line(ui, theme::warning(ui.visuals()), &reason);
+        if let Some(reason) = self.reasons[index] {
+            reason_line(ui, theme::warning(ui.visuals()), reason);
         }
         ui.horizontal(|ui| {
             if widgets::icon_button(ui, theme::icons::PENCIL_SIMPLE, "Edit").clicked() {

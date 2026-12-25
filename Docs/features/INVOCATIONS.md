@@ -139,7 +139,7 @@ Sources: [invocations.rs:14-63](../../crates/hark-config/src/invocations.rs#L14-
 <!-- BEGIN:AUTOGEN hark_08b_invocations_ui -->
 ## The Invocations Page
 
-The list shows each trigger, scope and a single-line preview. The shared preview formatter flattens whitespace and truncates at a character boundary. A warning identifies a skipped rule or alternate, including a later duplicate ([mod.rs:113-183](../../crates/hark-app/src/ui/invocations/mod.rs#L113-L183), [format.rs:8-15](../../crates/hark-app/src/ui/format.rs#L8-L15), [mod.rs:267-323](../../crates/hark-app/src/ui/invocations/mod.rs#L267-L323)).
+The list shows each trigger, scope and a single-line preview. The shared preview formatter flattens whitespace and truncates at a character boundary. Both the list and book views compute every row's won't-fire warning once per frame in a single pass with `skip::skip_reasons` ([mod.rs](../../crates/hark-app/src/ui/invocations/mod.rs), [book.rs](../../crates/hark-app/src/ui/invocations/book.rs), [skip.rs](../../crates/hark-app/src/ui/invocations/skip.rs), [format.rs:8-15](../../crates/hark-app/src/ui/format.rs#L8-L15)).
 
 1. Set **When I say** and any alternate phrases. The editor uses the matcher's word count and normalized phrase to catch collisions. “Access-granted” and “access granted!” are the same two-word trigger ([aliases.rs:79-160](../../crates/hark-app/src/ui/invocations/aliases.rs#L79-L160), [expander.rs:293-309](../../crates/hark-spellbook/src/expander.rs#L293-L309)).
 2. Choose the scope under **Fire when** and enter the expansion in **Type this**. The six-row editor keeps line breaks ([editor.rs:179-225](../../crates/hark-app/src/ui/invocations/editor.rs#L179-L225)).
