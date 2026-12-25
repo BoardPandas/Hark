@@ -173,15 +173,16 @@ jobs:
         with:
           toolchain: stable
 
-      # Caches ~/.cargo/bin too, so cargo-audit is compiled once and restored
-      # afterwards rather than rebuilt on every run.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # A prebuilt binary, not `cargo install`: compiling cargo-audit took up to
+      # four minutes whenever its cache was evicted, and the cache cost 150 MB
+      # for every branch. The action checks each download against a sha256 in its
+      # own manifest, so the SHA pin fixes both the version and the bytes;
+      # Dependabot moves it weekly. `fallback: none` makes a missing binary fail
+      # here instead of quietly compiling from source.
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          key: audit
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+          tool: cargo-audit
+          fallback: none
 
       # Reads .cargo/audit.toml for the ignore list. Exits non-zero on any
       # unignored vulnerability; the `unmaintained`/`unsound` notices stay
@@ -218,18 +219,15 @@ jobs:
         with:
           toolchain: stable
 
-      # Caches ~/.cargo/bin too, so cargo-deny is compiled once and restored.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: deny
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
       # Pinned, unlike cargo-audit: deny.toml's schema is cargo-deny's own and
       # has changed between releases, so an unrelated upstream release must not
       # be able to turn this job red. 0.22.3 is the version deny.toml was last
-      # verified against; bump it on purpose.
-      - name: Install cargo-deny
-        run: cargo install cargo-deny --version 0.22.3 --locked
+      # verified against; bump it on purpose. Prebuilt for the reason given in
+      # the `audit` job.
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-deny@0.22.3
+          fallback: none
 
       # Reads deny.toml. `bans` only warns on duplicate crate versions for now
       # (see deny.toml), so the log is long but the job is green; only a license
@@ -266,8 +264,7 @@ jobs:
 
       # Its own cache key: an instrumented build is a different set of artifacts
       # from the `rust` job's, and sharing rust-checks would bloat that cache
-      # and evict the entries release.yml's check jobs restore. Also caches
-      # ~/.cargo/bin, so cargo-llvm-cov is compiled once.
+      # and evict the entries release.yml's check jobs restore.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: coverage
@@ -302,10 +299,13 @@ jobs:
           path: target/sherpa-onnx-prebuilt/*/lib
           key: sherpa-onnx-${{ runner.os }}-${{ runner.arch }}-${{ steps.sherpa.outputs.version }}
 
-      # Unpinned, like cargo-audit: cargo-llvm-cov must track the stable
-      # toolchain's LLVM, so freezing it would break the job on a Rust release.
-      - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov --locked
+      # Prebuilt, for the reason given in the `audit` job. No version named:
+      # cargo-llvm-cov must keep up with the stable toolchain's LLVM, so it
+      # follows the action pin that Dependabot moves weekly.
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-llvm-cov
+          fallback: none
 
       # --no-report: run the suite once and keep the raw profile data, then
       # render each output from it with `report`. Running `cargo llvm-cov` twice
