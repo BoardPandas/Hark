@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Meeting notes presence in summaries (0.74.39, 2026-12-24)
+
+- Reviewed the working tree over `ee38eca` and the four summary projections in `crates/hark-store/src/meetings.rs`.
+- Updated the mapped pages `core/DATA_STORAGE.md` and `features/MEETINGS.md`. The global baseline remains `784272c`.
+
 ## Linux tray shutdown (0.74.38, 2026-12-24)
 
 - Reviewed the working tree over `29a3084`. Documented the tray shutdown order in `features/DESKTOP_UI.md`. The global baseline remains `784272c`.
