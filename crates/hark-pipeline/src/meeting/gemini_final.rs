@@ -21,12 +21,44 @@ pub(super) fn run(
         .map_err(|_| "Cannot read meeting audio.".to_string())?;
     let corrector = hark_spellbook::Corrector::new(&settings.spellbook.corrector_entries());
     let keyterms = settings.spellbook.terms();
+    let mut segments = transcribe_windows(
+        chunks,
+        &corrector,
+        |wav, channel, offset_ms, duration_ms| {
+            api.transcribe(wav, channel, offset_ms, duration_ms, &keyterms)
+        },
+    )?;
+    if segments.is_empty() {
+        return Err("Gemini returned no transcript; the previous transcript was kept.".into());
+    }
+    segments.sort_by_key(|s| (s.start_ms, s.channel));
+    Ok(segments)
+}
+
+/// Send every window through `transcribe` (WAV, channel, offset ms, duration
+/// ms), the one paid call. A parameter so tests can count calls without a
+/// provider.
+fn transcribe_windows<I, F>(
+    chunks: I,
+    corrector: &hark_spellbook::Corrector,
+    mut transcribe: F,
+) -> Result<Vec<LiveSegment>, String>
+where
+    I: IntoIterator<Item = Result<(Vec<i16>, Vec<i16>), hark_audio::EncodeError>>,
+    F: FnMut(Vec<u8>, u8, u64, u64) -> Result<Vec<FinalSegment>, String>,
+{
     let mut segments = Vec::new();
     visit_windows(chunks, |channel, offset_ms, samples| {
+        if super::silence::window_is_silent(samples) {
+            log::debug!(
+                "Gemini final pass: skipped a silent window (channel {channel}, {offset_ms} ms)"
+            );
+            return Ok(());
+        }
         let duration_ms = (samples.len() as u64 * 1000).div_ceil(16_000);
         let floats: Vec<f32> = samples.iter().map(|s| *s as f32 / 32768.0).collect();
         let wav = hark_stt::wav::encode_wav_16k_mono(&floats);
-        let window = api.transcribe(wav, channel, offset_ms, duration_ms, &keyterms)?;
+        let window = transcribe(wav, channel, offset_ms, duration_ms)?;
         check_coverage(samples, offset_ms, &window)?;
         segments.extend(window.into_iter().map(|s| LiveSegment {
             channel: s.channel,
@@ -37,10 +69,6 @@ pub(super) fn run(
         }));
         Ok(())
     })?;
-    if segments.is_empty() {
-        return Err("Gemini returned no transcript; the previous transcript was kept.".into());
-    }
-    segments.sort_by_key(|s| (s.start_ms, s.channel));
     Ok(segments)
 }
 
@@ -201,5 +229,116 @@ mod tests {
             },
         ];
         assert!(check_coverage(&audio, 0, &bookends).is_err());
+    }
+
+    type Chunk = Result<(Vec<i16>, Vec<i16>), hark_audio::EncodeError>;
+
+    /// One provider call: channel, offset ms, duration ms, WAV bytes.
+    type Call = (u8, u64, u64, usize);
+
+    /// A square wave at `amplitude` LSB, so its RMS is `amplitude`.
+    fn tone(amplitude: i16, len: usize) -> Vec<i16> {
+        (0..len)
+            .map(|i| if i % 2 == 0 { amplitude } else { -amplitude })
+            .collect()
+    }
+
+    /// Run the pass against a counting stand-in for Gemini. It returns nothing
+    /// for a track that never passes 1 LSB and otherwise two speakers covering
+    /// the window, labelled by the real `parse_window`.
+    fn counted_pass(chunks: Vec<Chunk>) -> (Vec<Call>, Vec<LiveSegment>) {
+        let mut calls = Vec::new();
+        let corrector = hark_spellbook::Corrector::new(&[]);
+        let segments = transcribe_windows(chunks, &corrector, |wav, channel, offset, duration| {
+            calls.push((channel, offset, duration, wav.len()));
+            let heard = wav[44..]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .any(|b| i16::from_le_bytes(*b).unsigned_abs() > 1);
+            let (half, end) = (duration as f64 / 2000.0, duration as f64 / 1000.0);
+            let reply = if heard {
+                format!(
+                    r#"{{"complete":true,"segments":[
+                        {{"start":0,"end":{half},"speaker":0,"text":"first"}},
+                        {{"start":{half},"end":{end},"speaker":1,"text":"second"}}]}}"#
+                )
+            } else {
+                r#"{"complete":true,"segments":[]}"#.to_string()
+            };
+            hark_stt::meeting_gemini::parse_window(&reply, channel, offset, duration)
+        })
+        .unwrap();
+        (calls, segments)
+    }
+
+    const TEN_SECONDS: usize = 160_000;
+
+    #[test]
+    fn windows_with_no_sound_make_no_provider_call() {
+        // A muted mic is all zero; an idle process loopback carries 1 LSB.
+        let (calls, segments) =
+            counted_pass(vec![Ok((vec![0; TEN_SECONDS], tone(1, TEN_SECONDS)))]);
+        assert_eq!(calls, []);
+        assert!(segments.is_empty());
+    }
+
+    #[test]
+    fn quiet_speech_in_a_quiet_room_is_still_sent() {
+        // -60 dBFS speech (33 LSB) over a -75 dBFS room (6 LSB). The live gate
+        // drops this chunk, so the final pass is the only place it can appear.
+        let mut me = tone(6, TEN_SECONDS);
+        me[64_000..80_000].copy_from_slice(&tone(33, 16_000));
+        let (calls, segments) = counted_pass(vec![Ok((me, vec![0; TEN_SECONDS]))]);
+        assert_eq!(calls, [(0, 0, 10_000, 44 + TEN_SECONDS * 2)]);
+        assert_eq!(segments.len(), 2);
+    }
+
+    #[test]
+    fn one_short_burst_in_a_full_window_is_still_sent() {
+        // 100 ms at -60 dBFS in five minutes of nothing, straddling two of the
+        // 100 ms windows the level is measured over.
+        let mut them = vec![0; WINDOW_FRAMES];
+        them[2_400_800..2_402_400].copy_from_slice(&tone(33, 1_600));
+        let (calls, _) = counted_pass(vec![Ok((vec![0; WINDOW_FRAMES], them))]);
+        assert_eq!(calls, [(1, 0, WINDOW_MS, 44 + WINDOW_FRAMES * 2)]);
+    }
+
+    #[test]
+    fn a_tail_under_100_ms_is_judged_on_its_own() {
+        // 50 ms after a full silent window: sent when it has sound, else not.
+        let tail = |amplitude| {
+            let mut them = vec![0; WINDOW_FRAMES];
+            them.extend(tone(amplitude, 800));
+            counted_pass(vec![Ok((vec![0; WINDOW_FRAMES + 800], them))]).0
+        };
+        assert_eq!(tail(33), [(1, WINDOW_MS, 50, 44 + 1_600)]);
+        assert_eq!(tail(1), []);
+    }
+
+    #[test]
+    fn a_silent_channel_leaves_the_other_channels_times_and_speakers_alone() {
+        // Them: speech, a silent window, then a ten-second tail. The tail must
+        // stay "Window 3", not move up into the skipped window's number.
+        let len = WINDOW_FRAMES * 2 + TEN_SECONDS;
+        let mut them = tone(1_000, len);
+        them[WINDOW_FRAMES..WINDOW_FRAMES * 2].fill(0);
+        let (_, segments) = counted_pass(vec![Ok((vec![0; len], them))]);
+        let got: Vec<_> = segments
+            .iter()
+            .map(|s| (s.channel, s.speaker, s.start_ms, s.end_ms, s.text.as_str()))
+            .collect();
+        let speaker = |window: u32, n: u32| {
+            Some(hark_stt::meeting_gemini::WINDOW_SPEAKER_BIT | (window << 10) | n)
+        };
+        assert_eq!(
+            got,
+            [
+                (1, speaker(0, 0), 0, 150_000, "first"),
+                (1, speaker(0, 1), 150_000, 300_000, "second"),
+                (1, speaker(2, 0), 600_000, 605_000, "first"),
+                (1, speaker(2, 1), 605_000, 610_000, "second"),
+            ]
+        );
     }
 }

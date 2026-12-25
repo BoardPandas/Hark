@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.23] - 2026-12-24
+
+### Changed
+
+- The optional Gemini transcript after a call no longer uploads five-minute stretches of a track that contain no sound, such as a microphone muted on the headset itself. You no longer pay Gemini for them. Quiet speech is still sent.
+
 ## [0.74.14] - 2026-12-24
 
 ### Fixed
