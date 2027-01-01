@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.69] - 2026-12-31
+
+### Fixed
+
+- The Windows check for Hark's commit hooks passes again. Git 2.56 stopped accepting the way the test turned off the user's Git settings, so every run failed before testing anything. The app is unchanged.
+
 ## [0.74.68] - 2026-12-25
 
 ### Changed
