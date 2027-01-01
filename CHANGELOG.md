@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.71] - 2026-12-31
+
+### Changed
+
+- Updated the library that writes Word exports (`zip` 9.10.1) and the one that defines error messages (`thiserror` 2.0.24). Hark works the same as before.
+
 ## [0.74.70] - 2026-12-31
 
 ### Security
