@@ -24,12 +24,14 @@ use thiserror::Error;
 mod crypto;
 mod meetings;
 mod search;
+mod suggestions;
 mod unlock;
 pub use meetings::{
     MeetingDetail, MeetingSegment, MeetingSummary, NameSource, NewMeeting, SpeakerName,
     StoredSegment,
 };
 pub use search::EntrySearch;
+pub use suggestions::{NewSuggestion, Suggestion, SuggestionStatus, UnreadDictations};
 pub use unlock::{is_encrypted, key_fit, KeyFit};
 mod insights;
 pub use insights::{
@@ -49,6 +51,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/007_meeting_speakers.sql"),
     include_str!("../migrations/008_entries_delivered.sql"),
     include_str!("../migrations/009_encrypted_storage.sql"),
+    include_str!("../migrations/010_spellbook_suggestions.sql"),
 ];
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -333,8 +336,9 @@ impl Store {
     }
 
     /// Apply retention: delete entries strictly older than `max_age_days`
-    /// and entries beyond the newest `max_entries`. Also expires numeric
-    /// insights older than 366 days; returns the total number of rows deleted.
+    /// and entries beyond the newest `max_entries`. Also expires unanswered
+    /// Spellbook suggestions of that age and numeric insights older than 366
+    /// days; returns the total number of rows deleted.
     pub fn prune(&mut self, retention: Retention, now_ms: i64) -> Result<usize, StoreError> {
         let cutoff = now_ms - i64::from(retention.max_age_days) * 86_400_000;
         let tx = self.conn.transaction()?;
@@ -345,9 +349,15 @@ impl Store {
              SELECT id FROM entries ORDER BY ts_ms DESC, id DESC LIMIT -1 OFFSET ?1)",
             params![retention.max_entries],
         )?;
+        // An answered suggestion stays: it is what stops the same pair from
+        // being proposed again.
+        let suggestions = tx.execute(
+            "DELETE FROM spellbook_suggestions WHERE status = 'pending' AND last_ts_ms < ?1",
+            params![cutoff],
+        )?;
         let numeric = insights::prune(&tx, now_ms)?;
         tx.commit()?;
-        Ok(by_age + by_count + numeric)
+        Ok(by_age + by_count + suggestions + numeric)
     }
 
     /// One page of history, newest first. `search` filters (case-insensitive
@@ -533,9 +543,15 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// "Clear history": deletes all entries, never touches stats.
+    /// "Clear history": deletes all entries and the Spellbook suggestions drawn
+    /// from them, answered ones included (they quote the same transcripts).
+    /// Never touches stats.
     pub fn clear_entries(&mut self) -> Result<usize, StoreError> {
-        Ok(self.conn.execute("DELETE FROM entries", [])?)
+        let tx = self.conn.transaction()?;
+        let entries = tx.execute("DELETE FROM entries", [])?;
+        let suggestions = tx.execute("DELETE FROM spellbook_suggestions", [])?;
+        tx.commit()?;
+        Ok(entries + suggestions)
     }
 
     pub fn stats(&self) -> Result<Stats, StoreError> {

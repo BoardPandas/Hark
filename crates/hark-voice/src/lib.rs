@@ -10,6 +10,8 @@
 //! prompts, or transcript text.
 
 mod error;
+mod json_list;
+mod misheard;
 pub mod openai_compatible;
 mod speaker_names;
 mod speaker_refs;
@@ -17,6 +19,9 @@ pub mod summary;
 mod voices;
 
 pub use error::{error_for_status, error_for_transport, CleanupError};
+pub use misheard::{
+    build_misheard_request, find_misheard, MisheardPair, MAX_PAIRS, MISHEARD_TIMEOUT_MS,
+};
 pub use speaker_names::{
     build_guess_request, guess_speaker_names, parse_guesses, NameLine, RawGuess, GUESS_TIMEOUT_MS,
 };

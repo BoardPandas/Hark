@@ -591,6 +591,12 @@ impl eframe::App for HarkApp {
             self.meetings.toggle();
         }
         self.show_meeting_prompt(ctx);
+        self.views.spellbook.tick_suggestions(
+            ctx,
+            &self.settings,
+            self.storage.as_ref(),
+            self.pipeline.status(),
+        );
         self.views.settings.poll();
         if self.views.settings.take_unlock_request() {
             self.unlock_storage(ctx);

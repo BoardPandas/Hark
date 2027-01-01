@@ -99,7 +99,7 @@ weights are actually on disk**, the pipeline limits each batch HTTP request to
 the clip is
 ([hark-config/src/local.rs:52-56](../../crates/hark-config/src/local.rs#L52-L56),
 [local.rs:105-109](../../crates/hark-config/src/local.rs#L105-L109),
-[hark-pipeline/src/plan.rs:272-281](../../crates/hark-pipeline/src/plan.rs#L272-L281)).
+[hark-pipeline/src/plan.rs:305-314](../../crates/hark-pipeline/src/plan.rs#L305-L314)).
 
 The adapter uses `build_with_total_timeout` to set the deadline on each
 request, overriding the client’s default
@@ -123,7 +123,7 @@ recording at once. The first dictation in Primary, or the first rescue in
 Backup, then finds the engine already loaded and skips the cold load, which the
 code puts at about 1.2 s. Off never loads anything, and a model that is not
 downloaded has nothing to load
-([plan.rs:222-249](../../crates/hark-pipeline/src/plan.rs#L222-L249),
+([plan.rs:255-282](../../crates/hark-pipeline/src/plan.rs#L255-L282),
 [local.rs:128-143](../../crates/hark-pipeline/src/local.rs#L128-L143),
 [worker.rs:163-180](../../crates/hark-pipeline/src/worker.rs#L163-L180)).
 

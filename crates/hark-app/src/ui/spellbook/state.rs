@@ -59,27 +59,42 @@ impl SpellbookPage {
             return false;
         }
         let edited = self.finish_edit(entries);
-        let term = self.add.trim();
+        let term = self.add.trim().to_owned();
         let alias = if self.add_advanced {
-            self.add_alias.trim()
+            self.add_alias.trim().to_owned()
         } else {
-            ""
+            String::new()
         };
-        let existing = entries.iter().position(|entry| entry.term == term);
-        if !add_entry(entries, term, alias) {
+        if !self.add_term(entries, &term, &alias, None) {
             return edited;
         }
+        self.return_to_history |= self.primed_from.take().is_some();
+        self.add.clear();
+        self.add_alias.clear();
+        true
+    }
 
+    /// The one way a term enters the Spellbook, typed or suggested: add it,
+    /// offer Undo, and turn the book to it. False when nothing changed.
+    pub(super) fn add_term(
+        &mut self,
+        entries: &mut Vec<SpellbookEntry>,
+        term: &str,
+        alias: &str,
+        suggestion: Option<i64>,
+    ) -> bool {
+        let existing = entries.iter().position(|entry| entry.term == term);
+        if !add_entry(entries, term, alias) {
+            return false;
+        }
         self.last_added = Some(Added {
             term: term.to_owned(),
             merged_alias: existing.map(|_| alias.to_owned()),
+            suggestion,
         });
         // An open alias editor would pin the book to the old spread.
         self.expand_aliases(None);
         self.book.anchor = existing.unwrap_or(entries.len() - 1);
-        self.return_to_history |= self.primed_from.take().is_some();
-        self.add.clear();
-        self.add_alias.clear();
         true
     }
 
@@ -92,6 +107,10 @@ impl SpellbookPage {
         };
         if added.merged_alias.is_none() {
             self.row_removed(index);
+        }
+        if let Some(id) = added.suggestion {
+            self.suggested
+                .answer(id, hark_store::SuggestionStatus::Pending);
         }
         true
     }

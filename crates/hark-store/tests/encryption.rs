@@ -6,8 +6,8 @@
 use hark_crypto::aead::KeyRing;
 use hark_crypto::MasterKey;
 use hark_store::{
-    InsightsRequest, MeetingSegment, NameSource, NewDictation, NewMeeting, SpeakerName, Store,
-    StoreError,
+    InsightsRequest, MeetingSegment, NameSource, NewDictation, NewMeeting, NewSuggestion,
+    SpeakerName, Store, StoreError,
 };
 
 fn ring() -> KeyRing {
@@ -292,6 +292,12 @@ fn dual_read_key_rotation_re_encrypts_rows_under_new_primary_key() {
                 }],
             )
             .unwrap();
+        let suggestion = NewSuggestion {
+            heard: "Al Drazi".into(),
+            term: "Eldrazi".into(),
+            seen: 1,
+        };
+        store.save_suggestions(&[suggestion], 1_000, 1_000).unwrap();
     }
 
     // Open once with [new, old] -> re-encrypts everything under new_master.
@@ -319,6 +325,11 @@ fn dual_read_key_rotation_re_encrypts_rows_under_new_primary_key() {
     assert_eq!(detail.summary.title.as_deref(), Some("Board Review"));
     assert_eq!(detail.segments[0].text, "rotate everything cleanly");
     assert_eq!(detail.speakers[0].display_name, "Alice");
+    let suggestion = &store.pending_suggestions().unwrap()[0];
+    assert_eq!(
+        (suggestion.heard.as_str(), suggestion.term.as_str()),
+        ("Al Drazi", "Eldrazi")
+    );
 }
 
 #[test]
@@ -597,7 +608,7 @@ fn plaintext_indexes_are_added_without_a_schema_version_older_builds_would_refus
     // here with a plaintext row an even older build added.
     let conn = rusqlite::Connection::open(&db_path).unwrap();
     let names = plaintext_indexes(&conn);
-    assert_eq!(names.len(), 4);
+    assert_eq!(names.len(), 5);
     for name in &names {
         conn.execute_batch(&format!("DROP INDEX {name}")).unwrap();
     }
@@ -612,7 +623,7 @@ fn plaintext_indexes_are_added_without_a_schema_version_older_builds_would_refus
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     let integrity: String = conn
         .query_row("PRAGMA integrity_check", [], |r| r.get(0))
         .unwrap();
@@ -648,7 +659,7 @@ fn a_blocked_index_build_never_skips_the_plaintext_check() {
         store.entries(None, 1, 0).unwrap()[0].raw_text,
         "PLANTED_RAW"
     );
-    assert_eq!(plaintext_indexes(&conn).len(), 4);
+    assert_eq!(plaintext_indexes(&conn).len(), 5);
     let stored: String = conn
         .query_row("SELECT raw_text FROM entries", [], |r| r.get(0))
         .unwrap();

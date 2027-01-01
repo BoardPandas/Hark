@@ -16,8 +16,10 @@
 //! case is still a bare word.
 
 mod book;
+mod check;
 mod edit;
 mod state;
+mod suggested;
 
 use crate::theme;
 use crate::ui::book::{Book, BookView};
@@ -63,6 +65,7 @@ pub struct SpellbookPage {
     return_to_history: bool,
     /// The book view's position. The view choice itself is persisted.
     book: Book,
+    suggested: suggested::Suggested,
 }
 
 impl SpellbookPage {

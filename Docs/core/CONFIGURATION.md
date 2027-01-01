@@ -83,6 +83,7 @@ The crate is one module per section. `lib.rs` keeps the `Settings` struct, the s
 | `[history]` | `capture` | `bool` | `true` | `false` stores no dictation content; lifetime counters and up to 366 days of numeric Insights still update ([history.rs:10-11](../../crates/hark-config/src/history.rs#L10-L11)) |
 | `[history]` | `max_entries` | `u32` | `1000` | Keep at most this many newest entries (>= 1) ([history.rs:12-13](../../crates/hark-config/src/history.rs#L12-L13)) |
 | `[history]` | `max_age_days` | `u32` | `90` | Delete entries older than this many days (>= 1) ([history.rs:14-15](../../crates/hark-config/src/history.rs#L14-L15)) |
+| `[history]` | `suggest_terms` | `bool` | `false` | Opt into [suggested Spellbook terms](../features/SPELLBOOK.md#suggested-terms): sends up to 200 recent dictations as text to the cleanup provider, at most once a day or on **Check now**. Has no effect while `capture` is off ([history.rs](../../crates/hark-config/src/history.rs)) |
 | `[insights]` | `track_apps` | `bool` | `false` | Opt into keeping one app-identity snapshot per dictation; no titles or continuous tracking. Best effort on Windows/macOS/local X11; unavailable on Wayland |
 | `[insights]` | `analyze_text` | `bool` | `false` | Opt into local word/phrase analysis of retained transcripts; no provider requests or extra persisted text |
 | `[updates]` | `check_on_startup` | `bool` | `true` | Check GitHub Releases once at startup and surface a banner ([updates.rs:3-18](../../crates/hark-config/src/updates.rs#L3-L18)) |
@@ -184,7 +185,7 @@ Choosing **Remove** for `openai-compatible` records a separate, nonsecret keycha
 <!-- BEGIN:AUTOGEN hark_04_configuration_voices -->
 ## Voice Presets Config
 
-The default voice is Clean. If Hark cannot resolve the cleanup provider, read its key or build the adapter, dictation continues without the separate cleanup pass ([voice.rs:116-127](../../crates/hark-config/src/voice.rs#L116-L127), [plan.rs:98-194](../../crates/hark-pipeline/src/plan.rs#L98-L194)).
+The default voice is Clean. If Hark cannot resolve the cleanup provider, read its key or build the adapter, dictation continues without the separate cleanup pass ([voice.rs:116-127](../../crates/hark-config/src/voice.rs#L116-L127), [plan.rs:98-227](../../crates/hark-pipeline/src/plan.rs#L98-L227)).
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -272,7 +273,7 @@ Sources: [Keychain accounts and status](../../crates/hark-keychain/src/lib.rs#L1
 <!-- BEGIN:AUTOGEN hark_04_configuration_locations -->
 ## File Locations
 
-Look for `config.toml` and its recovery copies in the configuration directory. The data directory contains `hark.db` and the `meetings/` folder ([lib.rs:278-342](../../crates/hark-config/src/lib.rs#L278-L342), [storage/mod.rs:199-217](../../crates/hark-app/src/storage/mod.rs#L199-L217)).
+Look for `config.toml` and its recovery copies in the configuration directory. The data directory contains `hark.db` and the `meetings/` folder ([lib.rs:278-342](../../crates/hark-config/src/lib.rs#L278-L342), [storage/mod.rs:202-220](../../crates/hark-app/src/storage/mod.rs#L202-L220)).
 
 | Platform | Configuration directory | Data directory |
 |---|---|---|

@@ -85,7 +85,7 @@ impl Page {
     fn description(self) -> &'static str {
         match self {
             Page::Home => "Make room for your next idea.",
-            Page::History => "Your words, ready when you need them. History stays on this device.",
+            Page::History => "Your words, ready when you need them. Saved on this device.",
             Page::Meetings => "Every call, written down. Notes and recordings stay on this device.",
             Page::Spellbook => "A little context. A lot more accuracy.",
             Page::Invocations => "Say a phrase. Type exactly what you wrote.",
@@ -203,7 +203,7 @@ pub fn show(
                         None => {}
                     }
                 }
-                Page::Spellbook => spellbook(ui, page, settings, pipeline, views),
+                Page::Spellbook => spellbook(ui, page, settings, pipeline, views, storage),
                 Page::Invocations => invocations(ui, settings, pipeline, views),
                 Page::Stats => {
                     egui::ScrollArea::vertical()
@@ -264,8 +264,15 @@ fn spellbook(
     settings: &mut Settings,
     pipeline: &mut PipelineController,
     views: &mut Views,
+    storage: Option<&StorageHandle>,
 ) {
-    let saved = if views.spellbook.show(ui, &mut settings.spellbook.entries) {
+    let (mut changed, open) = views.spellbook.show_suggestions(ui, settings, storage);
+    if let Some(section) = open {
+        *page = Page::Settings;
+        views.settings.open(section);
+    }
+    changed |= views.spellbook.show(ui, &mut settings.spellbook.entries);
+    let saved = if changed {
         persist_spellbook(ui, settings, pipeline, views)
     } else {
         true

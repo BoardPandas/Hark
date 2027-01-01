@@ -194,6 +194,7 @@ mod tests {
         page.last_added = Some(super::edit::Added {
             term: "Kozilek".to_owned(),
             merged_alias: None,
+            suggestion: None,
         });
         let mut violet = egui::Color32::TRANSPARENT;
         let mut texts = Vec::new();

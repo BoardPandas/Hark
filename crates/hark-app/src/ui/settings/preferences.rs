@@ -163,6 +163,7 @@ pub fn privacy_section(ui: &mut Ui, draft: &mut Settings) {
             ui.add(count_editor(&mut draft.history.max_age_days, 1, 3_650));
             ui.label("days");
         });
+        suggestions_row(ui, draft);
         ui.add_space(crate::theme::ROW_GAP);
         ui.checkbox(
             &mut draft.insights.track_apps,
@@ -186,13 +187,49 @@ pub fn privacy_section(ui: &mut Ui, draft: &mut Settings) {
             RichText::new(
                 "Cloud transcription sends audio to your chosen provider; primary on-device \
                      transcription keeps audio here. Non-Verbatim cleanup sends text to your \
-                     cleanup provider. History and stats stay here. Spellbook terms may be sent \
-                     to your provider as accuracy hints.",
+                     cleanup provider. Stats stay here, and so does dictation history unless you \
+                     turn on suggestions above. Spellbook terms may be sent to your provider as \
+                     accuracy hints.",
             )
             .small()
             .weak(),
         );
     });
+}
+
+/// The one choice that lets stored history leave this device, so it says so and
+/// names where it goes.
+fn suggestions_row(ui: &mut Ui, draft: &mut Settings) {
+    ui.add_space(crate::theme::ROW_GAP);
+    ui.add_enabled(
+        draft.history.capture,
+        egui::Checkbox::new(
+            &mut draft.history.suggest_terms,
+            "Suggest Spellbook terms from my dictation history",
+        ),
+    )
+    .on_disabled_hover_text("Needs saved dictation history.");
+    let provider = match hark_config::resolve_cleanup_provider(
+        &draft.provider,
+        &draft.voice,
+        hark_config::VoiceName::Notes,
+    ) {
+        hark_config::CleanupResolution::Resolved(p) => {
+            crate::theme::provider_chip(p.kind.label()).map(|(_, name)| name)
+        }
+        _ => None,
+    };
+    ui.label(
+        RichText::new(format!(
+            "Sends up to {} recent dictations as text to {}, at most once a day or when you \
+             press Check now, to find names and terms Hark got wrong. Saved dictations leave \
+             this device only while this is on. Nothing joins your Spellbook until you add it.",
+            crate::storage::suggestions::MAX_DICTATIONS,
+            provider.unwrap_or("your cleanup provider"),
+        ))
+        .small()
+        .weak(),
+    );
 }
 
 #[cfg(test)]

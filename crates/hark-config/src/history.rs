@@ -13,6 +13,17 @@ pub struct History {
     pub max_entries: u32,
     /// Delete entries older than this many days (>= 1).
     pub max_age_days: u32,
+    /// Opt-in: send recent dictations to the text provider at most once a day
+    /// to find names and terms it got wrong. The only setting that lets stored
+    /// history leave this device.
+    pub suggest_terms: bool,
+}
+
+impl History {
+    /// Suggestions are drawn from stored text, so they need capture as well.
+    pub fn suggests_terms(&self) -> bool {
+        self.capture && self.suggest_terms
+    }
 }
 
 impl Default for History {
@@ -22,6 +33,7 @@ impl Default for History {
             capture: true,
             max_entries: 1_000,
             max_age_days: 90,
+            suggest_terms: false,
         }
     }
 }
@@ -36,6 +48,17 @@ mod tests {
         assert!(s.history.capture);
         assert_eq!(s.history.max_entries, 1_000);
         assert_eq!(s.history.max_age_days, 90);
+    }
+
+    #[test]
+    fn sending_history_for_suggestions_is_opt_in_and_needs_capture() {
+        let s = Settings::from_toml("[history]\nmax_entries = 50").unwrap();
+        assert!(!s.history.suggest_terms && !s.history.suggests_terms());
+        let on = Settings::from_toml("[history]\nsuggest_terms = true").unwrap();
+        assert!(on.history.suggests_terms());
+        assert_eq!(Settings::from_toml(&on.to_toml().unwrap()).unwrap(), on);
+        let off = Settings::from_toml("[history]\ncapture = false\nsuggest_terms = true").unwrap();
+        assert!(!off.history.suggests_terms());
     }
 
     #[test]

@@ -60,8 +60,14 @@ impl KnownWords {
         stem.chars().count() < MIN_REWRITABLE_CHARS
             || !stem.chars().all(char::is_alphabetic)
             || self.terms.contains(stem)
-            || ENGLISH.binary_search(&stem).is_ok()
+            || is_english(stem)
     }
+}
+
+/// An ordinary English word of at least [`MIN_REWRITABLE_CHARS`] letters.
+/// `stem` is lowercase.
+pub(crate) fn is_english(stem: &str) -> bool {
+    ENGLISH.binary_search(&stem).is_ok()
 }
 
 #[cfg(test)]

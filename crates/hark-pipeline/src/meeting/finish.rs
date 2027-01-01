@@ -492,7 +492,7 @@ pub(super) fn send_notes(
 /// to, asked for as if a non-Verbatim voice were selected (a Verbatim
 /// dictation setup still has a provider that can write notes).
 fn summarize(settings: &Settings, input: &NotesInput) -> Result<hark_voice::MeetingNotes, String> {
-    let config = super::speakers::notes_provider(settings)?;
+    let config = crate::plan::text_provider(settings)?;
     let client = hark_stt::shared_client().map_err(|e| e.to_string())?;
     hark_voice::summarize(
         &client,

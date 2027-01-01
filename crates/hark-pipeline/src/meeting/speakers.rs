@@ -9,7 +9,8 @@
 //! never a name or a line.
 
 use super::{LiveSegment, MeetingEvent};
-use hark_config::{CleanupKeySource, CleanupResolution, Settings, VoiceName};
+use crate::plan::text_provider;
+use hark_config::Settings;
 use hark_meeting::speakers::{guess_local, validate, Candidate, Guess, NameLine, NAME_MAX_CHARS};
 use hark_meeting::{default_label, SpeakerKey};
 use hark_voice::{RawGuess, SummaryConfig, SummaryError};
@@ -45,34 +46,6 @@ pub(super) fn lines_of(segments: &[LiveSegment]) -> Vec<SpeakerLine> {
         .collect()
 }
 
-/// The notes provider, resolved exactly as for the notes themselves.
-pub(super) fn notes_provider(settings: &Settings) -> Result<SummaryConfig, String> {
-    let resolved = match hark_config::resolve_cleanup_provider(
-        &settings.provider,
-        &settings.voice,
-        VoiceName::Notes,
-    ) {
-        CleanupResolution::Resolved(r) => r,
-        CleanupResolution::VerbatimWithWarning { reason } => return Err(reason),
-        CleanupResolution::Verbatim => return Err("no text provider is configured".to_string()),
-    };
-    let api_key = match &resolved.key_source {
-        CleanupKeySource::ReuseSttKey => hark_keychain::resolve_key(settings.provider.kind.label()),
-        CleanupKeySource::Account(account) => {
-            hark_keychain::resolve_key_for(hark_keychain::CLEANUP_ENV_OVERRIDE, account)
-        }
-    }
-    .map_err(|e| e.to_string())?;
-    Ok(SummaryConfig {
-        label: resolved.kind.label().to_string(),
-        base_url: resolved.base_url.clone(),
-        model: resolved.model.clone(),
-        api_key,
-        temperature: resolved.temperature,
-        reasoning_effort: resolved.reasoning_effort.clone(),
-    })
-}
-
 /// A provider failure as a fixed slug, for logs and the UI's reasons.
 pub(super) fn failure_slug(error: &SummaryError) -> &'static str {
     match error {
@@ -96,7 +69,7 @@ pub(super) fn name_speakers(
         settings,
         lines,
         id,
-        || notes_provider(settings),
+        || text_provider(settings),
         |cfg, l, g| {
             let client = hark_stt::shared_client().map_err(|e| SummaryError::Http {
                 provider: cfg.label.clone(),

@@ -134,7 +134,7 @@ impl HomePage {
                     }
                 }
                 ui.add_space(theme::SECTION_GAP);
-                ui.label(RichText::new("History stays here. Cloud dictation uses your chosen provider.").small().weak());
+                ui.label(RichText::new("Saved on this device. Cloud dictation uses your chosen provider.").small().weak());
             });
         target
     }

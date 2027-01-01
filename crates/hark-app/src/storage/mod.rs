@@ -18,6 +18,7 @@ pub mod meetings;
 pub mod search;
 #[cfg(test)]
 pub(crate) mod search_tests;
+pub mod suggestions;
 
 use hark_config::Settings;
 use hark_pipeline::DictationRecord;
@@ -94,6 +95,8 @@ pub enum StorageCmd {
     },
     /// Meeting rows, segments, notes, and meeting audio on disk.
     Meeting(meetings::MeetingCmd),
+    /// Spellbook terms proposed from history.
+    Suggestions(suggestions::SuggestionCmd),
     /// A UI edit needs a commit receipt before an update can close its editor.
     Edit {
         cmd: meetings::MeetingCmd,
@@ -306,7 +309,7 @@ fn worker_loop(
             | StorageCmd::Meeting(meetings::MeetingCmd::DeleteAllAudio { .. })
             | StorageCmd::Meeting(meetings::MeetingCmd::EnforceCap { .. })
             | StorageCmd::Meeting(meetings::MeetingCmd::Delete { .. }) => (false, true),
-            StorageCmd::Meeting(_) => (false, false),
+            StorageCmd::Meeting(_) | StorageCmd::Suggestions(_) => (false, false),
         };
         let edit = commits::Edit::from_command(&cmd);
         let result = apply(&mut store, meetings_dir, cmd);
@@ -403,6 +406,7 @@ fn apply(store: &mut Store, meetings_dir: &Path, cmd: StorageCmd) -> Result<bool
         StorageCmd::Meeting(cmd) | StorageCmd::Edit { cmd, .. } => {
             Ok(meetings::apply(store, meetings_dir, cmd)?)
         }
+        StorageCmd::Suggestions(cmd) => Ok(suggestions::apply(store, cmd, unix_now_ms())?),
     }
 }
 
@@ -435,7 +439,7 @@ fn unix_now_ms() -> i64 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A meetings folder that never exists: these tests write no meetings.
@@ -474,7 +478,7 @@ mod tests {
         max_age_days: 90,
     };
 
-    fn handle_in_memory() -> StorageHandle {
+    pub(crate) fn handle_in_memory() -> StorageHandle {
         start(
             Store::open_in_memory().expect("writer"),
             Store::open_in_memory().expect("reader"),

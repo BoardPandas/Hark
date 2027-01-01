@@ -1,6 +1,6 @@
 # Hark
 
-A lean, system-wide, push-to-talk voice dictation tool for **Windows**, **macOS** and **Linux**. Hold a key, speak, release — polished English text is injected at your cursor in any app. Transcription is **bring-your-own-key cloud** by default (you supply your own speech-to-text provider key), with an **optional on-device model** that transcribes without the internet or a key at all; history, stats, the spellbook, and your invocations stay local on your machine; cleanup is optional and uses your own LLM key. Windows, macOS and Linux implement the push-to-talk path. The Mac distribution targets macOS 14.2 or newer; grant Microphone, Input Monitoring and Accessibility access in Settings → General → Permissions.
+A lean, system-wide, push-to-talk voice dictation tool for **Windows**, **macOS** and **Linux**. Hold a key, speak, release — polished English text is injected at your cursor in any app. Transcription is **bring-your-own-key cloud** by default (you supply your own speech-to-text provider key), with an **optional on-device model** that transcribes without the internet or a key at all; history, stats, the spellbook, and your invocations are stored on your machine; cleanup is optional and uses your own LLM key. Windows, macOS and Linux implement the push-to-talk path. The Mac distribution targets macOS 14.2 or newer; grant Microphone, Input Monitoring and Accessibility access in Settings → General → Permissions.
 
 > Wispr Flow-style dictation, scoped to one user, English-only, and local-first.
 
@@ -8,7 +8,7 @@ A lean, system-wide, push-to-talk voice dictation tool for **Windows**, **macOS*
 
 - **Push-to-talk dictation:** hold a shortcut, speak, and release to type polished English in the focused app. Optionally double-tap it to talk hands-free.
 - **Your providers or an on-device model:** bring your own cloud keys, or use Parakeet for local dictation.
-- **Spellbook and invocations:** correct your vocabulary and expand spoken phrases into text you wrote.
+- **Spellbook and invocations:** correct your vocabulary and expand spoken phrases into text you wrote. Hark can also suggest terms it keeps getting wrong, if you let it.
 - **Home and Insights:** a native dashboard with local usage trends, streaks, pace estimates, and completion latency; choose Light, Dark, Solarized Light, Solarized Dark, Parchment, or System. App tracking and retained-history word analysis are separate opt-ins. See [Desktop UI](Docs/features/DESKTOP_UI.md).
 - **Meetings (Windows, macOS, and Linux):** record your microphone and meeting audio without a bot, follow a live Me/Them transcript, and get speaker labels and notes with your own provider keys. Start and stop with an optional global shortcut, search transcripts, rename speakers, re-run the final pass on retained recordings, and share text, Word, subtitle, or audio files, including selected excerpts. See [Meetings](Docs/features/MEETINGS.md) and the [privacy details](#privacy) below.
 
@@ -208,7 +208,7 @@ No web env vars. Settings and secrets live in OS-standard locations:
 
 | Item | Location |
 |---|---|
-| `config.toml` (hotkey, default voice, voice per app, BYOK provider/model, spellbook, invocations, capture toggle, retention cap) | OS config dir (`~/Library/Application Support/hark/`, `%APPDATA%\hark\`) |
+| `config.toml` (hotkey, default voice, voice per app, BYOK provider/model, spellbook, invocations, capture toggle, retention cap, suggestions toggle) | OS config dir (`~/Library/Application Support/hark/`, `%APPDATA%\hark\`) |
 | `hark.db` (history, stats, meeting transcripts, speaker names, and notes) | OS data dir (`%APPDATA%\hark\` on Windows); user text columns are encrypted with 256-bit AES-256-GCM keyed from the OS keychain |
 | Meeting recordings | `meetings/<id>/` under the OS data dir (`%APPDATA%\hark\meetings\<id>\` on Windows); encrypted on disk with chunked AES-256-GCM (`HARKENC1`) as WAV during recording/processing and stereo MP3 afterward |
 | BYOK API keys & `storage-master-key` | OS keychain (`service = "hark"`) — never written to `config.toml`. **Settings → Privacy → Save recovery key…** writes a copy of the storage key to a file you choose, so you can still open your history after a reset or on a new computer |
@@ -266,9 +266,10 @@ initial track alignment and automatic echo-delay estimation.
 ### Dictation
 
 - Dictation audio is sent to **your chosen** speech-to-text provider under **your own key** to be transcribed; nothing goes to any Hark-operated server. With the on-device model set as your primary engine, dictation audio stays on your machine. History and stats are stored locally; configured vocabulary may accompany provider requests to improve recognition.
+- **Suggested Spellbook terms are off by default, and are the only feature that sends saved dictations anywhere.** With **Settings → Privacy → Suggest Spellbook terms from my dictation history** on, Hark sends up to 200 recent dictations as text to your cleanup provider, at most once a day or when you press **Check now**. Audio, meetings, app names and the text your invocations insert are not included.
 - Any non-Verbatim voice additionally sends the transcript to **your chosen** LLM provider for cleanup, unless the selected transcription mode already returned provider-cleaned text. The UI identifies the selected model and tradeoff.
 - All outbound HTTP and WebSocket connections require **TLS 1.3** with 256-bit AEAD suites, prefer hybrid post-quantum key exchange (`X25519MLKEM768` and `SECP256R1MLKEM768`) with TLS 1.3 classical fallback for servers without ML-KEM yet, and trust only compiled-in Mozilla roots.
-- Sensitive text in `hark.db` (dictation transcripts, invocations, meeting titles, transcripts, speaker names, and notes) is encrypted at rest with **256-bit AES-256-GCM** using HKDF-SHA512 subkeys derived from a 256-bit `storage-master-key` stored in the OS keychain (`PRAGMA secure_delete = ON`; legacy plaintext databases migrate automatically and run `VACUUM` to scrub old pages). Delete-one, clear-all, disable-capture, and a retention cap are provided. Numeric Insights retain up to 366 days independently of history capture or clears; lifetime counters also continue. **Reset stats** removes both numeric details and lifetime counters without deleting transcripts. Optional app-name tracking and local word/phrase analysis each default off in Settings → Privacy. If you give an app its own voice, Hark checks which app is in front as a dictation starts and does not store the name; no window/document titles are collected for Insights.
+- Sensitive text in `hark.db` (dictation transcripts, invocations, suggested terms, meeting titles, transcripts, speaker names, and notes) is encrypted at rest with **256-bit AES-256-GCM** using HKDF-SHA512 subkeys derived from a 256-bit `storage-master-key` stored in the OS keychain (`PRAGMA secure_delete = ON`; legacy plaintext databases migrate automatically and run `VACUUM` to scrub old pages). Delete-one, clear-all, disable-capture, and a retention cap are provided. Numeric Insights retain up to 366 days independently of history capture or clears; lifetime counters also continue. **Reset stats** removes both numeric details and lifetime counters without deleting transcripts. Optional app-name tracking and local word/phrase analysis each default off in Settings → Privacy. If you give an app its own voice, Hark checks which app is in front as a dictation starts and does not store the name; no window/document titles are collected for Insights.
 
 ### Meetings
 
