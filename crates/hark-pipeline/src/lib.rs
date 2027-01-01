@@ -28,7 +28,7 @@ pub use hark_audio::LevelMeter;
 #[cfg(target_os = "linux")]
 pub use hark_inject::release_x11_clipboard;
 pub use input::DictationInput;
-pub use plan::cleanup_config;
+pub use plan::{cleanup_config, text_provider};
 pub use retry::should_retry;
 pub use route::{batch_stt_route, meeting_chunk_config, provider_config, stt_route};
 pub use state::{advance, Action, Event, PipelineState};

@@ -2,8 +2,9 @@
 
 **Status:** partly shipped. Highlight-and-add in History (§2) shipped across 0.27.0 to
 0.29.0, aliases (§1) in 0.29.0, and 0.70.0 finished §2 (selectable preview, return to
-History, safer undo). Suggestions (§4), the suggestions table (§5) and the retroactive
-check are not started. Written 2026-07-28 against 0.26.0, expanded the same day to fold
+History, safer undo). Suggestions (§4) and their table (§5) shipped in 0.78.0, with the changes
+listed in [hark-keeps-mishearing-the-same-names-plan.md](hark-keeps-mishearing-the-same-names-plan.md).
+The retroactive check is not started. Written 2026-07-28 against 0.26.0, expanded the same day to fold
 in the alias data model and click-to-correct.
 **Goal:** the Spellbook stops being a list the user maintains by hand. Hark
 captures corrections where they happen, proposes terms it probably got wrong,

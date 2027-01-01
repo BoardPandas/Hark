@@ -10,11 +10,9 @@
 //! (`hark_meeting::speakers::validate`) and falls back to on-device rules on
 //! any failure here.
 
-use crate::openai_compatible::{chat_completions_url, retry_after_secs};
-use crate::summary::{extract_json_object, SummaryConfig, SummaryError};
-use crate::{error_for_status, error_for_transport};
+use crate::json_list;
+use crate::summary::{SummaryConfig, SummaryError};
 use reqwest::blocking::Client;
-use std::time::Duration;
 
 /// Per-request total timeout. Off every latency path, but bounded: the
 /// on-device rules are the answer if this runs out.
@@ -78,22 +76,7 @@ pub fn build_guess_request(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let mut body = serde_json::json!({
-        "model": cfg.model,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": transcript},
-        ],
-        "max_completion_tokens": GUESS_MAX_TOKENS,
-        "response_format": {"type": "json_object"},
-    });
-    if let Some(t) = cfg.temperature {
-        body["temperature"] = serde_json::json!(t);
-    }
-    if let Some(effort) = &cfg.reasoning_effort {
-        body["reasoning_effort"] = serde_json::json!(effort);
-    }
-    body
+    json_list::request(cfg, &system, &transcript, GUESS_MAX_TOKENS)
 }
 
 /// `mm:ss`, or `h:mm:ss` from an hour, like the notes transcript.
@@ -115,11 +98,6 @@ struct RawItem {
     line: u64,
 }
 
-#[derive(serde::Deserialize)]
-struct RawList {
-    speakers: Vec<serde_json::Value>,
-}
-
 /// Parse the answer: a raw, fenced or prose-wrapped object, or, when the
 /// output was cut off, every complete entry before the cut. Entries with no
 /// label, no name or no line number are dropped here; everything else is
@@ -129,19 +107,10 @@ pub fn parse_guesses(content: &str) -> Result<Vec<RawGuess>, SummaryError> {
         provider: PARSE_ERROR_TAG.to_string(),
         detail: "no usable speaker list found in response".to_string(),
     };
-    let items = match extract_json_object(content) {
-        Ok(json) => {
-            let list = serde_json::from_str::<RawList>(json).map_err(|_| invalid())?;
-            if list.speakers.is_empty() {
-                return Ok(Vec::new());
-            }
-            list.speakers
-                .into_iter()
-                .filter_map(|item| serde_json::from_value(item).ok())
-                .collect()
-        }
-        Err(_) => salvage(content).ok_or_else(invalid)?,
-    };
+    let items: Vec<RawItem> = json_list::parse(content, "speakers").ok_or_else(invalid)?;
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
     let guesses: Vec<_> = items
         .into_iter()
         .filter_map(|i| {
@@ -156,60 +125,6 @@ pub fn parse_guesses(content: &str) -> Result<Vec<RawGuess>, SummaryError> {
         return Err(invalid());
     }
     Ok(guesses)
-}
-
-/// The complete objects of a `"speakers": [...]` list that was cut off.
-fn salvage(content: &str) -> Option<Vec<RawItem>> {
-    let (_, list) = content.split_once("\"speakers\"")?;
-    let mut rest = list
-        .trim_start()
-        .strip_prefix(':')?
-        .trim_start()
-        .strip_prefix('[')?
-        .trim_start();
-    let mut items = Vec::new();
-    while rest.starts_with('{') {
-        let Ok(object) = extract_json_object(rest) else {
-            break;
-        };
-        if let Ok(item) = serde_json::from_str::<RawItem>(object) {
-            items.push(item);
-        }
-        let Some(next) = rest[object.len()..].trim_start().strip_prefix(',') else {
-            break;
-        };
-        rest = next.trim_start();
-    }
-    Some(items)
-}
-
-/// The content of a chat-completions answer, even one cut off by the token
-/// budget (its complete entries are still worth having). No content at all,
-/// as a reasoning model gives when it spends the budget thinking, is an
-/// error.
-fn content_of(provider: &str, body: &str) -> Result<String, SummaryError> {
-    #[derive(serde::Deserialize)]
-    struct Response {
-        #[serde(default)]
-        choices: Vec<Choice>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Choice {
-        message: Message,
-    }
-    #[derive(serde::Deserialize)]
-    struct Message {
-        content: Option<String>,
-    }
-    let content = serde_json::from_str::<Response>(body)
-        .ok()
-        .and_then(|r| r.choices.into_iter().next())
-        .and_then(|c| c.message.content)
-        .filter(|c| !c.trim().is_empty());
-    content.ok_or_else(|| SummaryError::Provider {
-        provider: provider.to_string(),
-        detail: "empty speaker-names response".to_string(),
-    })
 }
 
 /// Ask the provider. **No retry**: any failure falls back to the on-device
@@ -231,29 +146,13 @@ fn guess_within(
     timeout_ms: u64,
 ) -> Result<Vec<RawGuess>, SummaryError> {
     let body = build_guess_request(cfg, lines, guessable);
-    let body = serde_json::to_vec(&body).expect("guess request serialization cannot fail");
-    let response = client
-        .post(chat_completions_url(&cfg.base_url))
-        .bearer_auth(&cfg.api_key)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .timeout(Duration::from_millis(timeout_ms))
-        .body(body)
-        .send()
-        .map_err(|e| error_for_transport(&cfg.label, timeout_ms, &e))?;
-    let status = response.status();
-    let retry_after_s = retry_after_secs(response.headers());
-    let text = response
-        .text()
-        .map_err(|e| error_for_transport(&cfg.label, timeout_ms, &e))?;
-    if !status.is_success() {
-        return Err(error_for_status(
-            &cfg.label,
-            status.as_u16(),
-            retry_after_s,
-            &text,
-        ));
-    }
-    parse_guesses(&content_of(&cfg.label, &text)?)
+    parse_guesses(&json_list::ask(
+        client,
+        cfg,
+        &body,
+        timeout_ms,
+        "speaker-names",
+    )?)
 }
 
 #[cfg(test)]
@@ -261,6 +160,7 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+    use std::time::Duration;
 
     fn config(base_url: &str) -> SummaryConfig {
         SummaryConfig {

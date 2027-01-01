@@ -35,6 +35,7 @@ built moves through a plan in `tasks/` like any other work, and this file links 
 | F-008 | Recovery key for encrypted history and recordings | Privacy | Complete (0.75.0) |
 | F-009 | Voice per app | Dictation | Complete (0.76.0) |
 | F-010 | Hands-free dictation | Dictation | Complete (0.77.0) |
+| F-011 | Suggested Spellbook terms | Spellbook | Complete (0.78.0) |
 
 ## Meetings
 
@@ -197,3 +198,12 @@ built moves through a plan in `tasks/` like any other work, and this file links 
 - **Idea:** Double-tap the shortcut to start, tap to stop, Esc to discard.
 - **Plan:** [long-dictation-means-holding-keys-plan.md](long-dictation-means-holding-keys-plan.md),
   spec in `intent/long-dictation-means-holding-keys/`.
+
+### F-011 Suggested Spellbook terms
+
+- **Status:** Complete (0.78.0)
+- **Raised by:** Claude, approved by Chaz, 2026-12-31
+- **Idea:** Find names and terms Hark keeps getting wrong in your dictation history and offer to
+  add them to the Spellbook. Off until turned on.
+- **Plan:** [hark-keeps-mishearing-the-same-names-plan.md](hark-keeps-mishearing-the-same-names-plan.md),
+  spec in `intent/hark-keeps-mishearing-the-same-names/`.

@@ -144,7 +144,7 @@ fn migration_007_copies_renames_as_user_names_and_keeps_the_old_table() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     let kept: Vec<(i64, String)> = conn
         .prepare("SELECT speaker, display_name FROM meeting_speakers WHERE meeting_id = 'old' ORDER BY speaker")
         .unwrap()

@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.78.0] - 2026-12-31
+
+**Known gaps:** once 0.78.0 has opened your history, an older version of Hark cannot open it.
+
+### Added
+
+- **Suggested Spellbook terms.** Hark can look through your dictation history for names and terms it keeps getting wrong, and offer the right spelling at the top of the Spellbook page. Press **Add** or **Dismiss**; nothing is added on its own. Off until you turn on **Suggest Spellbook terms from my dictation history** in Settings → Privacy, because it sends up to 200 recent dictations as text to your cleanup provider, at most once a day or when you press **Check now**.
+
+### Changed
+
+- Home, History and first-run setup now say your dictations are "saved on this device" instead of "stay here", because you can now choose to send them for suggestions.
+
 ## [0.77.0] - 2026-12-31
 
 ### Added

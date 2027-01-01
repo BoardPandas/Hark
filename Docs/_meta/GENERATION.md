@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Suggested Spellbook terms (0.78.0, 2026-12-31)
+
+- Reviewed over the hands-free change: `crates/hark-store/src/{crypto,lib,suggestions}.rs`, migration 010 and its tests, `crates/hark-spellbook/src/{known,lib,route}.rs`, `crates/hark-voice/src/{json_list,lib,misheard,speaker_names}.rs`, `crates/hark-config/src/history.rs`, `crates/hark-pipeline/src/{lib,plan}.rs`, `crates/hark-pipeline/src/meeting/{finish,notes_refresh,speakers}.rs` and `crates/hark-app/src/{app,storage/{mod,suggestions},ui/{home,pages,settings/{onboarding,preferences},spellbook/*}}.rs`.
+- Updated `OVERVIEW.md`, `GETTING_STARTED.md`, `GLOSSARY.md`, `core/ARCHITECTURE.md`, `core/CONFIGURATION.md`, `core/DATA_STORAGE.md`, `features/DESKTOP_UI.md`, `features/MEETINGS.md`, `features/SPELLBOOK.md` and `features/VOICE_CLEANUP.md`. Moved line citations with the source. The global baseline remains `784272c`.
+
 ## Hands-free dictation (0.77.0, 2026-12-31)
 
 - Reviewed over the voice per app change: `crates/hark-hotkey/src/{hook_linux,hook_mac,hook_win,lib,shortcuts}.rs`, `crates/hark-config/src/hotkey.rs`, `crates/hark-pipeline/src/{events,hands_free,input,lib,worker}.rs` and `crates/hark-app/src/{app,pipeline}.rs` with its overlay, tray, footer, Home and shortcut settings.

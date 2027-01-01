@@ -9,8 +9,9 @@
 //! lands, so a tick made while the refresh ran is not lost.
 
 use super::finish::NotesInput;
-use super::speakers::{failure_slug, notes_provider};
+use super::speakers::failure_slug;
 use super::MeetingEvent;
+use crate::plan::text_provider;
 use hark_config::Settings;
 use hark_meeting::SpeakerKey;
 use std::collections::HashMap;
@@ -172,7 +173,7 @@ fn summarize(settings: &Settings, request: &NotesRequest) -> Result<String, &'st
     for (start_ms, key, text) in &request.lines {
         input.push(*start_ms, *key, text);
     }
-    let config = notes_provider(settings).map_err(|_| "no-provider")?;
+    let config = text_provider(settings).map_err(|_| "no-provider")?;
     let client = hark_stt::shared_client().map_err(|_| "network")?;
     hark_voice::summarize(
         &client,

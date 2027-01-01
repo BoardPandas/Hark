@@ -20,12 +20,14 @@
 mod expander;
 mod known;
 mod matcher;
+mod route;
 mod snap;
 mod tokenize;
 
 pub use expander::{
     normalized_phrase, phrase_word_count, Expander, Expansion, Scope, MIN_TRIGGER_WORDS,
 };
+pub use route::{is_ordinary_english, occurrences, route, Route};
 pub use snap::{snap_to_tokens, snapped_text};
 
 use known::KnownWords;

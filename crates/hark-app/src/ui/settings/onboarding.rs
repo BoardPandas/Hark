@@ -172,9 +172,11 @@ impl SettingsPage {
             );
         }
         ui.label(
-            RichText::new("Your dictation history stays on this device. Hark operates no servers.")
-                .small()
-                .weak(),
+            RichText::new(
+                "Your dictation history is saved on this device. Hark operates no servers.",
+            )
+            .small()
+            .weak(),
         );
     }
 

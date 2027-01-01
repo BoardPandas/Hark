@@ -67,6 +67,8 @@ pub struct Added {
     /// to it. Undo must then remove the alias, not the entry: the entry, and
     /// every alias it already had, is not something this add made.
     pub merged_alias: Option<String>,
+    /// The suggestion this add accepted, offered again if the add is undone.
+    pub suggestion: Option<i64>,
 }
 
 impl Added {
@@ -188,6 +190,7 @@ mod tests {
         Added {
             term: term.to_string(),
             merged_alias: merged_alias.map(str::to_string),
+            suggestion: None,
         }
     }
 

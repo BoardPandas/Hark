@@ -19,6 +19,8 @@ pub(crate) const AAD_META_VERIFY: &[u8] = b"hark-store:v1:meta.key_verify";
 pub(crate) const AAD_ENTRIES_RAW: &[u8] = b"hark-store:v1:entries.raw_text";
 pub(crate) const AAD_ENTRIES_FINAL: &[u8] = b"hark-store:v1:entries.final_text";
 pub(crate) const AAD_ENTRIES_INVOCATION: &[u8] = b"hark-store:v1:entries.invocation";
+pub(crate) const AAD_SUGGESTIONS_HEARD: &[u8] = b"hark-store:v1:spellbook_suggestions.heard";
+pub(crate) const AAD_SUGGESTIONS_TERM: &[u8] = b"hark-store:v1:spellbook_suggestions.term";
 
 const META_ENCRYPTION_VERSION: &str = "encryption_version";
 const META_KEY_ID: &str = "key_id";
@@ -271,8 +273,33 @@ fn migrate_plaintext_to_encrypted(conn: &mut Connection, ring: &KeyRing) -> Resu
         }
     }
 
+    rewrite_suggestions(&tx, |cell, aad| Ok(Some(ring.encrypt_str(cell, aad)?)))?;
+
     write_meta(&tx, ring)?;
     tx.commit()?;
+    Ok(())
+}
+
+/// Replace every suggestion cell for which `seal` returns a new value.
+fn rewrite_suggestions(
+    tx: &rusqlite::Transaction<'_>,
+    seal: impl Fn(&str, &[u8]) -> Result<Option<String>, StoreError>,
+) -> Result<(), StoreError> {
+    let mut stmt = tx.prepare("SELECT id, heard, term FROM spellbook_suggestions")?;
+    let rows: Vec<(i64, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut upd = tx.prepare(
+        "UPDATE spellbook_suggestions \
+         SET heard = COALESCE(?2, heard), term = COALESCE(?3, term) WHERE id = ?1",
+    )?;
+    for (id, heard, term) in rows {
+        let heard = seal(&heard, AAD_SUGGESTIONS_HEARD)?;
+        let term = seal(&term, AAD_SUGGESTIONS_TERM)?;
+        if heard.is_some() || term.is_some() {
+            upd.execute(params![id, heard, term])?;
+        }
+    }
     Ok(())
 }
 
@@ -286,7 +313,7 @@ struct PlaintextCheck {
 
 /// Every content column that must hold an envelope. A new encrypted column
 /// belongs here and in [`encrypt_unencrypted_rows`].
-const PLAINTEXT_CHECKS: [PlaintextCheck; 4] = [
+const PLAINTEXT_CHECKS: [PlaintextCheck; 5] = [
     PlaintextCheck {
         table: "entries",
         index: "idx_entries_plaintext",
@@ -306,6 +333,11 @@ const PLAINTEXT_CHECKS: [PlaintextCheck; 4] = [
         table: "meeting_speaker_names",
         index: "idx_meeting_speaker_names_plaintext",
         columns: &["display_name"],
+    },
+    PlaintextCheck {
+        table: "spellbook_suggestions",
+        index: "idx_spellbook_suggestions_plaintext",
+        columns: &["heard", "term"],
     },
 ];
 
@@ -560,6 +592,13 @@ fn encrypt_unencrypted_rows(conn: &mut Connection, ring: &KeyRing) -> Result<boo
         }
     }
 
+    rewrite_suggestions(&tx, |cell, aad| {
+        Ok(match KeyRing::is_encrypted(cell) {
+            true => None,
+            false => Some(ring.encrypt_str(cell, aad)?),
+        })
+    })?;
+
     require_scrub(&tx)?;
     tx.commit()?;
     Ok(true)
@@ -677,6 +716,14 @@ fn rotate_all_rows(conn: &mut Connection, ring: &KeyRing) -> Result<(), StoreErr
             }
         }
     }
+
+    rewrite_suggestions(&tx, |cell, aad| {
+        let (plain, old) = ring.decrypt_str(cell, aad)?;
+        Ok(match old {
+            true => Some(ring.encrypt_str(&plain, aad)?),
+            false => None,
+        })
+    })?;
 
     write_meta(&tx, ring)?;
     tx.commit()?;
@@ -811,7 +858,7 @@ mod tests {
     }
 
     /// One plaintext write per covered column, onto an encrypted row.
-    const PLANTS: [&str; 7] = [
+    const PLANTS: [&str; 9] = [
         "UPDATE entries SET raw_text = 'PLANTED'",
         "UPDATE entries SET final_text = 'PLANTED'",
         "UPDATE entries SET invocation = 'PLANTED'",
@@ -819,6 +866,8 @@ mod tests {
         "UPDATE meetings SET notes_json = 'PLANTED'",
         "UPDATE meeting_segments SET text = 'PLANTED'",
         "UPDATE meeting_speaker_names SET display_name = 'PLANTED'",
+        "UPDATE spellbook_suggestions SET heard = 'PLANTED'",
+        "UPDATE spellbook_suggestions SET term = 'PLANTED'",
     ];
 
     fn seeded(ring: &KeyRing) -> Store {
@@ -853,6 +902,14 @@ mod tests {
                 "INSERT INTO meeting_speaker_names (meeting_id, speaker_key, display_name) \
                  VALUES ('m1', 'me', ?1)",
                 params![enc(&aad_speaker_name("m1", "me"))],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO spellbook_suggestions (heard, term, seen_count, last_ts_ms) \
+                 VALUES (?1, ?2, 1, 1)",
+                params![enc(AAD_SUGGESTIONS_HEARD), enc(AAD_SUGGESTIONS_TERM)],
             )
             .unwrap();
         store

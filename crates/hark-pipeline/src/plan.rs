@@ -172,6 +172,39 @@ fn cleanup_account(
     Some((resolved, api_key))
 }
 
+/// The text provider and its key for calls that are not a voice: meeting notes,
+/// speaker names, Spellbook suggestions. The same provider cleanup uses, even
+/// when every voice is Verbatim. Reads the OS keychain, so never per frame. The
+/// error says what to fix, in words for the user.
+pub fn text_provider(settings: &Settings) -> Result<hark_voice::SummaryConfig, String> {
+    use hark_config::{CleanupKeySource, CleanupResolution};
+
+    let resolved = match hark_config::resolve_cleanup_provider(
+        &settings.provider,
+        &settings.voice,
+        hark_config::VoiceName::Notes,
+    ) {
+        CleanupResolution::Resolved(r) => r,
+        CleanupResolution::VerbatimWithWarning { reason } => return Err(reason),
+        CleanupResolution::Verbatim => return Err("no text provider is configured".to_string()),
+    };
+    let api_key = match &resolved.key_source {
+        CleanupKeySource::ReuseSttKey => hark_keychain::resolve_key(settings.provider.kind.label()),
+        CleanupKeySource::Account(account) => {
+            hark_keychain::resolve_key_for(hark_keychain::CLEANUP_ENV_OVERRIDE, account)
+        }
+    }
+    .map_err(|e| e.to_string())?;
+    Ok(hark_voice::SummaryConfig {
+        label: resolved.kind.label().to_string(),
+        base_url: resolved.base_url.clone(),
+        model: resolved.model.clone(),
+        api_key,
+        temperature: resolved.temperature,
+        reasoning_effort: resolved.reasoning_effort.clone(),
+    })
+}
+
 /// One voice's cleanup step. `None` for Verbatim, which never makes a call.
 fn cleanup_plan(
     settings: &Settings,
