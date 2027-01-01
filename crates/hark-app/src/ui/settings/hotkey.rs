@@ -126,7 +126,34 @@ fn push_to_talk_section(
             capture.toggle_typing(CaptureTarget::PushToTalk);
         }
     }
+    hands_free_row(ui, draft);
     action
+}
+
+fn hands_free_row(ui: &mut Ui, draft: &mut Settings) {
+    ui.add_space(theme::ROW_GAP);
+    ui.checkbox(
+        &mut draft.hotkey.hands_free,
+        "Double-tap to talk hands-free",
+    );
+    ui.label(
+        RichText::new(format!(
+            "Keeps recording with the keys up. Tap the shortcut again to stop and insert, or \
+             press Esc to throw the recording away. It stops by itself after {}.",
+            spoken_seconds(draft.audio.max_hold_s)
+        ))
+        .small()
+        .weak(),
+    );
+}
+
+fn spoken_seconds(seconds: u32) -> String {
+    let (count, unit) = if seconds >= 60 && seconds.is_multiple_of(60) {
+        (seconds / 60, "minute")
+    } else {
+        (seconds, "second")
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
 fn paste_last_section(
@@ -377,6 +404,31 @@ fn chord_display(ui: &mut Ui, shortcut: &str, weak: bool) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hands_free_is_off_until_chosen_and_says_when_it_stops_by_itself() {
+        let mut draft = Settings::default();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let texts = |draft: &mut Settings| {
+            let mut output = ctx.run_ui(Default::default(), |ui| hands_free_row(ui, draft));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        assert!(texts(&mut draft).contains("after 2 minutes."));
+        assert!(!draft.hotkey.hands_free, "drawing the row changes nothing");
+        for (seconds, said) in [(60, "1 minute."), (90, "90 seconds."), (1, "1 second.")] {
+            draft.audio.max_hold_s = seconds;
+            assert!(texts(&mut draft).contains(said), "{seconds}");
+        }
+    }
 
     #[test]
     #[cfg(any(target_os = "macos", target_os = "linux"))]

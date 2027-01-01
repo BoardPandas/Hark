@@ -95,11 +95,11 @@ The worker passes no cleanup plan to `cleaned_text` when a trigger fires or the 
 
 For an **Anywhere** match this also leaves filler words around the expansion untouched by the cleanup voice. The editor warns about this beside the scope control ([editor.rs:200-231](../../crates/hark-app/src/ui/invocations/editor.rs#L200-L231)).
 
-Both ordinary dictation and a History retry use `shape_transcript`. For ordinary dictation the worker updates paste-last when it starts an injection attempt. A successful retry also updates paste-last and returns the result to History without automatically pasting it ([worker.rs:626-640](../../crates/hark-pipeline/src/worker.rs#L626-L640), [worker.rs:684-712](../../crates/hark-pipeline/src/worker.rs#L684-L712), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132)).
+Both ordinary dictation and a History retry use `shape_transcript`. For ordinary dictation the worker updates paste-last when it starts an injection attempt. A successful retry also updates paste-last and returns the result to History without automatically pasting it ([worker.rs:632-646](../../crates/hark-pipeline/src/worker.rs#L632-L646), [worker.rs:690-718](../../crates/hark-pipeline/src/worker.rs#L690-L718), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132)).
 
 The worker tests cover all four combinations of invocation and provider cleanup. A separate test uses a cleaner that would panic if called and checks both the exact expansion and the absence of cleanup timing ([tests.rs:217-233](../../crates/hark-pipeline/src/worker/tests.rs#L217-L233), [tests.rs:417-440](../../crates/hark-pipeline/src/worker/tests.rs#L417-L440)).
 
-Sources: [shape.rs:20-86](../../crates/hark-pipeline/src/worker/shape.rs#L20-L86), [editor.rs:200-231](../../crates/hark-app/src/ui/invocations/editor.rs#L200-L231), [worker.rs:626-712](../../crates/hark-pipeline/src/worker.rs#L626-L712), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132), [tests.rs:417-440](../../crates/hark-pipeline/src/worker/tests.rs#L417-L440)
+Sources: [shape.rs:20-86](../../crates/hark-pipeline/src/worker/shape.rs#L20-L86), [editor.rs:200-231](../../crates/hark-app/src/ui/invocations/editor.rs#L200-L231), [worker.rs:632-718](../../crates/hark-pipeline/src/worker.rs#L632-L718), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132), [tests.rs:417-440](../../crates/hark-pipeline/src/worker/tests.rs#L417-L440)
 <!-- END:AUTOGEN hark_08b_invocations_cleanup -->
 
 ---
@@ -116,7 +116,7 @@ Each `[[invocations.entries]]` table defines one rule. Older entries default to 
 | `expansion` | string | `""` | Text to insert, including any line breaks |
 | `scope` | `"utterance"` or `"anywhere"` | `"utterance"` | Where a trigger may fire |
 
-The sample configuration shows how to add an entry ([default-config.toml:150-174](../../config/default-config.toml#L150-L174)).
+The sample configuration shows how to add an entry ([default-config.toml:154-178](../../config/default-config.toml#L154-L178)).
 
 ```toml
 [[invocations.entries]]
@@ -131,7 +131,7 @@ and the asset inventory.
 
 At startup, `build_expander` calls `Expander::with_aliases`. A trigger needs at least two words, a nonempty expansion and a normalized phrase unclaimed by any earlier valid trigger or alternate. Invalid alternates are skipped individually. These checks leave the settings file usable so the user can repair the entry in the editor. The pipeline logs counts only ([invocations.rs:1-10](../../crates/hark-config/src/invocations.rs#L1-L10), [expander.rs:101-162](../../crates/hark-spellbook/src/expander.rs#L101-L162), [plan.rs:19-57](../../crates/hark-pipeline/src/plan.rs#L19-L57)).
 
-Sources: [invocations.rs:14-63](../../crates/hark-config/src/invocations.rs#L14-L63), [invocations.rs:90-159](../../crates/hark-config/src/invocations.rs#L90-L159), [default-config.toml:150-174](../../config/default-config.toml#L150-L174), [expander.rs:28-31](../../crates/hark-spellbook/src/expander.rs#L28-L31), [expander.rs:101-162](../../crates/hark-spellbook/src/expander.rs#L101-L162), [plan.rs:19-57](../../crates/hark-pipeline/src/plan.rs#L19-L57)
+Sources: [invocations.rs:14-63](../../crates/hark-config/src/invocations.rs#L14-L63), [invocations.rs:90-159](../../crates/hark-config/src/invocations.rs#L90-L159), [default-config.toml:154-178](../../config/default-config.toml#L154-L178), [expander.rs:28-31](../../crates/hark-spellbook/src/expander.rs#L28-L31), [expander.rs:101-162](../../crates/hark-spellbook/src/expander.rs#L101-L162), [plan.rs:19-57](../../crates/hark-pipeline/src/plan.rs#L19-L57)
 <!-- END:AUTOGEN hark_08b_invocations_config -->
 
 ---
@@ -146,7 +146,7 @@ The list shows each trigger, scope and a single-line preview. The shared preview
 3. Use **Try it** to check the draft, even before entering the expansion. If a whole-dictation trigger or alternate matches exactly inside a longer sentence, Hark suggests removing the extra words. Other misses can show a **Closest match** score above 70%. That score ignores scope and phonetic codes and never decides whether the trigger fires ([editor.rs:248-291](../../crates/hark-app/src/ui/invocations/editor.rs#L248-L291), [editor.rs:316-327](../../crates/hark-app/src/ui/invocations/editor.rs#L316-L327), [expander.rs:295-315](../../crates/hark-spellbook/src/expander.rs#L295-L315)).
 4. Choose **Save invocation**. An invalid pending alternate blocks saving and shows one error below the field ([aliases.rs:45-74](../../crates/hark-app/src/ui/invocations/aliases.rs#L45-L74), [aliases.rs:173-193](../../crates/hark-app/src/ui/invocations/aliases.rs#L173-L193)). Saving requires valid phrases and a nonempty expansion. It includes a pending alternate and preserves the expansion exactly ([editor.rs:136-161](../../crates/hark-app/src/ui/invocations/editor.rs#L136-L161)).
 
-After a save or deletion, Hark attempts to write the settings, displays any error and updates the Settings draft. The [worker refresh](../../crates/hark-app/src/pipeline.rs#L215-L252) waits for dictation and held audio to resolve before loading the new triggers. Mirroring the edit prevents a later Settings save from restoring deleted triggers ([pages.rs:296-317](../../crates/hark-app/src/ui/pages.rs#L296-L317)).
+After a save or deletion, Hark attempts to write the settings, displays any error and updates the Settings draft. The [worker refresh](../../crates/hark-app/src/pipeline.rs#L220-L257) waits for dictation and held audio to resolve before loading the new triggers. Mirroring the edit prevents a later Settings save from restoring deleted triggers ([pages.rs:296-317](../../crates/hark-app/src/ui/pages.rs#L296-L317)).
 
 If a write fails, use **Retry saving** before restarting. An app update waits until you save or cancel a changed draft, including a pending alternate. Typing only in **Try it** leaves restart available ([app.rs:189-209](../../crates/hark-app/src/app.rs#L189-L209), [editor.rs:348-376](../../crates/hark-app/src/ui/invocations/editor.rs#L348-L376)).
 

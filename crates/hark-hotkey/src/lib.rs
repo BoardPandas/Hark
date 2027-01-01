@@ -33,7 +33,7 @@ pub use capture::{CaptureBuffer, CaptureEvent, HeldScan, Rejected};
 pub use edges::{pretty_chord, ChordParseError, ChordTracker, PttChord, PttEvent};
 pub use keycode::{KeyClass, PttKeyCode, ALL_KEYS};
 pub use known::{KnownShortcut, Tier};
-pub use shortcuts::ShortcutEvent;
+pub use shortcuts::{ShortcutEvent, Shortcuts};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
@@ -320,15 +320,15 @@ pub fn spawn_listener(
 ) -> Result<ListenerHandle, HotkeyError> {
     #[cfg(windows)]
     {
-        hook_win::spawn_listener(chord, swallow_locks, tx)
+        hook_win::spawn_listener(Shortcuts::dictation(chord, swallow_locks), tx)
     }
     #[cfg(target_os = "linux")]
     {
-        hook_linux::spawn_listener(chord, swallow_locks, tx)
+        hook_linux::spawn_listener(Shortcuts::dictation(chord, swallow_locks), tx)
     }
     #[cfg(target_os = "macos")]
     {
-        hook_mac::spawn_listener(chord, swallow_locks, tx)
+        hook_mac::spawn_listener(Shortcuts::dictation(chord, swallow_locks), tx)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
@@ -337,45 +337,31 @@ pub fn spawn_listener(
     }
 }
 
-/// One native listener for dictation, the optional meeting toggle, and the
-/// optional paste-last shortcut. The caller owns routing, so an unavailable
-/// dictation provider cannot disable meeting shortcuts.
+/// One native listener for dictation, the optional meeting toggle, the
+/// optional paste-last shortcut and Esc. The caller owns routing, so an
+/// unavailable dictation provider cannot disable meeting shortcuts.
 pub fn spawn_shared_listener(
-    chord: PttChord,
-    swallow_locks: bool,
-    meeting: Option<PttChord>,
-    paste_last: Option<PttChord>,
+    shortcuts: Shortcuts,
     tx: Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    if meeting.as_ref().is_some_and(|m| chord.conflicts_with(m)) {
+    if shortcuts.conflict() {
         return Err(HotkeyError::ConflictingChords);
-    }
-    if paste_last
-        .as_ref()
-        .is_some_and(|p| p.conflicts_as_paste_last(&chord))
-    {
-        return Err(HotkeyError::ConflictingChords);
-    }
-    if let (Some(m), Some(p)) = (&meeting, &paste_last) {
-        if m.conflicts_with(p) {
-            return Err(HotkeyError::ConflictingChords);
-        }
     }
     #[cfg(windows)]
     {
-        hook_win::spawn_shared_listener(chord, swallow_locks, meeting, paste_last, tx)
+        hook_win::spawn_shared_listener(shortcuts, tx)
     }
     #[cfg(target_os = "macos")]
     {
-        hook_mac::spawn_shared_listener(chord, swallow_locks, meeting, paste_last, tx)
+        hook_mac::spawn_shared_listener(shortcuts, tx)
     }
     #[cfg(target_os = "linux")]
     {
-        hook_linux::spawn_shared_listener(chord, swallow_locks, meeting, paste_last, tx)
+        hook_linux::spawn_shared_listener(shortcuts, tx)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
-        let _ = (chord, swallow_locks, meeting, paste_last, tx);
+        let _ = (shortcuts, tx);
         Err(HotkeyError::UnsupportedPlatform)
     }
 }

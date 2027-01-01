@@ -611,7 +611,13 @@ fn worker_reopens_admission_after_a_gated_hold() {
     };
     worker.events = events;
     let (tx, raw) = mpsc::channel();
-    let (routed, commands) = crate::input::route(raw, worker.consumer.reader(), control).unwrap();
+    let (routed, commands) = crate::input::route(
+        raw,
+        worker.consumer.reader(),
+        crate::hands_free::HandsFree::new(false, 120),
+        control,
+    )
+    .unwrap();
     let thread = std::thread::spawn(move || run(worker, routed));
     tx.send(crate::DictationInput::Ptt(PttEvent::Down)).unwrap();
     assert!(matches!(receive(), PipelineEvent::Recording));
@@ -641,6 +647,55 @@ fn worker_reopens_admission_after_a_gated_hold() {
     // Subsequent Down admits cleanly after Cancel finished the cycle.
     tx.send(crate::DictationInput::Ptt(PttEvent::Down)).unwrap();
     assert!(matches!(receive(), PipelineEvent::Recording));
+    drop(tx);
+    drop(commands);
+    thread.join().unwrap();
+}
+
+#[test]
+fn a_hands_free_recording_is_announced_discarded_with_escape_and_ended_with_a_tap() {
+    use crate::DictationInput::{Escape, Ptt};
+
+    let control = Arc::new(RunControl::default());
+    let mut worker = worker(
+        Box::new(TimeoutProvider(Arc::new(AtomicU64::new(0)))),
+        control.clone(),
+    );
+    worker.provider = None; // No prewarm or external calls in this test.
+    let (events, received) = mpsc::channel();
+    let receive = || {
+        received
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    };
+    worker.events = events;
+    let recording = worker.recording.clone();
+    let (tx, raw) = mpsc::channel();
+    let (routed, commands) = crate::input::route(
+        raw,
+        worker.consumer.reader(),
+        crate::hands_free::HandsFree::new(true, 120),
+        control,
+    )
+    .unwrap();
+    let thread = std::thread::spawn(move || run(worker, routed));
+    let double_tap = || {
+        for event in [PttEvent::Down, PttEvent::Up, PttEvent::Down, PttEvent::Up] {
+            tx.send(Ptt(event)).unwrap();
+        }
+        assert!(matches!(receive(), PipelineEvent::Recording));
+        assert!(matches!(receive(), PipelineEvent::HandsFree));
+        assert!(recording.load(Ordering::Relaxed), "the keys are up");
+    };
+    double_tap();
+    tx.send(Escape).unwrap();
+    assert!(matches!(receive(), PipelineEvent::Cancelled));
+    assert!(!recording.load(Ordering::Relaxed));
+
+    double_tap();
+    tx.send(Ptt(PttEvent::Down)).unwrap();
+    tx.send(Ptt(PttEvent::Up)).unwrap();
+    assert!(matches!(receive(), PipelineEvent::Processing));
     drop(tx);
     drop(commands);
     thread.join().unwrap();

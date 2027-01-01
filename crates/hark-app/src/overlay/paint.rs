@@ -59,7 +59,7 @@ pub(super) fn paint(
     let animated = ui.style().animation_time > 0.0;
     let moving = matches!(
         state,
-        State::Listening | State::Processing | State::LoadingModel
+        State::Listening | State::HandsFree | State::Processing | State::LoadingModel
     );
     ctx.request_repaint_after(Duration::from_millis(if animated && moving {
         33
@@ -98,7 +98,7 @@ pub(super) fn paint(
         | State::TranscriptionHeld => (theme::icons::WARNING, theme::DANGER),
         _ => (theme::icons::CIRCLE_NOTCH, theme::OVERLAY_ACCENT),
     };
-    if state == State::Listening {
+    if matches!(state, State::Listening | State::HandsFree) {
         // Smooth on the scheduled ticks. egui's animation helper requests an
         // immediate repaint whenever the microphone level changes.
         let target = (meter.level().sqrt() * 1.25).clamp(0.0, 1.0);
@@ -233,6 +233,7 @@ mod tests {
     fn all_visible_feedback_reclaims_topmost_without_raising_every_frame() {
         for state in [
             State::Listening,
+            State::HandsFree,
             State::Processing,
             State::LoadingModel,
             State::Inserted,

@@ -91,6 +91,14 @@ fn state_side(
             pulsing_dot(ui, theme::danger(ui.visuals()));
             ui.add(egui::Label::new(RichText::new("Recording").small()).truncate());
         }
+        PipelineStatus::HandsFree => {
+            pulsing_dot(ui, theme::danger(ui.visuals()));
+            let text = format!(
+                "Recording hands-free · Tap {} to stop · Esc to discard",
+                hark_hotkey::pretty_chord(&settings.hotkey.ptt_key)
+            );
+            ui.add(egui::Label::new(RichText::new(text).small()).truncate());
+        }
         PipelineStatus::Processing => {
             spinner(ui, accent);
             ui.add(egui::Label::new(RichText::new("Processing").small()).truncate());

@@ -147,7 +147,7 @@ Sources: [Cargo.toml:9-17](../../crates/hark-voice/Cargo.toml#L9-L17), [openai_c
 <!-- BEGIN:AUTOGEN hark_09_voice_cleanup_pipeline -->
 ## Pipeline Behavior
 
-Both normal dictation and a History retry call `shape_transcript`. The first Spellbook pass precedes invocation matching. A fired invocation bypasses cleanup, the second Spellbook pass and the optional removal of a single word's trailing period ([shape.rs:20-47](../../crates/hark-pipeline/src/worker/shape.rs#L20-L47), [worker.rs:626-640](../../crates/hark-pipeline/src/worker.rs#L626-L640), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132)).
+Both normal dictation and a History retry call `shape_transcript`. The first Spellbook pass precedes invocation matching. A fired invocation bypasses cleanup, the second Spellbook pass and the optional removal of a single word's trailing period ([shape.rs:20-47](../../crates/hark-pipeline/src/worker/shape.rs#L20-L47), [worker.rs:632-646](../../crates/hark-pipeline/src/worker.rs#L632-L646), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132)).
 
 For an ordinary transcript with a cleanup plan, the worker applies these checks ([shape.rs:74-145](../../crates/hark-pipeline/src/worker/shape.rs#L74-L145)).
 
@@ -160,13 +160,13 @@ History attributes an accepted rewrite to its voice and model. Skipped or failed
 
 When period removal is enabled, `Hello.` becomes `Hello`. Hark removes a single trailing dot only when the lone token contains a letter or number. It preserves `So...`, `?.` and `👏.` ([shape.rs:200-216](../../crates/hark-pipeline/src/worker/shape.rs#L200-L216), [tests.rs:133-170](../../crates/hark-pipeline/src/worker/tests.rs#L133-L170)).
 
-The worker caches the final text for paste-last when it starts an injection attempt. A failed injection returns the same record to the UI as `NotPasted`. Re-pasting sends that stored text without another cleanup request ([worker.rs:626-640](../../crates/hark-pipeline/src/worker.rs#L626-L640), [worker.rs:671-712](../../crates/hark-pipeline/src/worker.rs#L671-L712)).
+The worker caches the final text for paste-last when it starts an injection attempt. A failed injection returns the same record to the UI as `NotPasted`. Re-pasting sends that stored text without another cleanup request ([worker.rs:632-646](../../crates/hark-pipeline/src/worker.rs#L632-L646), [worker.rs:677-718](../../crates/hark-pipeline/src/worker.rs#L677-L718)).
 
 **Gemini Live Smart** supplies one formatted string in both `Transcript.text` and `Transcript.cleaned`. Selecting the Verbatim **voice** does not disable Smart. Select Verbatim under **Speech to text → Transcript** to keep literal wording. A recognized Smart refusal triggers recovery. A Verbatim replay is eligible for the usual cleanup checks ([mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [form.rs:395-412](../../crates/hark-app/src/ui/settings/form.rs#L395-L412), [row.rs:274-285](../../crates/hark-app/src/ui/history/row.rs#L274-L285), [route.rs:113-131](../../crates/hark-pipeline/src/route.rs#L113-L131)).
 
 Meeting chunks use the finished-clip route in Verbatim mode or run locally. Their text receives Spellbook correction independently of dictation cleanup ([route.rs:120-143](../../crates/hark-pipeline/src/route.rs#L120-L143), [live.rs:270-319](../../crates/hark-pipeline/src/meeting/live.rs#L270-L319)).
 
-Sources: [shape.rs:20-145](../../crates/hark-pipeline/src/worker/shape.rs#L20-L145), [record.rs:50-81](../../crates/hark-pipeline/src/worker/record.rs#L50-L81), [worker.rs:626-712](../../crates/hark-pipeline/src/worker.rs#L626-L712), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132), [voices.rs:242-305](../../crates/hark-voice/src/voices.rs#L242-L305), [mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-143](../../crates/hark-pipeline/src/route.rs#L113-L143), [live.rs:270-319](../../crates/hark-pipeline/src/meeting/live.rs#L270-L319)
+Sources: [shape.rs:20-145](../../crates/hark-pipeline/src/worker/shape.rs#L20-L145), [record.rs:50-81](../../crates/hark-pipeline/src/worker/record.rs#L50-L81), [worker.rs:632-718](../../crates/hark-pipeline/src/worker.rs#L632-L718), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132), [voices.rs:242-305](../../crates/hark-voice/src/voices.rs#L242-L305), [mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-143](../../crates/hark-pipeline/src/route.rs#L113-L143), [live.rs:270-319](../../crates/hark-pipeline/src/meeting/live.rs#L270-L319)
 <!-- END:AUTOGEN hark_09_voice_cleanup_pipeline -->
 
 ---

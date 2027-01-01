@@ -19,6 +19,8 @@ pub enum PipelineStatus {
     Idle,
     /// Chord held; capturing audio.
     Recording,
+    /// Capturing audio with the chord up, until it is tapped again.
+    HandsFree,
     /// Chord released; request in flight.
     Processing,
     /// Reading the on-device model into RAM. Only the first dictation after a
@@ -176,7 +178,10 @@ impl PipelineController {
     fn in_progress(&self) -> bool {
         matches!(
             self.status,
-            PipelineStatus::Recording | PipelineStatus::Processing | PipelineStatus::LoadingModel
+            PipelineStatus::Recording
+                | PipelineStatus::HandsFree
+                | PipelineStatus::Processing
+                | PipelineStatus::LoadingModel
         )
     }
 
@@ -295,12 +300,15 @@ impl PipelineController {
         let (shortcut_tx, shortcut_rx) = mpsc::channel();
         self.listener = Some(
             hark_hotkey::spawn_shared_listener(
-                chord,
-                // No dictation worker means no visible recording to justify
-                // suppressing its lock key. The meeting chord always observes.
-                settings.hotkey.swallow_lock_keys && self.handle.is_some(),
-                meeting,
-                paste_last.filter(|_| self.handle.is_some()),
+                hark_hotkey::Shortcuts {
+                    dictation: chord,
+                    // No dictation worker means no visible recording to justify
+                    // suppressing its lock key. The meeting chord always observes.
+                    swallow_locks: settings.hotkey.swallow_lock_keys && self.handle.is_some(),
+                    meeting,
+                    paste_last: paste_last.filter(|_| self.handle.is_some()),
+                    escape: settings.hotkey.hands_free && self.handle.is_some(),
+                },
                 shortcut_tx,
             )
             .map_err(|e| e.to_string())?,
@@ -600,6 +608,9 @@ fn spawn_shortcut_pump(
                     hark_hotkey::ShortcutEvent::PasteLast => {
                         let _ = dictation.send(DictationInput::PasteLast);
                     }
+                    hark_hotkey::ShortcutEvent::Escape => {
+                        let _ = dictation.send(DictationInput::Escape);
+                    }
                     hark_hotkey::ShortcutEvent::MeetingToggle => {
                         if meetings.send(()).is_err() {
                             break;
@@ -618,6 +629,7 @@ fn label(status: &PipelineStatus) -> &'static str {
     match status {
         PipelineStatus::Idle => "idle",
         PipelineStatus::Recording => "recording",
+        PipelineStatus::HandsFree => "recording hands-free",
         PipelineStatus::Processing => "processing",
         PipelineStatus::LoadingModel => "loading-model",
         PipelineStatus::Errored { .. } => "errored",
@@ -632,6 +644,7 @@ fn label(status: &PipelineStatus) -> &'static str {
 fn next_status(event: PipelineEvent) -> Option<PipelineStatus> {
     Some(match event {
         PipelineEvent::Recording => PipelineStatus::Recording,
+        PipelineEvent::HandsFree => PipelineStatus::HandsFree,
         PipelineEvent::Processing => PipelineStatus::Processing,
         PipelineEvent::LoadingLocalModel => PipelineStatus::LoadingModel,
         PipelineEvent::Injected(_) | PipelineEvent::PastedLast | PipelineEvent::Cancelled => {

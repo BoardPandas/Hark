@@ -26,9 +26,9 @@
 //!   (`watchdog_tick`).
 
 use crate::capture::HeldScan;
-use crate::edges::{PttChord, PttEvent};
+use crate::edges::PttEvent;
 use crate::keycode::{PttKeyCode, ALL_KEYS};
-use crate::shortcuts::{ShortcutEvent, ShortcutTracker};
+use crate::shortcuts::{ShortcutEvent, ShortcutTracker, Shortcuts};
 use crate::{AliveGuard, CaptureTap, HotkeyError, ListenerHandle};
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::AtomicBool;
@@ -40,9 +40,9 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VIRTUAL_KEY, VK_0, VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9,
     VK_A, VK_ADD, VK_APPS, VK_B, VK_BACK, VK_C, VK_CAPITAL, VK_D, VK_DECIMAL, VK_DELETE, VK_DIVIDE,
-    VK_DOWN, VK_E, VK_END, VK_F, VK_F1, VK_F10, VK_F11, VK_F12, VK_F13, VK_F14, VK_F15, VK_F16,
-    VK_F17, VK_F18, VK_F19, VK_F2, VK_F20, VK_F21, VK_F22, VK_F23, VK_F24, VK_F3, VK_F4, VK_F5,
-    VK_F6, VK_F7, VK_F8, VK_F9, VK_G, VK_H, VK_HOME, VK_I, VK_INSERT, VK_J, VK_K, VK_L,
+    VK_DOWN, VK_E, VK_END, VK_ESCAPE, VK_F, VK_F1, VK_F10, VK_F11, VK_F12, VK_F13, VK_F14, VK_F15,
+    VK_F16, VK_F17, VK_F18, VK_F19, VK_F2, VK_F20, VK_F21, VK_F22, VK_F23, VK_F24, VK_F3, VK_F4,
+    VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_G, VK_H, VK_HOME, VK_I, VK_INSERT, VK_J, VK_K, VK_L,
     VK_LCONTROL, VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_M, VK_MULTIPLY, VK_N, VK_NEXT,
     VK_NUMLOCK, VK_NUMPAD0, VK_NUMPAD1, VK_NUMPAD2, VK_NUMPAD3, VK_NUMPAD4, VK_NUMPAD5, VK_NUMPAD6,
     VK_NUMPAD7, VK_NUMPAD8, VK_NUMPAD9, VK_O, VK_OEM_1, VK_OEM_102, VK_OEM_2, VK_OEM_3, VK_OEM_4,
@@ -240,7 +240,9 @@ impl EventSink {
         match self {
             Self::Dictation(tx) => match event {
                 ShortcutEvent::Dictation(event) => tx.send(event).is_err(),
-                ShortcutEvent::MeetingToggle | ShortcutEvent::PasteLast => false,
+                ShortcutEvent::MeetingToggle | ShortcutEvent::PasteLast | ShortcutEvent::Escape => {
+                    false
+                }
             },
             Self::Shared(tx) => tx.send(event).is_err(),
         }
@@ -296,6 +298,23 @@ fn watchdog_tick() {
     }
 }
 
+/// Esc is not a chord key, so it has no entry in [`VK_TO_KEY`]. It passes
+/// through to the focused app like everything else. Auto-repeats are sent too;
+/// the receiver acts on the first and has nothing left to do for the rest.
+fn escape_pressed() {
+    let disconnected = HOOK_STATE.with(|state| match state.borrow().as_ref() {
+        Some(HookState::Ptt { tracker, tx, tap }) if !tap.get().is_some_and(|t| t.armed()) => {
+            tracker
+                .on_escape(physically_down)
+                .is_some_and(|event| tx.disconnected_after(event))
+        }
+        _ => false,
+    });
+    if disconnected {
+        unsafe { PostQuitMessage(0) };
+    }
+}
+
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // Unmapped, injected and recorder-consumed events always pass through.
     // The tracker decides suppression before any send to the receiver.
@@ -305,6 +324,9 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
         let injected = info.flags.contains(LLKHF_INJECTED);
         let down = !info.flags.contains(LLKHF_UP);
+        if down && !injected && info.vkCode == u32::from(VK_ESCAPE.0) {
+            escape_pressed();
+        }
         if let Some(key) = vk_to_key(info.vkCode) {
             HOOK_STATE.with(|state| {
                 if let Some(s) = state.borrow_mut().as_mut() {
@@ -404,36 +426,20 @@ pub(crate) fn spawn_scanner(tap: Arc<CaptureTap>, id: u64) {
 
 /// Install the hook for push-to-talk: resolved chord edges arrive on `tx`.
 pub(crate) fn spawn_listener(
-    chord: PttChord,
-    swallow_locks: bool,
+    shortcuts: Shortcuts,
     tx: Sender<PttEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(chord, swallow_locks, None, None, EventSink::Dictation(tx))
+    spawn_routed(shortcuts, EventSink::Dictation(tx))
 }
 
 pub(crate) fn spawn_shared_listener(
-    chord: PttChord,
-    swallow_locks: bool,
-    meeting: Option<PttChord>,
-    paste_last: Option<PttChord>,
+    shortcuts: Shortcuts,
     tx: Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(
-        chord,
-        swallow_locks,
-        meeting,
-        paste_last,
-        EventSink::Shared(tx),
-    )
+    spawn_routed(shortcuts, EventSink::Shared(tx))
 }
 
-fn spawn_routed(
-    chord: PttChord,
-    swallow_locks: bool,
-    meeting: Option<PttChord>,
-    paste_last: Option<PttChord>,
-    tx: EventSink,
-) -> Result<ListenerHandle, HotkeyError> {
+fn spawn_routed(shortcuts: Shortcuts, tx: EventSink) -> Result<ListenerHandle, HotkeyError> {
     let (capture_tx, capture_rx) = mpsc::channel();
     // The hook can receive events before the handle returns its liveness
     // flag. Until the tap is published those events go to the tracker.
@@ -442,12 +448,7 @@ fn spawn_routed(
         "hark-hotkey",
         HookState::Ptt {
             // Allocate once before installing the hook; key callbacks only borrow it.
-            tracker: Box::new(ShortcutTracker::new(
-                chord,
-                swallow_locks,
-                meeting,
-                paste_last,
-            )),
+            tracker: Box::new(ShortcutTracker::watching(shortcuts)),
             tx,
             tap: shared.clone(),
         },

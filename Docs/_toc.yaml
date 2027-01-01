@@ -79,6 +79,7 @@ pages:
       - "crates/hark-pipeline/src/tests.rs"
       - "crates/hark-pipeline/src/worker.rs"
       - "crates/hark-pipeline/src/worker/*.rs"
+      - "crates/hark-pipeline/src/hands_free.rs"
       - "crates/hark-pipeline/src/input.rs"
       - "crates/hark-pipeline/src/lifecycle.rs"
       - "crates/hark-pipeline/src/worker/recovery_tests.rs"
@@ -106,6 +107,7 @@ pages:
           - "crates/hark-pipeline/src/plan.rs"
           - "crates/hark-pipeline/src/worker.rs"
           - "crates/hark-pipeline/src/worker/*.rs"
+          - "crates/hark-pipeline/src/hands_free.rs"
           - "crates/hark-pipeline/src/input.rs"
           - "crates/hark-pipeline/src/stream.rs"
         diagrams_needed: true
@@ -423,6 +425,7 @@ pages:
       - "crates/hark-audio/src/mp3.rs"
       - "crates/hark-audio/src/mp3/*.rs"
       - "crates/hark-audio/tests/encrypted_audio.rs"
+      - "crates/hark-pipeline/src/hands_free.rs"
       - "crates/hark-hotkey/src/lib.rs"
       - "crates/hark-hotkey/src/hook_win.rs"
       - "crates/hark-hotkey/src/hook_mac.rs"
@@ -482,6 +485,7 @@ pages:
         source_files:
           - "crates/hark-hotkey/src/hook_linux.rs"
           - "crates/hark-hotkey/src/evdev_nodes*.rs"
+          - "crates/hark-pipeline/src/hands_free.rs"
           - "crates/hark-hotkey/src/edges.rs"
           - "crates/hark-hotkey/src/edges/*.rs"
           - "crates/hark-hotkey/src/shortcuts.rs"

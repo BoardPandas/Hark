@@ -41,7 +41,7 @@ Cloud transcription is bring-your-own-key, with Deepgram, OpenAI (batch gpt-tran
 
 **Meetings** run on Windows, Linux and macOS 14.2+: microphone and playback capture, live Me/Them transcripts, optional Deepgram or Gemini refinement and LLM notes, transcript search, colored speakers (Me included) that can be renamed, merged by name and moved line by line, speaker names guessed from names said in the call, notes that follow renames, explicit final-pass reruns from retained recordings, text/Word/subtitle/audio exports, and selected excerpts; Windows and macOS additionally have native OS share sheets. On Linux, system audio and detection come from PipeWire, and save dialogs use the desktop's zenity/kdialog ([Meetings](features/MEETINGS.md), [Meetings: Speakers](features/MEETINGS.md#speakers), [Audio Capture](features/AUDIO_CAPTURE.md)). On-device Primary keeps live meeting chunks local; the final pass and notes generation have independent settings. Audio is kept under a configurable cap, while eviction preserves transcripts and notes ([README: Features](../README.md#features), [Meetings: Privacy](features/MEETINGS.md#privacy)).
 
-The meeting shortcut works without dictation credentials. Recording and recovery require encrypted storage. On upgrade, Hark performs a one-time cleanup of older encrypted databases. If **History** reports that another reader is blocking cleanup, close other copies of Hark and restart it. Dictation can still insert text without saving history or statistics ([pipeline.rs:278-308](../crates/hark-app/src/pipeline.rs#L278-L308), [meeting.rs:113-129](../crates/hark-app/src/meeting.rs#L113-L129), [crypto.rs:714-732](../crates/hark-store/src/crypto.rs#L714-L732), [cleanup error](../crates/hark-store/src/lib.rs#L86-L89), [access.rs:30-56](../crates/hark-app/src/storage/access.rs#L30-L56)).
+The meeting shortcut works without dictation credentials. Recording and recovery require encrypted storage. On upgrade, Hark performs a one-time cleanup of older encrypted databases. If **History** reports that another reader is blocking cleanup, close other copies of Hark and restart it. Dictation can still insert text without saving history or statistics ([pipeline.rs:283-316](../crates/hark-app/src/pipeline.rs#L283-L316), [meeting.rs:113-129](../crates/hark-app/src/meeting.rs#L113-L129), [crypto.rs:714-732](../crates/hark-store/src/crypto.rs#L714-L732), [cleanup error](../crates/hark-store/src/lib.rs#L86-L89), [access.rs:30-56](../crates/hark-app/src/storage/access.rs#L30-L56)).
 
 An unreadable or invalid `config.toml` stops both features at startup. Hark leaves the file in place if it cannot read or back it up. See [Load and Save](core/CONFIGURATION.md#load-and-save) for the recovery filenames ([load_save.rs:164-212](../crates/hark-config/src/load_save.rs#L164-L212)).
 
@@ -122,7 +122,7 @@ Hark is one Cargo workspace with 17 member crates and one application binary ([C
 
 | Area | Crates | Responsibility |
 |---|---|---|
-| Shell | `hark-app`, `hark-single-instance` | A manual second launch or macOS reopen shows History. On Windows, if mutex creation is denied, Hark checks for the existing mutex with minimal access before yielding to the other instance ([app.rs:495-518](../crates/hark-app/src/app.rs#L495-L518), [macos.rs:26-52](../crates/hark-app/src/macos.rs#L26-L52), [lib.rs:305-334](../crates/hark-single-instance/src/lib.rs#L305-L334)). |
+| Shell | `hark-app`, `hark-single-instance` | A manual second launch or macOS reopen shows History. On Windows, if mutex creation is denied, Hark checks for the existing mutex with minimal access before yielding to the other instance ([app.rs:498-521](../crates/hark-app/src/app.rs#L498-L521), [macos.rs:26-52](../crates/hark-app/src/macos.rs#L26-L52), [lib.rs:305-334](../crates/hark-single-instance/src/lib.rs#L305-L334)). |
 | Input | `hark-hotkey`, `hark-audio` | Chord observation, continuous microphone capture, and (for meetings) per-process system-audio loopback, encrypted WAV spooling, and encrypted MP3 archiving (behind `hark-audio`'s default-on `mp3` feature) |
 | Recognition | `hark-stt`, `hark-local-stt` | Cloud adapters over PQ TLS 1.3, live streaming, optional Parakeet decoding with pinned SHA-512 verification, and the meeting-only Deepgram/Gemini final passes |
 | Text | `hark-spellbook`, `hark-voice` | Correction, invocations, cleanup, meeting-notes summarization with speaker tokens, and provider name guessing |
@@ -186,7 +186,7 @@ graph TD
 - Key-up appends the configured tail, then either finalizes the live turn or sends the preserved finished clip through a batch adapter. A failed live attempt may replay the clip, but no dictation receives more than one retry or replay ([README: Architecture](../README.md#architecture), [CLAUDE.md:30](../CLAUDE.md#L30)).
 - The spellbook corrects the transcript before invocation matching. A fired invocation injects its expansion verbatim and bypasses cleanup ([README: Architecture](../README.md#architecture)).
 - Non-invocation text may receive optional provider cleanup before clipboard injection; provider-cleaned Gemini output is not cleaned twice ([README: Architecture](../README.md#architecture), [README: Privacy](../README.md#privacy)).
-- After insertion, the app sends a record to the storage worker if available. Disabling history capture still allows numeric statistics. A failed paste can leave a recoverable History row without increasing counters ([pipeline.rs:682-736](../crates/hark-app/src/pipeline.rs#L682-L736), [storage/mod.rs:339-360](../crates/hark-app/src/storage/mod.rs#L339-L360)).
+- After insertion, the app sends a record to the storage worker if available. Disabling history capture still allows numeric statistics. A failed paste can leave a recoverable History row without increasing counters ([pipeline.rs:695-749](../crates/hark-app/src/pipeline.rs#L695-L749), [storage/mod.rs:339-360](../crates/hark-app/src/storage/mod.rs#L339-L360)).
 
 Sources: [README: Architecture](../README.md#architecture), [CLAUDE.md:26-30](../CLAUDE.md#L26-L30)
 <!-- END:AUTOGEN hark_01_overview_hotpath -->
@@ -204,6 +204,7 @@ Sources: [README: Architecture](../README.md#architecture), [CLAUDE.md:26-30](..
 | Understand process/thread structure and the pipeline in depth | [Architecture](core/ARCHITECTURE.md) |
 | Install or build the app locally | [Getting Started](GETTING_STARTED.md) |
 | Look up a domain term or acronym | [Glossary](GLOSSARY.md) |
+| Dictate without holding the keys | [Hands-free dictation](features/AUDIO_CAPTURE.md#hands-free-dictation) |
 | Give an app its own voice | [Voice per app](features/VOICE_CLEANUP.md#voice-per-app) |
 | Understand settings, defaults, and the BYOK keychain | [Configuration and Secrets](core/CONFIGURATION.md) |
 | Understand the SQLite history/stats schema | [Data Storage](core/DATA_STORAGE.md) |

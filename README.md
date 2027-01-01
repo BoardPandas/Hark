@@ -6,7 +6,7 @@ A lean, system-wide, push-to-talk voice dictation tool for **Windows**, **macOS*
 
 ## Features
 
-- **Push-to-talk dictation:** hold a shortcut, speak, and release to type polished English in the focused app.
+- **Push-to-talk dictation:** hold a shortcut, speak, and release to type polished English in the focused app. Optionally double-tap it to talk hands-free.
 - **Your providers or an on-device model:** bring your own cloud keys, or use Parakeet for local dictation.
 - **Spellbook and invocations:** correct your vocabulary and expand spoken phrases into text you wrote.
 - **Home and Insights:** a native dashboard with local usage trends, streaks, pace estimates, and completion latency; choose Light, Dark, Solarized Light, Solarized Dark, Parchment, or System. App tracking and retained-history word analysis are separate opt-ins. See [Desktop UI](Docs/features/DESKTOP_UI.md).
