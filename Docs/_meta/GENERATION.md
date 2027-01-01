@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Live session test peers (0.74.73, 2026-12-31)
+
+- Reviewed over `55ffa95`: `crates/hark-stt/src/gemini_live/session_tests.rs` and `crates/hark-stt/src/openai_live/session/tests.rs`.
+- Updated line citations in `features/TRANSCRIPTION.md`. The global baseline remains `784272c`.
+
 ## x11rb 0.14 in text injection (0.74.72, 2026-12-31)
 
 - Reviewed over `1ae91c5`: `crates/hark-inject/Cargo.toml`.
