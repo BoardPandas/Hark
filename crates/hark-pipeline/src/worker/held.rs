@@ -18,8 +18,8 @@ pub(crate) struct HeldClip {
     /// The clip as it went to the engines: 16 kHz mono, already normalised.
     pub(super) samples: Vec<f32>,
     pub(super) audio_ms: u64,
-    /// App identity captured at the time, when the user opted in.
-    pub(super) foreground_app: Option<String>,
+    /// The app it was aimed at, when Hark looked: a retry uses its voice.
+    pub(super) app: Option<String>,
 }
 
 impl Worker {
@@ -116,7 +116,8 @@ fn retry_clip(worker: &mut Worker, clip: &HeldClip) -> bool {
         );
         return false;
     }
-    let Some(shaped) = shape_transcript(worker, &outcome.transcript) else {
+    let plan = worker.cleanup.for_app(clip.app.as_deref());
+    let Some(shaped) = shape_transcript(worker, plan, &outcome.transcript) else {
         return false;
     };
     let record = build_record(
@@ -131,7 +132,7 @@ fn retry_clip(worker: &mut Worker, clip: &HeldClip) -> bool {
             delivered_by_stream: false,
             audio_ms: clip.audio_ms,
             total_ms: started.elapsed().as_millis() as u64,
-            foreground_app: clip.foreground_app.clone(),
+            app: clip.app.clone(),
         },
     );
     if !record.final_text.is_empty() {

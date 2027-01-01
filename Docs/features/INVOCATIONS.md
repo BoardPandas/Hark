@@ -32,7 +32,7 @@ The following files were used as evidence for this page:
 <!-- BEGIN:AUTOGEN hark_08b_invocations_overview -->
 ## Overview
 
-An invocation replaces a spoken trigger with text the user wrote. For example, saying “access granted” can insert a support checklist with its original line breaks. The worker corrects the transcript with the Spellbook **before** looking for triggers ([shape.rs:19-45](../../crates/hark-pipeline/src/worker/shape.rs#L19-L45), [invocations.rs:45-57](../../crates/hark-config/src/invocations.rs#L45-L57)).
+An invocation replaces a spoken trigger with text the user wrote. For example, saying “access granted” can insert a support checklist with its original line breaks. The worker corrects the transcript with the Spellbook **before** looking for triggers ([shape.rs:20-47](../../crates/hark-pipeline/src/worker/shape.rs#L20-L47), [invocations.rs:45-57](../../crates/hark-config/src/invocations.rs#L45-L57)).
 
 ```mermaid
 graph TD
@@ -50,7 +50,7 @@ graph TD
 
 A trigger can replace the entire dictation or just a phrase. Either way, Hark skips the separate cleanup call for the entire result. For delivered invocations, word totals count the source transcript so a two-word trigger still counts as two words even if it inserts a paragraph ([expander.rs:237-293](../../crates/hark-spellbook/src/expander.rs#L237-L293), [lib.rs:598-611](../../crates/hark-store/src/lib.rs#L598-L611)).
 
-Sources: [shape.rs:19-45](../../crates/hark-pipeline/src/worker/shape.rs#L19-L45), [invocations.rs:45-57](../../crates/hark-config/src/invocations.rs#L45-L57), [expander.rs:237-293](../../crates/hark-spellbook/src/expander.rs#L237-L293), [lib.rs:598-611](../../crates/hark-store/src/lib.rs#L598-L611)
+Sources: [shape.rs:20-47](../../crates/hark-pipeline/src/worker/shape.rs#L20-L47), [invocations.rs:45-57](../../crates/hark-config/src/invocations.rs#L45-L57), [expander.rs:237-293](../../crates/hark-spellbook/src/expander.rs#L237-L293), [lib.rs:598-611](../../crates/hark-store/src/lib.rs#L598-L611)
 <!-- END:AUTOGEN hark_08b_invocations_overview -->
 
 ---
@@ -84,7 +84,7 @@ Sources: [expander.rs:17-40](../../crates/hark-spellbook/src/expander.rs#L17-L40
 <!-- BEGIN:AUTOGEN hark_08b_invocations_cleanup -->
 ## Why a Fired Invocation Skips Cleanup
 
-The worker passes no cleanup plan to `cleaned_text` when a trigger fires or the provider has already cleaned the transcript. This keeps canned text out of the cleanup request, its response guards and the second Spellbook pass. A separate check preserves the final period of a one-word expansion such as `Ph.D.` ([shape.rs:19-38](../../crates/hark-pipeline/src/worker/shape.rs#L19-L38), [shape.rs:56-84](../../crates/hark-pipeline/src/worker/shape.rs#L56-L84)).
+The worker passes no cleanup plan to `cleaned_text` when a trigger fires or the provider has already cleaned the transcript. This keeps canned text out of the cleanup request, its response guards and the second Spellbook pass. A separate check preserves the final period of a one-word expansion such as `Ph.D.` ([shape.rs:20-40](../../crates/hark-pipeline/src/worker/shape.rs#L20-L40), [shape.rs:58-86](../../crates/hark-pipeline/src/worker/shape.rs#L58-L86)).
 
 ```rust
     let plan = worker
@@ -95,11 +95,11 @@ The worker passes no cleanup plan to `cleaned_text` when a trigger fires or the 
 
 For an **Anywhere** match this also leaves filler words around the expansion untouched by the cleanup voice. The editor warns about this beside the scope control ([editor.rs:200-231](../../crates/hark-app/src/ui/invocations/editor.rs#L200-L231)).
 
-Both ordinary dictation and a History retry use `shape_transcript`. For ordinary dictation the worker updates paste-last when it starts an injection attempt. A successful retry also updates paste-last and returns the result to History without automatically pasting it ([worker.rs:595-608](../../crates/hark-pipeline/src/worker.rs#L595-L608), [worker.rs:653-681](../../crates/hark-pipeline/src/worker.rs#L653-L681), [held.rs:105-131](../../crates/hark-pipeline/src/worker/held.rs#L105-L131)).
+Both ordinary dictation and a History retry use `shape_transcript`. For ordinary dictation the worker updates paste-last when it starts an injection attempt. A successful retry also updates paste-last and returns the result to History without automatically pasting it ([worker.rs:626-640](../../crates/hark-pipeline/src/worker.rs#L626-L640), [worker.rs:684-712](../../crates/hark-pipeline/src/worker.rs#L684-L712), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132)).
 
 The worker tests cover all four combinations of invocation and provider cleanup. A separate test uses a cleaner that would panic if called and checks both the exact expansion and the absence of cleanup timing ([tests.rs:217-233](../../crates/hark-pipeline/src/worker/tests.rs#L217-L233), [tests.rs:417-440](../../crates/hark-pipeline/src/worker/tests.rs#L417-L440)).
 
-Sources: [shape.rs:19-84](../../crates/hark-pipeline/src/worker/shape.rs#L19-L84), [editor.rs:200-231](../../crates/hark-app/src/ui/invocations/editor.rs#L200-L231), [worker.rs:595-681](../../crates/hark-pipeline/src/worker.rs#L595-L681), [held.rs:105-131](../../crates/hark-pipeline/src/worker/held.rs#L105-L131), [tests.rs:417-440](../../crates/hark-pipeline/src/worker/tests.rs#L417-L440)
+Sources: [shape.rs:20-86](../../crates/hark-pipeline/src/worker/shape.rs#L20-L86), [editor.rs:200-231](../../crates/hark-app/src/ui/invocations/editor.rs#L200-L231), [worker.rs:626-712](../../crates/hark-pipeline/src/worker.rs#L626-L712), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132), [tests.rs:417-440](../../crates/hark-pipeline/src/worker/tests.rs#L417-L440)
 <!-- END:AUTOGEN hark_08b_invocations_cleanup -->
 
 ---
@@ -116,7 +116,7 @@ Each `[[invocations.entries]]` table defines one rule. Older entries default to 
 | `expansion` | string | `""` | Text to insert, including any line breaks |
 | `scope` | `"utterance"` or `"anywhere"` | `"utterance"` | Where a trigger may fire |
 
-The sample configuration shows how to add an entry ([default-config.toml:137-161](../../config/default-config.toml#L137-L161)).
+The sample configuration shows how to add an entry ([default-config.toml:150-174](../../config/default-config.toml#L150-L174)).
 
 ```toml
 [[invocations.entries]]
@@ -131,7 +131,7 @@ and the asset inventory.
 
 At startup, `build_expander` calls `Expander::with_aliases`. A trigger needs at least two words, a nonempty expansion and a normalized phrase unclaimed by any earlier valid trigger or alternate. Invalid alternates are skipped individually. These checks leave the settings file usable so the user can repair the entry in the editor. The pipeline logs counts only ([invocations.rs:1-10](../../crates/hark-config/src/invocations.rs#L1-L10), [expander.rs:101-162](../../crates/hark-spellbook/src/expander.rs#L101-L162), [plan.rs:19-57](../../crates/hark-pipeline/src/plan.rs#L19-L57)).
 
-Sources: [invocations.rs:14-63](../../crates/hark-config/src/invocations.rs#L14-L63), [invocations.rs:90-159](../../crates/hark-config/src/invocations.rs#L90-L159), [default-config.toml:137-161](../../config/default-config.toml#L137-L161), [expander.rs:28-31](../../crates/hark-spellbook/src/expander.rs#L28-L31), [expander.rs:101-162](../../crates/hark-spellbook/src/expander.rs#L101-L162), [plan.rs:19-57](../../crates/hark-pipeline/src/plan.rs#L19-L57)
+Sources: [invocations.rs:14-63](../../crates/hark-config/src/invocations.rs#L14-L63), [invocations.rs:90-159](../../crates/hark-config/src/invocations.rs#L90-L159), [default-config.toml:150-174](../../config/default-config.toml#L150-L174), [expander.rs:28-31](../../crates/hark-spellbook/src/expander.rs#L28-L31), [expander.rs:101-162](../../crates/hark-spellbook/src/expander.rs#L101-L162), [plan.rs:19-57](../../crates/hark-pipeline/src/plan.rs#L19-L57)
 <!-- END:AUTOGEN hark_08b_invocations_config -->
 
 ---
@@ -163,7 +163,7 @@ Sources: [mod.rs:122-232](../../crates/hark-app/src/ui/invocations/mod.rs#L122-L
 - **Empty or unmatched input** passes through unchanged. An empty rule set skips tokenization ([expander.rs:216-231](../../crates/hark-spellbook/src/expander.rs#L216-L231)).
 - **Multiple Anywhere matches** can insert several expansions. `fired` holds the first trigger found in matcher order, while the replacements are applied in text order ([expander.rs:253-293](../../crates/hark-spellbook/src/expander.rs#L253-L293)).
 - **Gemini Live Smart** supplies the same tidied string in `text` and `cleaned`, so the matcher sees tidied wording. Use Verbatim when exact trigger wording matters. A recognized Smart refusal fails before matching. A cloud replay requests Verbatim, and a ready Backup model can transcribe the clip locally first ([mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-131](../../crates/hark-pipeline/src/route.rs#L113-L131), [local.rs:263-281](../../crates/hark-pipeline/src/local.rs#L263-L281)).
-- **Logging** must exclude settings, phrases and expansions. The expansion step logs counts and elapsed time ([invocations.rs:38-45](../../crates/hark-config/src/invocations.rs#L38-L45), [shape.rs:172-184](../../crates/hark-pipeline/src/worker/shape.rs#L172-L184)).
+- **Logging** must exclude settings, phrases and expansions. The expansion step logs counts and elapsed time ([invocations.rs:38-45](../../crates/hark-config/src/invocations.rs#L38-L45), [shape.rs:174-186](../../crates/hark-pipeline/src/worker/shape.rs#L174-L186)).
 
 ### History and Insights
 
@@ -171,7 +171,7 @@ With capture enabled, Hark encrypts the trigger alongside the source and final t
 
 Only delivered dictations update stats. For an invocation, the spoken-word total and optional local word analysis use `raw_text`. Word analysis ignores quotation marks around a word and keeps apostrophes inside contractions ([patterns.rs:42-57](../../crates/hark-store/src/insights/patterns.rs#L42-L57)). **Words in invocation output** counts all of `final_text`, including surrounding speech for an Anywhere match. Numeric Insights retain these counts for up to 366 days independently of transcript capture ([lib.rs:313-331](../../crates/hark-store/src/lib.rs#L313-L331), [lib.rs:598-611](../../crates/hark-store/src/lib.rs#L598-L611), [patterns.rs:32-57](../../crates/hark-store/src/insights/patterns.rs#L32-L57), [persistence.rs:7-37](../../crates/hark-store/src/insights/persistence.rs#L7-L37), [types.rs:7](../../crates/hark-store/src/insights/types.rs#L7)).
 
-Sources: [expander.rs:216-293](../../crates/hark-spellbook/src/expander.rs#L216-L293), [mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-131](../../crates/hark-pipeline/src/route.rs#L113-L131), [local.rs:263-281](../../crates/hark-pipeline/src/local.rs#L263-L281), [shape.rs:172-184](../../crates/hark-pipeline/src/worker/shape.rs#L172-L184), [lib.rs:283-331](../../crates/hark-store/src/lib.rs#L283-L331), [row.rs:176-189](../../crates/hark-app/src/ui/history/row.rs#L176-L189), [selection.rs:52-56](../../crates/hark-app/src/ui/history/selection.rs#L52-L56), [persistence.rs:7-37](../../crates/hark-store/src/insights/persistence.rs#L7-L37), [patterns.rs:32-57](../../crates/hark-store/src/insights/patterns.rs#L32-L57)
+Sources: [expander.rs:216-293](../../crates/hark-spellbook/src/expander.rs#L216-L293), [mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-131](../../crates/hark-pipeline/src/route.rs#L113-L131), [local.rs:263-281](../../crates/hark-pipeline/src/local.rs#L263-L281), [shape.rs:174-186](../../crates/hark-pipeline/src/worker/shape.rs#L174-L186), [lib.rs:283-331](../../crates/hark-store/src/lib.rs#L283-L331), [row.rs:176-189](../../crates/hark-app/src/ui/history/row.rs#L176-L189), [selection.rs:52-56](../../crates/hark-app/src/ui/history/selection.rs#L52-L56), [persistence.rs:7-37](../../crates/hark-store/src/insights/persistence.rs#L7-L37), [patterns.rs:32-57](../../crates/hark-store/src/insights/patterns.rs#L32-L57)
 <!-- END:AUTOGEN hark_08b_invocations_edge -->
 
 ---

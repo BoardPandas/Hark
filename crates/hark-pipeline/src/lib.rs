@@ -22,6 +22,7 @@ mod stream;
 mod worker;
 
 pub use events::{DictationRecord, FailStage, PipelineEvent};
+pub use foreground::{can_see_apps, next_app};
 pub use hark_audio::LevelMeter;
 #[cfg(target_os = "linux")]
 pub use hark_inject::release_x11_clipboard;
@@ -284,7 +285,7 @@ fn run_inner(
             fallback_cfg.model
         );
     }
-    let prewarm_url = speech_prewarm_url(&fallback_cfg, cleanup.as_ref());
+    let prewarm_url = speech_prewarm_url(&fallback_cfg, cleanup.any());
 
     let local = build_local(settings);
     let mode = settings.local_stt.mode;

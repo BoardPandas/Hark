@@ -138,6 +138,8 @@ Each `kind` carries its own default endpoint and model, and `openai-compatible` 
 | `gemini` | Live API WebSocket (fixed host) | `gemini-transcribe-live-1` |
 | `openai-compatible` | none, must be set explicitly | none, must be set explicitly |
 
+The sample file also shows `[voice]` and the `[[voice.apps]]` rules that give one app its own voice. [Voice per app](features/VOICE_CLEANUP.md#voice-per-app) explains them ([default-config.toml](../config/default-config.toml)).
+
 Gemini and OpenAI with **Live transcribe** enabled stream audio while you hold the shortcut. If the stream fails or the hold exceeds the configured limit, Hark can [replay a finished clip](../crates/hark-pipeline/src/stream.rs) on release. For long holds only the most recent configured window is replayed. See [Transcription](features/TRANSCRIPTION.md#openai-live-transcribe) for provider details. On a quiet microphone, batch transcription may work better because it normalizes the whole clip before sending it.
 
 Older Groq configurations load as `openai-compatible` with Groq's URL and model. Hark copies the old key only into an empty destination and skips a destination marked as explicitly cleared ([keychain/lib.rs:205-218](../crates/hark-keychain/src/lib.rs#L205-L218), [keychain/lib.rs:234-251](../crates/hark-keychain/src/lib.rs#L234-L251)).

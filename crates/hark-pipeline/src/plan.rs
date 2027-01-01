@@ -95,21 +95,51 @@ pub fn cleanup_config(
     }
 }
 
-/// Build the optional cleanup step. Fail-open at every layer (unresolvable
-/// provider, missing key, adapter build failure): warn once and return None,
-/// which the worker treats as Verbatim. The pipeline must start regardless;
-/// STT keeps working when the optional feature cannot.
+/// Build the optional cleanup step: the default voice and each app's own. They
+/// share one provider and key, read once, and differ only in the prompt.
 pub(crate) fn build_cleanup(
     settings: &Settings,
     client: reqwest::blocking::Client,
     stt_api_key: &str,
-) -> Option<worker::CleanupPlan> {
+) -> worker::Cleanup {
+    let account = cleanup_account(settings, stt_api_key);
+    let plan = |voice| {
+        let (resolved, api_key) = account.as_ref()?;
+        cleanup_plan(settings, client.clone(), resolved, api_key, voice)
+    };
+    let apps: Vec<_> = settings
+        .voice
+        .apps
+        .iter()
+        .map(|rule| worker::AppVoice {
+            rule: rule.clone(),
+            plan: plan(rule.voice),
+        })
+        .collect();
+    if !apps.is_empty() {
+        // Which apps they are is the user's business, not the log's.
+        log::info!("{} app(s) have a voice of their own", apps.len());
+    }
+    worker::Cleanup {
+        default: plan(settings.voice.default),
+        apps,
+    }
+}
+
+/// The provider and key cleanup runs on. Fail-open at every layer
+/// (unresolvable provider, missing key): warn once and return None, which the
+/// worker treats as Verbatim. The pipeline must start regardless; STT keeps
+/// working when the optional feature cannot.
+fn cleanup_account(
+    settings: &Settings,
+    stt_api_key: &str,
+) -> Option<(hark_config::ResolvedCleanupProvider, String)> {
     use hark_config::{CleanupKeySource, CleanupResolution};
 
     let resolved = match hark_config::resolve_cleanup_provider(
         &settings.provider,
         &settings.voice,
-        settings.voice.default,
+        settings.voice.cleanup_voice(),
     ) {
         CleanupResolution::Verbatim => return None,
         CleanupResolution::VerbatimWithWarning { reason } => {
@@ -139,7 +169,21 @@ pub(crate) fn build_cleanup(
         log::warn!("cleanup key missing; running verbatim");
         return None;
     }
-    let config = cleanup_config(settings, &resolved, settings.voice.default, api_key);
+    Some((resolved, api_key))
+}
+
+/// One voice's cleanup step. `None` for Verbatim, which never makes a call.
+fn cleanup_plan(
+    settings: &Settings,
+    client: reqwest::blocking::Client,
+    resolved: &hark_config::ResolvedCleanupProvider,
+    api_key: &str,
+    voice: hark_config::VoiceName,
+) -> Option<worker::CleanupPlan> {
+    if voice == hark_config::VoiceName::Verbatim {
+        return None;
+    }
+    let config = cleanup_config(settings, resolved, voice, api_key.to_string());
     let voice = config.voice;
     let adapter = match hark_voice::openai_compatible::OpenAiCompatibleChat::new(&config, client) {
         Ok(a) => a,
@@ -167,7 +211,7 @@ pub(crate) fn build_cleanup(
     Some(worker::CleanupPlan {
         cleaner: Box::new(adapter),
         voice,
-        model: resolved.model,
+        model: resolved.model.clone(),
         skip_below_words: settings.voice.skip_below_words,
         max_expansion_ratio: settings.voice.max_expansion_ratio,
         prewarm_url,

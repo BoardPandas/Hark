@@ -14,12 +14,12 @@ The following files were used as evidence for this page:
 - [crates/hark-voice/src/speaker_refs.rs](../../crates/hark-voice/src/speaker_refs.rs)
 - [crates/hark-voice/src/speaker_names.rs](../../crates/hark-voice/src/speaker_names.rs)
 - [crates/hark-pipeline/src/meeting/speakers.rs](../../crates/hark-pipeline/src/meeting/speakers.rs)
-- [crates/hark-config/src/voice.rs:1-336](../../crates/hark-config/src/voice.rs#L1-L336)
+- [crates/hark-config/src/voice.rs:1-398](../../crates/hark-config/src/voice.rs#L1-L398)
 - [crates/hark-config/src/provider.rs](../../crates/hark-config/src/provider.rs)
 - [crates/hark-pipeline/src/plan.rs](../../crates/hark-pipeline/src/plan.rs)
 - [crates/hark-pipeline/src/worker.rs](../../crates/hark-pipeline/src/worker.rs)
-- [crates/hark-pipeline/src/worker/shape.rs:1-214](../../crates/hark-pipeline/src/worker/shape.rs#L1-L214)
-- [crates/hark-pipeline/src/worker/record.rs:1-79](../../crates/hark-pipeline/src/worker/record.rs#L1-L79)
+- [crates/hark-pipeline/src/worker/shape.rs:1-216](../../crates/hark-pipeline/src/worker/shape.rs#L1-L216)
+- [crates/hark-pipeline/src/worker/record.rs:1-84](../../crates/hark-pipeline/src/worker/record.rs#L1-L84)
 - [crates/hark-pipeline/src/meeting/finish.rs](../../crates/hark-pipeline/src/meeting/finish.rs)
 - [crates/hark-stt/src/lib.rs](../../crates/hark-stt/src/lib.rs)
 - [crates/hark-stt/src/gemini_live/mode.rs](../../crates/hark-stt/src/gemini_live/mode.rs)
@@ -45,7 +45,7 @@ does not disable new-meeting summaries
 <!-- BEGIN:AUTOGEN hark_09_voice_cleanup_overview -->
 ## Overview
 
-A non-Verbatim voice can send the corrected transcript to a chat-completions provider before injection. The worker skips this request for a fired invocation, a provider-cleaned transcript, a missing cleanup plan or an utterance below the word threshold. A failed or rejected rewrite leaves the first Spellbook pass intact ([shape.rs:19-38](../../crates/hark-pipeline/src/worker/shape.rs#L19-L38), [shape.rs:66-143](../../crates/hark-pipeline/src/worker/shape.rs#L66-L143)).
+A non-Verbatim voice can send the corrected transcript to a chat-completions provider before injection. The worker skips this request for a fired invocation, a provider-cleaned transcript, a missing cleanup plan or an utterance below the word threshold. A failed or rejected rewrite leaves the first Spellbook pass intact ([shape.rs:20-40](../../crates/hark-pipeline/src/worker/shape.rs#L20-L40), [shape.rs:68-145](../../crates/hark-pipeline/src/worker/shape.rs#L68-L145)).
 
 ```mermaid
 graph TD
@@ -65,7 +65,17 @@ Cleanup runs on the worker with a 3-second connection limit. The total request b
 
 [Meeting notes](MEETINGS.md) resolve the Notes voice even when dictation uses Verbatim. If the speech provider has no chat preset and no override is set, the meeting notice directs you to **Cleanup provider** in Settings. You can leave the dictation voice unchanged ([speakers.rs:48-74](../../crates/hark-pipeline/src/meeting/speakers.rs#L48-L74), [finish.rs:456-481](../../crates/hark-pipeline/src/meeting/finish.rs#L456-L481), [finish.rs:628-643](../../crates/hark-pipeline/src/meeting/finish.rs#L628-L643)).
 
-Sources: [shape.rs:19-143](../../crates/hark-pipeline/src/worker/shape.rs#L19-L143), [lib.rs:33-74](../../crates/hark-voice/src/lib.rs#L33-L74), [speakers.rs:48-74](../../crates/hark-pipeline/src/meeting/speakers.rs#L48-L74), [finish.rs:456-497](../../crates/hark-pipeline/src/meeting/finish.rs#L456-L497)
+Sources: [shape.rs:20-145](../../crates/hark-pipeline/src/worker/shape.rs#L20-L145), [lib.rs:33-74](../../crates/hark-voice/src/lib.rs#L33-L74), [speakers.rs:48-74](../../crates/hark-pipeline/src/meeting/speakers.rs#L48-L74), [finish.rs:456-497](../../crates/hark-pipeline/src/meeting/finish.rs#L456-L497)
+
+### Voice per app
+
+`[[voice.apps]]` gives an app its own voice, such as Casual in a chat app. Every other app uses `voice.default`. All voices share one cleanup provider and key. At startup the pipeline builds one cleanup step per rule ([plan.rs](../../crates/hark-pipeline/src/plan.rs), [worker.rs](../../crates/hark-pipeline/src/worker.rs)).
+
+Hark looks up the app in front when the shortcut engages and uses that app's voice even if focus moves before release. The lookup runs on its own thread while you speak. If the answer has not arrived by the time the transcript is ready, the dictation uses the default voice. It never waits. An app set to Verbatim makes no cleanup call, and Gemini Smart still replaces every voice. Retrying a failed dictation from History uses the voice of the app it was meant for.
+
+The name is used for this and then dropped. It is saved with the dictation only if **Settings → Privacy** allows app names in Insights, and it never appears in the log. Wayland does not tell Hark which app is in front, so rules have no effect there.
+
+In **Settings → Dictation → Voice per app**, choose **Add an app…** and switch to the app. Hark adds the first app that stays in front for a second ([app_voices.rs](../../crates/hark-app/src/ui/settings/app_voices.rs), [foreground.rs](../../crates/hark-pipeline/src/foreground.rs)).
 <!-- END:AUTOGEN hark_09_voice_cleanup_overview -->
 
 ---
@@ -91,9 +101,9 @@ Hark currently recognizes 11 voice names. The runtime parser ignores case and su
 
 The built-in instructions are defined together so their behavior is explicit and testable ([voices.rs:188-234](../../crates/hark-voice/src/voices.rs#L188-L234)). Every built-in prompt also receives a no-em/en-dash clause and a length-discipline clause; `custom` is the escape hatch and receives neither, because deliberate expansion or formatting may be the user's request. All prompts end with the return-only clause, and spellbook terms present as whole words ("cloud" is not present in "Cloudflare") are protected within a bounded 400-token-equivalent budget ([voices.rs:110-186](../../crates/hark-voice/src/voices.rs#L110-L186), [voices.rs:307-344](../../crates/hark-voice/src/voices.rs#L307-L344)).
 
-The default voice is `clean`. Hark skips cleanup below five words and rejects built-in output above the larger of 1.4 times the input word count and the input count plus three. Setting a gate to zero disables it. The post-response expansion guard does not apply to `custom` ([voice.rs:49-84](../../crates/hark-config/src/voice.rs#L49-L84), [voices.rs:236-258](../../crates/hark-voice/src/voices.rs#L236-L258)).
+The default voice is `clean`. Hark skips cleanup below five words and rejects built-in output above the larger of 1.4 times the input word count and the input count plus three. Setting a gate to zero disables it. The post-response expansion guard does not apply to `custom` ([voice.rs:49-123](../../crates/hark-config/src/voice.rs#L49-L123), [voices.rs:236-258](../../crates/hark-voice/src/voices.rs#L236-L258)).
 
-Sources: [crates/hark-voice/src/voices.rs:8-138](../../crates/hark-voice/src/voices.rs#L8-L138), [crates/hark-voice/src/voices.rs:163-344](../../crates/hark-voice/src/voices.rs#L163-L344), [crates/hark-config/src/voice.rs:49-84](../../crates/hark-config/src/voice.rs#L49-L84)
+Sources: [crates/hark-voice/src/voices.rs:8-138](../../crates/hark-voice/src/voices.rs#L8-L138), [crates/hark-voice/src/voices.rs:163-344](../../crates/hark-voice/src/voices.rs#L163-L344), [crates/hark-config/src/voice.rs:49-123](../../crates/hark-config/src/voice.rs#L49-L123)
 <!-- END:AUTOGEN hark_09_voice_cleanup_voices -->
 
 ---
@@ -113,23 +123,23 @@ Sources: [crates/hark-voice/src/voices.rs:8-138](../../crates/hark-voice/src/voi
 
 **Use a different provider for cleanup** offers OpenAI, Gemini and OpenAI-compatible endpoints. Switching presets resets the model, gateway, key account and tuning. Gemini chat works even in builds without live speech. When the override shares the speech account, Settings shows whether the key is stored, missing or inaccessible. Primary mode exposes the shared key editor here ([cleanup.rs:29-58](../../crates/hark-app/src/ui/settings/cleanup.rs#L29-L58), [cleanup.rs:117-146](../../crates/hark-app/src/ui/settings/cleanup.rs#L117-L146)).
 
-Inherited cleanup honors a custom speech gateway. For Gemini, an omitted speech URL or a saved copy of Google's old `https://generativelanguage.googleapis.com/v1beta` default selects the chat URL ending in `/v1beta/openai`. This correction leaves explicit `[voice.provider]` URLs alone ([voice.rs:341-360](../../crates/hark-config/src/voice.rs#L341-L360), [voice.rs:488-508](../../crates/hark-config/src/voice.rs#L488-L508)).
+Inherited cleanup honors a custom speech gateway. For Gemini, an omitted speech URL or a saved copy of Google's old `https://generativelanguage.googleapis.com/v1beta` default selects the chat URL ending in `/v1beta/openai`. This correction leaves explicit `[voice.provider]` URLs alone ([voice.rs:403-422](../../crates/hark-config/src/voice.rs#L403-L422), [voice.rs:594-614](../../crates/hark-config/src/voice.rs#L594-L614)).
 
-Only the OpenAI preset with `gpt-6-luna` supplies `reasoning_effort = "none"` automatically. Other models use their own defaults. A nonblank override wins. See [Voice Presets Config](../core/CONFIGURATION.md#voice-presets-config) for compatible endpoints that require a model ID ([voice.rs:139-146](../../crates/hark-config/src/voice.rs#L139-L146), [voice.rs:205-213](../../crates/hark-config/src/voice.rs#L205-L213), [openai_compatible.rs:67-81](../../crates/hark-voice/src/openai_compatible.rs#L67-L81)).
+Only the OpenAI preset with `gpt-6-luna` supplies `reasoning_effort = "none"` automatically. Other models use their own defaults. A nonblank override wins. See [Voice Presets Config](../core/CONFIGURATION.md#voice-presets-config) for compatible endpoints that require a model ID ([voice.rs:179-186](../../crates/hark-config/src/voice.rs#L179-L186), [voice.rs:245-253](../../crates/hark-config/src/voice.rs#L245-L253), [openai_compatible.rs:67-81](../../crates/hark-voice/src/openai_compatible.rs#L67-L81)).
 
-Dictation and both Settings tests use `hark_pipeline::cleanup_config` for the model options, prompt and Spellbook terms. **Test cleanup** uses Clean when the default voice is Verbatim. Save first if the test would send an existing account’s key to a new address ([keys.rs:108-139](../../crates/hark-app/src/ui/settings/keys.rs#L108-L139)). The button stays disabled without a provider. Changing the key, resolved provider or test voice clears stale results ([plan.rs:77-96](../../crates/hark-pipeline/src/plan.rs#L77-L96), [test.rs:231-267](../../crates/hark-app/src/ui/settings/test.rs#L231-L267), [cleanup.rs:228-274](../../crates/hark-app/src/ui/settings/cleanup.rs#L228-L274), [cleanup.rs:287-294](../../crates/hark-app/src/ui/settings/cleanup.rs#L287-L294)).
+Dictation and both Settings tests use `hark_pipeline::cleanup_config` for the model options, prompt and Spellbook terms. **Test cleanup** uses Clean when the default voice is Verbatim. Save first if the test would send an existing account’s key to a new address ([keys.rs:108-139](../../crates/hark-app/src/ui/settings/keys.rs#L108-L139)). The button stays disabled without a provider. Changing the key, resolved provider or test voice clears stale results ([plan.rs:77-96](../../crates/hark-pipeline/src/plan.rs#L77-L96), [test.rs:231-267](../../crates/hark-app/src/ui/settings/test.rs#L231-L267), [cleanup.rs:232-278](../../crates/hark-app/src/ui/settings/cleanup.rs#L232-L278), [cleanup.rs:291-298](../../crates/hark-app/src/ui/settings/cleanup.rs#L291-L298)).
 
 The `cleanup_spike` example uses the same OpenAI preset, including `reasoning_effort = "none"` and no temperature, alongside a pinned comparison model ([cleanup_spike.rs:79-101](../../crates/hark-voice/examples/cleanup_spike.rs#L79-L101), [cleanup_spike.rs:414-429](../../crates/hark-voice/examples/cleanup_spike.rs#L414-L429)).
 
-With cloud speech enabled, speech and cleanup share one startup GET when their base URLs match. A different cleanup URL gets its own GET. Gemini Live needs HTTP warm-up only for cleanup ([plan.rs:152-156](../../crates/hark-pipeline/src/plan.rs#L152-L156), [plan.rs:275-285](../../crates/hark-pipeline/src/plan.rs#L275-L285), [worker.rs:131-147](../../crates/hark-pipeline/src/worker.rs#L131-L147)).
+With cloud speech enabled, speech and cleanup share one startup GET when their base URLs match. A different cleanup URL gets its own GET. Gemini Live needs HTTP warm-up only for cleanup ([plan.rs:196-200](../../crates/hark-pipeline/src/plan.rs#L196-L200), [plan.rs:319-329](../../crates/hark-pipeline/src/plan.rs#L319-L329), [worker.rs:167-179](../../crates/hark-pipeline/src/worker.rs#L167-L179)).
 
-**On-device Primary skips both startup requests.** With a nonblank key, an eligible voice can still send text for cleanup. If the inherited speech key is missing or blank, Hark skips the request and keeps the corrected transcript ([plan.rs:122-142](../../crates/hark-pipeline/src/plan.rs#L122-L142), [tests.rs:441-448](../../crates/hark-pipeline/src/tests.rs#L441-L448), [prewarm_tests.rs:364-382](../../crates/hark-pipeline/src/worker/prewarm_tests.rs#L364-L382)).
+**On-device Primary skips both startup requests.** With a nonblank key, an eligible voice can still send text for cleanup. If the inherited speech key is missing or blank, Hark skips the request and keeps the corrected transcript ([plan.rs:152-172](../../crates/hark-pipeline/src/plan.rs#L152-L172), [tests.rs:443-468](../../crates/hark-pipeline/src/tests.rs#L443-L468), [prewarm_tests.rs:364-382](../../crates/hark-pipeline/src/worker/prewarm_tests.rs#L364-L382)).
 
 The adapter fences the input in `<transcript>` tags and tells the model to edit the content. It protects only terms found in that input and clamps `max_completion_tokens` to 512–4,096. `CleanupConfig` redacts the API key and custom prompt in debug output and shows only a term count ([openai_compatible.rs:20-58](../../crates/hark-voice/src/openai_compatible.rs#L20-L58), [openai_compatible.rs:226-241](../../crates/hark-voice/src/openai_compatible.rs#L226-L241), [openai_compatible.rs:284-297](../../crates/hark-voice/src/openai_compatible.rs#L284-L297)).
 
 Each request gets 4 seconds plus 5 ms per input character, capped at 10 seconds. For example, 200 characters get 5 seconds and 1,200 get 10. The request and its error handler use the same bound ([lib.rs:38-55](../../crates/hark-voice/src/lib.rs#L38-L55), [lib.rs:80-89](../../crates/hark-voice/src/lib.rs#L80-L89), [openai_compatible.rs:299-315](../../crates/hark-voice/src/openai_compatible.rs#L299-L315)).
 
-Sources: [Cargo.toml:9-17](../../crates/hark-voice/Cargo.toml#L9-L17), [openai_compatible.rs:16-114](../../crates/hark-voice/src/openai_compatible.rs#L16-L114), [openai_compatible.rs:226-329](../../crates/hark-voice/src/openai_compatible.rs#L226-L329), [voice.rs:285-372](../../crates/hark-config/src/voice.rs#L285-L372), [plan.rs:77-169](../../crates/hark-pipeline/src/plan.rs#L77-L169), [test.rs:231-267](../../crates/hark-app/src/ui/settings/test.rs#L231-L267), [cleanup.rs:228-294](../../crates/hark-app/src/ui/settings/cleanup.rs#L228-L294), [worker.rs:131-147](../../crates/hark-pipeline/src/worker.rs#L131-L147), [tests.rs:441-448](../../crates/hark-pipeline/src/tests.rs#L441-L448), [prewarm_tests.rs:345-382](../../crates/hark-pipeline/src/worker/prewarm_tests.rs#L345-L382), [lib.rs:33-55](../../crates/hark-voice/src/lib.rs#L33-L55)
+Sources: [Cargo.toml:9-17](../../crates/hark-voice/Cargo.toml#L9-L17), [openai_compatible.rs:16-114](../../crates/hark-voice/src/openai_compatible.rs#L16-L114), [openai_compatible.rs:226-329](../../crates/hark-voice/src/openai_compatible.rs#L226-L329), [voice.rs:347-434](../../crates/hark-config/src/voice.rs#L347-L434), [plan.rs:77-213](../../crates/hark-pipeline/src/plan.rs#L77-L213), [test.rs:231-267](../../crates/hark-app/src/ui/settings/test.rs#L231-L267), [cleanup.rs:232-298](../../crates/hark-app/src/ui/settings/cleanup.rs#L232-L298), [worker.rs:167-179](../../crates/hark-pipeline/src/worker.rs#L167-L179), [tests.rs:443-468](../../crates/hark-pipeline/src/tests.rs#L443-L468), [prewarm_tests.rs:345-382](../../crates/hark-pipeline/src/worker/prewarm_tests.rs#L345-L382), [lib.rs:33-55](../../crates/hark-voice/src/lib.rs#L33-L55)
 <!-- END:AUTOGEN hark_09_voice_cleanup_adapter -->
 
 ---
@@ -137,26 +147,26 @@ Sources: [Cargo.toml:9-17](../../crates/hark-voice/Cargo.toml#L9-L17), [openai_c
 <!-- BEGIN:AUTOGEN hark_09_voice_cleanup_pipeline -->
 ## Pipeline Behavior
 
-Both normal dictation and a History retry call `shape_transcript`. The first Spellbook pass precedes invocation matching. A fired invocation bypasses cleanup, the second Spellbook pass and the optional removal of a single word's trailing period ([shape.rs:19-45](../../crates/hark-pipeline/src/worker/shape.rs#L19-L45), [worker.rs:595-608](../../crates/hark-pipeline/src/worker.rs#L595-L608), [held.rs:105-131](../../crates/hark-pipeline/src/worker/held.rs#L105-L131)).
+Both normal dictation and a History retry call `shape_transcript`. The first Spellbook pass precedes invocation matching. A fired invocation bypasses cleanup, the second Spellbook pass and the optional removal of a single word's trailing period ([shape.rs:20-47](../../crates/hark-pipeline/src/worker/shape.rs#L20-L47), [worker.rs:626-640](../../crates/hark-pipeline/src/worker.rs#L626-L640), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132)).
 
-For an ordinary transcript with a cleanup plan, the worker applies these checks ([shape.rs:72-143](../../crates/hark-pipeline/src/worker/shape.rs#L72-L143)).
+For an ordinary transcript with a cleanup plan, the worker applies these checks ([shape.rs:74-145](../../crates/hark-pipeline/src/worker/shape.rs#L74-L145)).
 
 1. Skip text below `skip_below_words`. Otherwise, make one request.
 2. Reject built-in voice output above `max(input_words × max_expansion_ratio, input_words + 3)` when the ratio gate is enabled ([voices.rs:242-259](../../crates/hark-voice/src/voices.rs#L242-L259)).
 3. Reject a built-in response that introduces words beginning with `transcript` or `rewrit`, or retains none of at least three distinct input words of four or more letters. Custom prompts bypass both response guards ([voices.rs:261-305](../../crates/hark-voice/src/voices.rs#L261-L305)).
 4. Apply Spellbook pass 2 to accepted output. On failure or rejection, keep the first pass and omit cleanup timing.
 
-History attributes an accepted rewrite to its voice and model. Skipped or failed cleanup normally records Verbatim. For a Gemini Live Smart result, the STT model supplies the cleanup and History labels the voice `smart`. The worker adds replacement counts from both Spellbook passes. Provider edits do not increase that count ([record.rs:49-76](../../crates/hark-pipeline/src/worker/record.rs#L49-L76)).
+History attributes an accepted rewrite to its voice and model. Skipped or failed cleanup normally records Verbatim. For a Gemini Live Smart result, the STT model supplies the cleanup and History labels the voice `smart`. The worker adds replacement counts from both Spellbook passes. Provider edits do not increase that count ([record.rs:50-81](../../crates/hark-pipeline/src/worker/record.rs#L50-L81)).
 
-When period removal is enabled, `Hello.` becomes `Hello`. Hark removes a single trailing dot only when the lone token contains a letter or number. It preserves `So...`, `?.` and `👏.` ([shape.rs:198-214](../../crates/hark-pipeline/src/worker/shape.rs#L198-L214), [tests.rs:133-170](../../crates/hark-pipeline/src/worker/tests.rs#L133-L170)).
+When period removal is enabled, `Hello.` becomes `Hello`. Hark removes a single trailing dot only when the lone token contains a letter or number. It preserves `So...`, `?.` and `👏.` ([shape.rs:200-216](../../crates/hark-pipeline/src/worker/shape.rs#L200-L216), [tests.rs:133-170](../../crates/hark-pipeline/src/worker/tests.rs#L133-L170)).
 
-The worker caches the final text for paste-last when it starts an injection attempt. A failed injection returns the same record to the UI as `NotPasted`. Re-pasting sends that stored text without another cleanup request ([worker.rs:595-608](../../crates/hark-pipeline/src/worker.rs#L595-L608), [worker.rs:640-681](../../crates/hark-pipeline/src/worker.rs#L640-L681)).
+The worker caches the final text for paste-last when it starts an injection attempt. A failed injection returns the same record to the UI as `NotPasted`. Re-pasting sends that stored text without another cleanup request ([worker.rs:626-640](../../crates/hark-pipeline/src/worker.rs#L626-L640), [worker.rs:671-712](../../crates/hark-pipeline/src/worker.rs#L671-L712)).
 
 **Gemini Live Smart** supplies one formatted string in both `Transcript.text` and `Transcript.cleaned`. Selecting the Verbatim **voice** does not disable Smart. Select Verbatim under **Speech to text → Transcript** to keep literal wording. A recognized Smart refusal triggers recovery. A Verbatim replay is eligible for the usual cleanup checks ([mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [form.rs:395-412](../../crates/hark-app/src/ui/settings/form.rs#L395-L412), [row.rs:274-285](../../crates/hark-app/src/ui/history/row.rs#L274-L285), [route.rs:113-131](../../crates/hark-pipeline/src/route.rs#L113-L131)).
 
 Meeting chunks use the finished-clip route in Verbatim mode or run locally. Their text receives Spellbook correction independently of dictation cleanup ([route.rs:120-143](../../crates/hark-pipeline/src/route.rs#L120-L143), [live.rs:270-319](../../crates/hark-pipeline/src/meeting/live.rs#L270-L319)).
 
-Sources: [shape.rs:19-143](../../crates/hark-pipeline/src/worker/shape.rs#L19-L143), [record.rs:49-76](../../crates/hark-pipeline/src/worker/record.rs#L49-L76), [worker.rs:595-681](../../crates/hark-pipeline/src/worker.rs#L595-L681), [held.rs:105-131](../../crates/hark-pipeline/src/worker/held.rs#L105-L131), [voices.rs:242-305](../../crates/hark-voice/src/voices.rs#L242-L305), [mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-143](../../crates/hark-pipeline/src/route.rs#L113-L143), [live.rs:270-319](../../crates/hark-pipeline/src/meeting/live.rs#L270-L319)
+Sources: [shape.rs:20-145](../../crates/hark-pipeline/src/worker/shape.rs#L20-L145), [record.rs:50-81](../../crates/hark-pipeline/src/worker/record.rs#L50-L81), [worker.rs:626-712](../../crates/hark-pipeline/src/worker.rs#L626-L712), [held.rs:105-132](../../crates/hark-pipeline/src/worker/held.rs#L105-L132), [voices.rs:242-305](../../crates/hark-voice/src/voices.rs#L242-L305), [mode.rs:91-122](../../crates/hark-stt/src/gemini_live/mode.rs#L91-L122), [route.rs:113-143](../../crates/hark-pipeline/src/route.rs#L113-L143), [live.rs:270-319](../../crates/hark-pipeline/src/meeting/live.rs#L270-L319)
 <!-- END:AUTOGEN hark_09_voice_cleanup_pipeline -->
 
 ---
@@ -211,9 +221,9 @@ If a custom endpoint receives an empty model ID and returns HTTP 400 or 422, cle
 
 A successful HTTP response must contain usable text in `choices[0].message.content`. The parser rejects `length`, `content_filter`, `tool_calls` and `function_call` even if a prefix arrived. Compatible endpoints can omit `finish_reason`. After removing an echoed fence, empty content is an error. Only `stop` is retained in that diagnostic, with other or missing reasons shown as `unknown` ([openai_compatible.rs:116-179](../../crates/hark-voice/src/openai_compatible.rs#L116-L179), [chat_pure.rs:174-230](../../crates/hark-voice/tests/chat_pure.rs#L174-L230)).
 
-If parsing fails, the worker keeps the complete pre-cleanup text and records no cleanup time ([shape.rs:77-84](../../crates/hark-pipeline/src/worker/shape.rs#L77-L84), [shape.rs:138-143](../../crates/hark-pipeline/src/worker/shape.rs#L138-L143)).
+If parsing fails, the worker keeps the complete pre-cleanup text and records no cleanup time ([shape.rs:79-86](../../crates/hark-pipeline/src/worker/shape.rs#L79-L86), [shape.rs:140-145](../../crates/hark-pipeline/src/worker/shape.rs#L140-L145)).
 
-Sources: [error.rs:59-202](../../crates/hark-voice/src/error.rs#L59-L202), [summary.rs:543-560](../../crates/hark-voice/src/summary.rs#L543-L560), [openai_compatible.rs:116-179](../../crates/hark-voice/src/openai_compatible.rs#L116-L179), [chat_pure.rs:174-230](../../crates/hark-voice/tests/chat_pure.rs#L174-L230), [error_privacy.rs:17-72](../../crates/hark-voice/tests/error_privacy.rs#L17-L72), [shape.rs:72-143](../../crates/hark-pipeline/src/worker/shape.rs#L72-L143)
+Sources: [error.rs:59-202](../../crates/hark-voice/src/error.rs#L59-L202), [summary.rs:543-560](../../crates/hark-voice/src/summary.rs#L543-L560), [openai_compatible.rs:116-179](../../crates/hark-voice/src/openai_compatible.rs#L116-L179), [chat_pure.rs:174-230](../../crates/hark-voice/tests/chat_pure.rs#L174-L230), [error_privacy.rs:17-72](../../crates/hark-voice/tests/error_privacy.rs#L17-L72), [shape.rs:74-145](../../crates/hark-pipeline/src/worker/shape.rs#L74-L145)
 <!-- END:AUTOGEN hark_09_voice_cleanup_errors -->
 
 ---

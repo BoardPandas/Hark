@@ -51,7 +51,7 @@ pub(super) fn worker(provider: Box<dyn SttProvider>, control: Arc<RunControl>) -
         local: None,
         corrector: Corrector::new(&[]),
         expander: Expander::new(&[]),
-        cleanup: None,
+        cleanup: Cleanup::default(),
         prewarm_url: None,
         client: hark_stt::shared_client().unwrap(),
         stream_model: "test".into(),
@@ -83,7 +83,7 @@ fn retiring_during_stt_prevents_late_injection() {
         32_000,
         PipelineState::Transcribing,
         LiveTurn::default(),
-        None,
+        AppLookup::default(),
         |_, _| {
             injected.set(true);
             Ok(())
@@ -116,7 +116,7 @@ fn retiring_during_timeout_prevents_retry_and_clip_retention() {
         32_000,
         PipelineState::Transcribing,
         LiveTurn::default(),
-        None,
+        AppLookup::default(),
         |_, _| panic!("no transcript"),
     );
     assert_eq!(
@@ -159,7 +159,7 @@ fn unusable_primary_reports_an_on_device_error_and_keeps_the_clip() {
         32_000,
         PipelineState::Transcribing,
         LiveTurn::default(),
-        None,
+        AppLookup::default(),
         |_, _| panic!("cannot inject without a transcript"),
     );
     let PipelineEvent::Failed {
@@ -243,7 +243,7 @@ fn failed_live_open_or_mid_hold_send_allows_only_one_batch_replay() {
             32_000,
             PipelineState::Transcribing,
             turn,
-            None,
+            AppLookup::default(),
             |_, _| panic!("no transcript"),
         );
         assert_eq!(
@@ -326,7 +326,7 @@ fn the_record_names_the_model_of_the_path_that_produced_the_text() {
             up_abs,
             PipelineState::Transcribing,
             turn,
-            None,
+            AppLookup::default(),
             |_, _| Ok(()),
         );
         let record = received
@@ -375,7 +375,7 @@ fn overlong_live_hold_keeps_healthy_batch_ahead_of_ready_backup() {
             48_000,
             PipelineState::Transcribing,
             turn,
-            None,
+            AppLookup::default(),
             |_, _| Ok(()),
         );
         let PipelineEvent::Injected(record) = received.try_recv().unwrap() else {
@@ -414,7 +414,7 @@ fn overlong_live_hold_replays_the_most_recent_second_only_once() {
         32_000,
         PipelineState::Transcribing,
         turn,
-        None,
+        AppLookup::default(),
         |_, _| panic!("the overlong stream must not be injected"),
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -455,7 +455,7 @@ fn stopping_during_an_admitted_paste_preserves_the_replacement_seed() {
             32_000,
             PipelineState::Transcribing,
             LiveTurn::default(),
-            None,
+            AppLookup::default(),
             |text, _| {
                 control.cancel();
                 assert_eq!(slot.get().as_deref(), Some(text));
@@ -494,7 +494,7 @@ impl SttProvider for SuccessfulProvider {
 fn retiring_during_cleanup_prevents_late_injection() {
     let control = Arc::new(RunControl::default());
     let mut worker = worker(Box::new(SuccessfulProvider), control.clone());
-    worker.cleanup = Some(CleanupPlan {
+    worker.cleanup.default = Some(CleanupPlan {
         cleaner: Box::new(RetiringCleaner(control)),
         voice: Voice::Clean,
         model: "test".into(),
@@ -508,9 +508,88 @@ fn retiring_during_cleanup_prevents_late_injection() {
         32_000,
         PipelineState::Transcribing,
         LiveTurn::default(),
-        None,
+        AppLookup::default(),
         |_, _| panic!("cancelled cleanup must not inject"),
     );
+}
+
+/// Answers with its own name, so a test can read which voice ran.
+struct NamedCleaner(&'static str);
+
+impl CleanupProvider for NamedCleaner {
+    fn clean(&self, _: &str) -> Result<hark_voice::Cleaned, hark_voice::CleanupError> {
+        Ok(hark_voice::Cleaned {
+            text: self.0.into(),
+            request_ms: 1,
+        })
+    }
+    fn label(&self) -> &str {
+        "test"
+    }
+}
+
+#[test]
+fn each_app_gets_its_own_voice_and_its_name_is_kept_only_with_consent() {
+    let plan = |voice, name| {
+        Some(CleanupPlan {
+            cleaner: Box::new(NamedCleaner(name)),
+            voice,
+            model: "test".into(),
+            skip_below_words: 0,
+            max_expansion_ratio: 0.0,
+            prewarm_url: None,
+        })
+    };
+    let rule = |app: &str, voice| hark_config::AppVoice {
+        app: app.into(),
+        voice,
+    };
+    for (app, track_apps, text, voice) in [
+        (Some("SLACK"), true, "a casual test dictation", "casual"),
+        (Some("slack"), false, "a casual test dictation", "casual"),
+        (Some("notepad"), true, "a clean test dictation", "clean"),
+        (None, true, "a clean test dictation", "clean"),
+        (Some("code"), true, "a completed test dictation", "verbatim"),
+    ] {
+        let mut worker = worker(
+            Box::new(SuccessfulProvider),
+            Arc::new(RunControl::default()),
+        );
+        worker.track_apps = track_apps;
+        worker.cleanup = Cleanup {
+            default: plan(Voice::Clean, "a clean test dictation"),
+            apps: vec![
+                AppVoice {
+                    rule: rule("Slack", hark_config::VoiceName::Casual),
+                    plan: plan(Voice::Casual, "a casual test dictation"),
+                },
+                AppVoice {
+                    rule: rule("code", hark_config::VoiceName::Verbatim),
+                    plan: None,
+                },
+            ],
+        };
+        let (events, received) = mpsc::channel();
+        worker.events = events;
+        dictate(
+            &mut worker,
+            16_000,
+            32_000,
+            PipelineState::Transcribing,
+            LiveTurn::default(),
+            app.map(AppLookup::found).unwrap_or_default(),
+            |injected, _| {
+                assert_eq!(injected, text, "{app:?}");
+                Ok(())
+            },
+        );
+        let Ok(PipelineEvent::Injected(record)) = received.recv() else {
+            panic!("{app:?} was not delivered");
+        };
+        assert_eq!(record.voice, voice, "{app:?}");
+        let kept = app.filter(|_| track_apps);
+        assert_eq!(record.foreground_app.as_deref(), kept);
+    }
 }
 
 /// Good test: when this failed "at random" in CI it was right. The worker told

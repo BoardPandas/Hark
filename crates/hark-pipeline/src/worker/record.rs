@@ -18,7 +18,8 @@ pub(super) struct RecordParts {
     pub(super) delivered_by_stream: bool,
     pub(super) audio_ms: u64,
     pub(super) total_ms: u64,
-    pub(super) foreground_app: Option<String>,
+    /// Where the text was going. Kept only if the user opted in.
+    pub(super) app: Option<String>,
 }
 
 pub(super) fn build_record(worker: &Worker, parts: RecordParts) -> DictationRecord {
@@ -32,7 +33,7 @@ pub(super) fn build_record(worker: &Worker, parts: RecordParts) -> DictationReco
         delivered_by_stream,
         audio_ms,
         total_ms,
-        foreground_app,
+        app,
     } = parts;
     // Name the engine and model that actually produced this line. A
     // fallback dictation credited to the cloud provider, or a batch
@@ -50,7 +51,11 @@ pub(super) fn build_record(worker: &Worker, parts: RecordParts) -> DictationReco
     // gated, or failed cleanup call means the entry is verbatim, so
     // a disappointing result never blames the wrong model.
     let cleanup_ran = cleaned.request_ms.is_some();
-    let (voice, cleanup_model) = match worker.cleanup.as_ref().filter(|_| cleanup_ran) {
+    let (voice, cleanup_model) = match worker
+        .cleanup
+        .for_app(app.as_deref())
+        .filter(|_| cleanup_ran)
+    {
         Some(plan) => (plan.voice.name().to_string(), Some(plan.model.clone())),
         // A fused provider did the cleanup inside the transcription
         // call, so the STT model is the cleanup model. Labelling this
@@ -74,6 +79,6 @@ pub(super) fn build_record(worker: &Worker, parts: RecordParts) -> DictationReco
         spellbook_replacements: Some(
             pass_one_replacements.saturating_add(cleaned.spellbook_replacements),
         ),
-        foreground_app,
+        foreground_app: app.filter(|_| worker.track_apps),
     }
 }

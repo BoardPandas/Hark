@@ -72,6 +72,45 @@ pub struct Voice {
     /// provider (see `resolve_cleanup_provider`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<VoiceProvider>,
+    /// Apps that get a voice of their own; every other app gets `default`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub apps: Vec<AppVoice>,
+}
+
+/// One `[[voice.apps]]` rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppVoice {
+    /// The name the OS gives the app: the executable without `.exe` on
+    /// Windows ("slack", "OUTLOOK"), the app's own name on macOS.
+    pub app: String,
+    pub voice: VoiceName,
+}
+
+impl AppVoice {
+    /// Letter case carries no meaning: Windows reports "OUTLOOK" for an app
+    /// people write as "Outlook".
+    pub fn matches(&self, app: &str) -> bool {
+        self.app.trim().to_lowercase() == app.trim().to_lowercase()
+    }
+}
+
+impl Voice {
+    fn in_use(&self) -> impl Iterator<Item = VoiceName> + '_ {
+        std::iter::once(self.default).chain(self.apps.iter().map(|rule| rule.voice))
+    }
+
+    /// Whether `name` runs anywhere: by default, or in one app.
+    pub fn uses(&self, name: VoiceName) -> bool {
+        self.in_use().any(|voice| voice == name)
+    }
+
+    /// The voice to resolve and test the cleanup provider with. It is the
+    /// default, unless that is Verbatim and some app's voice still cleans up.
+    pub fn cleanup_voice(&self) -> VoiceName {
+        self.in_use()
+            .find(|voice| *voice != VoiceName::Verbatim)
+            .unwrap_or(VoiceName::Verbatim)
+    }
 }
 
 impl Default for Voice {
@@ -82,6 +121,7 @@ impl Default for Voice {
             skip_below_words: 5,
             max_expansion_ratio: 1.4,
             provider: None,
+            apps: Vec::new(),
         }
     }
 }
@@ -218,6 +258,28 @@ pub(crate) fn validate(voice: &Voice) -> Result<(), ConfigError> {
         return Err(ConfigError::Invalid(
             "voice.default = \"custom\" requires a non-empty voice.custom_prompt".to_string(),
         ));
+    }
+    if voice.uses(VoiceName::Custom) && voice.custom_prompt.trim().is_empty() {
+        return Err(ConfigError::Invalid(
+            "a voice.apps entry uses \"custom\", which requires a non-empty voice.custom_prompt"
+                .to_string(),
+        ));
+    }
+    for (i, rule) in voice.apps.iter().enumerate() {
+        if rule.app.trim().is_empty() {
+            return Err(ConfigError::Invalid(
+                "every voice.apps entry needs an app name".to_string(),
+            ));
+        }
+        if voice.apps[..i]
+            .iter()
+            .any(|earlier| earlier.matches(&rule.app))
+        {
+            return Err(ConfigError::Invalid(format!(
+                "voice.apps lists \"{}\" more than once",
+                rule.app.trim()
+            )));
+        }
     }
     // NaN is spelled out rather than folded into a negated comparison: TOML
     // accepts `nan`, and it must be rejected here instead of silently
@@ -384,6 +446,50 @@ mod tests {
         match resolve(s) {
             CleanupResolution::Resolved(p) => p,
             other => panic!("expected Resolved, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn app_voices_survive_a_save_and_match_whatever_the_case() {
+        let s = Settings::from_toml(
+            "[voice]\ndefault = \"verbatim\"\n\
+             [voice.provider]\nkind = \"openai\"\n\
+             [[voice.apps]]\napp = \"slack\"\nvoice = \"casual\"\n\
+             [[voice.apps]]\napp = \"OUTLOOK\"\nvoice = \"professional\"",
+        )
+        .unwrap();
+        let back = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
+        assert_eq!(back.voice, s.voice);
+        assert!(back.voice.apps[1].matches(" Outlook "));
+        assert!(!back.voice.apps[0].matches("slackbot"));
+        assert!(back.voice.uses(VoiceName::Casual) && !back.voice.uses(VoiceName::Clean));
+        assert_eq!(back.voice.cleanup_voice(), VoiceName::Casual);
+        assert_eq!(Voice::default().cleanup_voice(), VoiceName::Clean);
+        // A file that never mentions apps stays free of them.
+        assert!(!Settings::default()
+            .to_toml()
+            .unwrap()
+            .contains("voice.apps"));
+    }
+
+    #[test]
+    fn app_voices_reject_blank_names_duplicates_and_a_promptless_custom() {
+        for (rules, why) in [
+            (vec![("  ", "casual")], "app name"),
+            (
+                vec![("slack", "casual"), ("Slack", "clean")],
+                "more than once",
+            ),
+            (vec![("slack", "custom")], "custom_prompt"),
+        ] {
+            let toml: String = rules
+                .iter()
+                .map(|(app, voice)| {
+                    format!("[[voice.apps]]\napp = \"{app}\"\nvoice = \"{voice}\"\n")
+                })
+                .collect();
+            let error = Settings::from_toml(&toml).unwrap_err().to_string();
+            assert!(error.contains(why), "{error}");
         }
     }
 

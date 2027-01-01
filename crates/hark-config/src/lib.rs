@@ -41,8 +41,8 @@ pub use spellbook::{Spellbook, SpellbookEntry};
 pub use startup::Startup;
 pub use updates::Updates;
 pub use voice::{
-    resolve_cleanup_provider, CleanupKeySource, CleanupResolution, ResolvedCleanupProvider, Voice,
-    VoiceName, VoiceProvider,
+    resolve_cleanup_provider, AppVoice, CleanupKeySource, CleanupResolution,
+    ResolvedCleanupProvider, Voice, VoiceName, VoiceProvider,
 };
 
 use serde::{Deserialize, Serialize};

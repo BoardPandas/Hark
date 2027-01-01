@@ -223,7 +223,7 @@ fn provider_line(settings: &Settings) -> String {
     if let hark_config::CleanupResolution::Resolved(r) = hark_config::resolve_cleanup_provider(
         &settings.provider,
         &settings.voice,
-        settings.voice.default,
+        settings.voice.cleanup_voice(),
     ) {
         line.push_str(&format!(" · cleanup {}", r.model));
     }
