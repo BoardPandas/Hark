@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.70] - 2026-12-31
+
+### Security
+
+- On Linux, updated the D-Bus libraries Hark uses to reach the desktop keyring. Four flaws fixed upstream let another program on the same bus cut Hark off, use up its memory or stop it from answering.
+
 ## [0.74.69] - 2026-12-31
 
 ### Fixed
