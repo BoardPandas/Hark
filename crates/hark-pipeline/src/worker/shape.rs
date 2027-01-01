@@ -16,15 +16,17 @@ pub(super) struct Shaped {
     pub(super) provider_cleaned: bool,
 }
 
+/// `plan` is the cleanup step of the app the text is going into.
 /// `None` when the run was retired partway, so the caller drops the work.
-pub(super) fn shape_transcript(worker: &Worker, transcript: &Transcript) -> Option<Shaped> {
+pub(super) fn shape_transcript(
+    worker: &Worker,
+    plan: Option<&CleanupPlan>,
+    transcript: &Transcript,
+) -> Option<Shaped> {
     let (text, pass_one_replacements) = corrected_text(&worker.corrector, &transcript.text);
     let expanded = expanded_text(&worker.expander, text);
     let provider_cleaned = transcript.cleaned.is_some();
-    let plan = worker
-        .cleanup
-        .as_ref()
-        .filter(|_| should_run_cleanup(expanded.fired.is_some(), provider_cleaned));
+    let plan = plan.filter(|_| should_run_cleanup(expanded.fired.is_some(), provider_cleaned));
     if worker.control.is_cancelled() {
         return None;
     }

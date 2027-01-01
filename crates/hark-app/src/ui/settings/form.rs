@@ -381,7 +381,7 @@ pub fn voice_section(ui: &mut Ui, draft: &mut Settings, secret_clicks: &mut u32)
                 ui.selectable_value(&mut draft.voice.default, name, voice_display(name));
             }
         });
-    if draft.voice.default == VoiceName::Custom {
+    if draft.voice.uses(VoiceName::Custom) {
         ui.label(RichText::new("Custom prompt").weak());
         ui.add(
             TextEdit::multiline(&mut draft.voice.custom_prompt)

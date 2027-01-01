@@ -1063,6 +1063,7 @@ pages:
       - "crates/hark-app/src/ui/settings/capture.rs"
       - "crates/hark-app/src/ui/settings/sections.rs"
       - "crates/hark-app/src/ui/settings/recovery_key.rs"
+      - "crates/hark-app/src/ui/settings/app_voices.rs"
       - "crates/hark-app/src/ui/settings/live_rows.rs"
       - "crates/hark-app/src/theme/*.rs"
       - "crates/hark-app/assets/README.md"

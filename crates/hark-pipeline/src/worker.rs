@@ -3,6 +3,7 @@
 //! logging is lengths/counts/millis, never key material, audio, or text.
 
 use crate::events::{FailStage, PipelineEvent};
+use crate::foreground::AppLookup;
 use crate::input::WorkerInput;
 use crate::local::{LocalPlan, Source};
 use crate::state::{advance, Action, Event, PipelineState};
@@ -57,6 +58,39 @@ pub(crate) struct CleanupPlan {
     pub prewarm_url: Option<String>,
 }
 
+/// The cleanup steps of one run: the default voice's, and one for each app
+/// with a voice of its own.
+#[derive(Default)]
+pub(crate) struct Cleanup {
+    pub default: Option<CleanupPlan>,
+    pub apps: Vec<AppVoice>,
+}
+
+/// `plan` is `None` for an app set to Verbatim, or when cleanup is
+/// unavailable. Either way that app's text goes in as transcribed.
+pub(crate) struct AppVoice {
+    pub rule: hark_config::AppVoice,
+    pub plan: Option<CleanupPlan>,
+}
+
+impl Cleanup {
+    /// The step for text going into `app`. An unknown app gets the default.
+    pub(crate) fn for_app(&self, app: Option<&str>) -> Option<&CleanupPlan> {
+        match app.and_then(|app| self.apps.iter().find(|voice| voice.rule.matches(app))) {
+            Some(voice) => voice.plan.as_ref(),
+            None => self.default.as_ref(),
+        }
+    }
+
+    /// Any step at all. They share one provider, so one speaks for the
+    /// connection to warm.
+    pub(crate) fn any(&self) -> Option<&CleanupPlan> {
+        self.default
+            .as_ref()
+            .or_else(|| self.apps.iter().find_map(|voice| voice.plan.as_ref()))
+    }
+}
+
 pub(crate) struct Worker {
     pub consumer: Consumer,
     pub sample_rate: u32,
@@ -83,7 +117,7 @@ pub(crate) struct Worker {
     /// cached (LL-G `architecture/transient-cache-without-drift`).
     pub expander: Expander,
     /// Optional voice cleanup between spellbook pass 1 and injection.
-    pub cleanup: Option<CleanupPlan>,
+    pub cleanup: Cleanup,
     /// Base URL to warm for HTTP transcription or shared-base HTTP cleanup.
     pub prewarm_url: Option<String>,
     /// The shared HTTP client (same instance the provider adapter holds),
@@ -100,7 +134,9 @@ pub(crate) struct Worker {
     /// (see [`shape::strip_single_word_period`]). Off leaves the text exactly as the
     /// provider/cleanup produced it.
     pub strip_single_word_period: bool,
-    /// Explicit opt-in: app identity only, sampled at engagement.
+    /// Explicit opt-in to keeping the app's name with the dictation. The name
+    /// is also looked up when an app has a voice of its own, and then it is
+    /// used for that and dropped.
     pub track_apps: bool,
     /// Advisory events toward the UI; every send is `let _ =` best-effort.
     pub events: Sender<PipelineEvent>,
@@ -137,11 +173,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
         if let Some(url) = worker.prewarm_url.as_deref() {
             start_prewarm(&worker, url);
         }
-        if let Some(url) = worker
-            .cleanup
-            .as_ref()
-            .and_then(|p| p.prewarm_url.as_deref())
-        {
+        if let Some(url) = worker.cleanup.any().and_then(|p| p.prewarm_url.as_deref()) {
             start_prewarm(&worker, url);
         }
     }
@@ -153,7 +185,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
     // The open live session, if this dictation is streaming. Dropped on every
     // path out of Recording, so a session can never outlive its dictation.
     let mut live = LiveTurn::default();
-    let mut foreground = None;
+    let mut target = AppLookup::default();
     loop {
         if worker.control.is_cancelled() {
             break;
@@ -220,7 +252,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
                 state = next;
                 worker.recording.store(false, Ordering::Relaxed);
                 live = LiveTurn::default();
-                foreground = None;
+                target = AppLookup::default();
                 worker.control.finish_cycle();
                 let _ = worker.events.send(PipelineEvent::Failed {
                     stage: FailStage::Abandoned,
@@ -236,7 +268,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
                     state = next;
                     worker.recording.store(false, Ordering::Relaxed);
                     live = LiveTurn::default();
-                    foreground = None;
+                    target = AppLookup::default();
                     worker.control.finish_cycle();
                     let _ = worker.events.send(PipelineEvent::Cancelled);
                 }
@@ -272,7 +304,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
         // flight. Everything after that is reported from dictate itself.
         if matches!(state, PipelineState::Idle) {
             if let PipelineState::Recording { down_abs } = next {
-                foreground = crate::foreground::request(worker.track_apps);
+                target = AppLookup::start(worker.track_apps || !worker.cleanup.apps.is_empty());
                 let _ = worker.events.send(PipelineEvent::Recording);
                 discontinuities_at_down = worker.discontinuities.load(Ordering::Relaxed);
                 // Overlap the handshake with the hold to save time at release.
@@ -295,14 +327,14 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
                 up_abs,
                 state,
                 std::mem::take(&mut live),
-                foreground.take(),
+                std::mem::take(&mut target),
             );
         }
         // Any other way out of Recording (abort, abandoned hold) ends the
         // session too: an orphaned socket would keep billing and never inject.
         if !matches!(state, PipelineState::Recording { .. }) {
             live = LiveTurn::default();
-            foreground = None;
+            target = AppLookup::default();
             worker.control.finish_cycle();
         }
     }
@@ -416,7 +448,7 @@ fn dictate_guarded(
     up_abs: u64,
     state: PipelineState,
     live: LiveTurn,
-    foreground: Option<Receiver<Option<String>>>,
+    target: AppLookup,
 ) -> PipelineState {
     let events = worker.events.clone();
     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -426,7 +458,7 @@ fn dictate_guarded(
             up_abs,
             state,
             live,
-            foreground,
+            target,
             hark_inject::inject,
         )
     }));
@@ -453,7 +485,7 @@ fn dictate(
     up_abs: u64,
     state: PipelineState,
     live: LiveTurn,
-    foreground: Option<Receiver<Option<String>>>,
+    mut target: AppLookup,
     inject: impl FnOnce(&str, &InjectSettings) -> Result<(), hark_inject::InjectError>,
 ) -> PipelineState {
     if worker.control.is_cancelled() {
@@ -563,8 +595,7 @@ fn dictate(
                             worker.set_held(Some(HeldClip {
                                 samples: clip.samples_16k,
                                 audio_ms,
-                                foreground_app: foreground
-                                    .and_then(|rx| rx.try_recv().ok().flatten()),
+                                app: target.app().map(str::to_string),
                             }));
                             let _ = events.send(PipelineEvent::ClipHeld { held: true });
                         }
@@ -594,7 +625,8 @@ fn dictate(
         let _ = events.send(PipelineEvent::ClipHeld { held: false });
     }
 
-    let Some(shaped) = shape_transcript(worker, &transcript) else {
+    let plan = worker.cleanup.for_app(target.app());
+    let Some(shaped) = shape_transcript(worker, plan, &transcript) else {
         return PipelineState::Idle;
     };
     let cleaned = shaped.cleaned;
@@ -623,8 +655,7 @@ fn dictate(
             delivered_by_stream,
             audio_ms,
             total_ms,
-            // Advisory metadata must never hold up successful delivery.
-            foreground_app: foreground.and_then(|rx| rx.try_recv().ok().flatten()),
+            app: target.app().map(str::to_string),
         },
     );
     match result {

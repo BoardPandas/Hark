@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Voice per app (0.76.0, 2026-12-31)
+
+- Reviewed over the recovery key change: `crates/hark-config/src/{lib,voice}.rs`, `crates/hark-pipeline/src/{foreground,lib,plan,tests,worker}.rs`, `crates/hark-pipeline/src/worker/{held,held_tests,prewarm_tests,record,recovery_tests,shape}.rs` and `crates/hark-app/src/ui/{footer.rs,settings/{app_voices,cleanup,form,mod,sections}.rs}`.
+- Updated `OVERVIEW.md`, `GETTING_STARTED.md`, `GLOSSARY.md`, `core/ARCHITECTURE.md`, `core/CONFIGURATION.md`, `core/DATA_STORAGE.md`, `features/DESKTOP_UI.md`, `features/INVOCATIONS.md`, `features/SPELLBOOK.md` and `features/VOICE_CLEANUP.md`. Moved line citations with the source. The global baseline remains `784272c`.
+
 ## Recovery key (0.75.0, 2026-12-31)
 
 - Reviewed over `08c2560`: `crates/hark-store/src/{crypto,lib,unlock}.rs`, `crates/hark-keychain/src/lib.rs`, `crates/hark-app/src/{app,pipeline}.rs`, `crates/hark-app/src/storage/{access,mod}.rs`, `crates/hark-app/src/ui/settings/{mod,recovery_key,sections}.rs`, `crates/hark-app/src/ui/meetings/{mod,share}.rs`, `crates/hark-app/src/ui/meetings/share/files.rs` and `crates/hark-pipeline/src/meeting/rerun.rs`.

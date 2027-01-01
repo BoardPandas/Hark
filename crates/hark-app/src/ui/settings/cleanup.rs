@@ -176,14 +176,18 @@ pub(super) fn section(
 
 fn reuses_stt_key(draft: &Settings) -> bool {
     matches!(
-        hark_config::resolve_cleanup_provider(&draft.provider, &draft.voice, draft.voice.default),
+        hark_config::resolve_cleanup_provider(
+            &draft.provider,
+            &draft.voice,
+            draft.voice.cleanup_voice()
+        ),
         CleanupResolution::Resolved(r) if r.key_source == CleanupKeySource::ReuseSttKey
     )
 }
 
 /// Inherited cleanup is covered by the speech account check.
 pub(super) fn uses_account(voice: &hark_config::Voice, account: &str) -> bool {
-    voice.default != VoiceName::Verbatim
+    voice.cleanup_voice() != VoiceName::Verbatim
         && voice.provider.as_ref().is_some_and(|p| {
             same_account(
                 p.key_account.as_deref().unwrap_or_else(|| p.kind.label()),
@@ -284,11 +288,11 @@ impl CleanupTest {
     }
 }
 
-/// Which voice the probe runs under. A Verbatim default makes no cleanup
+/// Which voice the probe runs under. Verbatim everywhere makes no cleanup
 /// call, so probing it would only ever report "nothing happened" — Clean
 /// exercises the same endpoint, key, and model the user is configuring.
 fn probe_voice(draft: &Settings) -> VoiceName {
-    match draft.voice.default {
+    match draft.voice.cleanup_voice() {
         VoiceName::Verbatim => VoiceName::Clean,
         other => other,
     }
@@ -338,8 +342,11 @@ fn spawn(settings: Settings, voice: VoiceName, ctx: egui::Context) -> Receiver<O
 
 /// What actually runs when no override is set: honest about degradation.
 fn inherited_line(ui: &mut Ui, draft: &Settings) {
-    match hark_config::resolve_cleanup_provider(&draft.provider, &draft.voice, draft.voice.default)
-    {
+    match hark_config::resolve_cleanup_provider(
+        &draft.provider,
+        &draft.voice,
+        draft.voice.cleanup_voice(),
+    ) {
         CleanupResolution::Verbatim => {
             ui.label(
                 RichText::new("Verbatim voice: no cleanup call runs.")

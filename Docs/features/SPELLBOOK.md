@@ -45,7 +45,7 @@ expansions remain disabled for every meeting path
 <!-- BEGIN:AUTOGEN hark_08_spellbook_overview -->
 ## Overview
 
-A Spellbook entry pairs the desired spelling with optional exact aliases for repeatable mishearings. Cloud vocabulary hints contain only canonical terms. The local `Corrector` receives both terms and aliases, precomputes matches once and applies exact aliases before phonetic correction ([spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [route.rs:84-97](../../crates/hark-pipeline/src/route.rs#L84-L97), [lib.rs:346-350](../../crates/hark-pipeline/src/lib.rs#L346-L350), [lib.rs:47-62](../../crates/hark-spellbook/src/lib.rs#L47-L62)).
+A Spellbook entry pairs the desired spelling with optional exact aliases for repeatable mishearings. Cloud vocabulary hints contain only canonical terms. The local `Corrector` receives both terms and aliases, precomputes matches once and applies exact aliases before phonetic correction ([spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [route.rs:84-97](../../crates/hark-pipeline/src/route.rs#L84-L97), [lib.rs:347-351](../../crates/hark-pipeline/src/lib.rs#L347-L351), [lib.rs:47-62](../../crates/hark-spellbook/src/lib.rs#L47-L62)).
 
 ```mermaid
 graph TD
@@ -61,13 +61,13 @@ graph TD
     I --> J["Corrected transcript"]
 ```
 
-For dictation, `shape_transcript` corrects the transcript before matching invocations. Only an accepted voice rewrite gets a second correction pass. A fired invocation keeps its authored text, including any trailing period. The record sums actual replacements from both passes. A skipped or rejected cleanup contributes zero ([shape.rs:19-45](../../crates/hark-pipeline/src/worker/shape.rs#L19-L45), [shape.rs:77-91](../../crates/hark-pipeline/src/worker/shape.rs#L77-L91), [shape.rs:122-143](../../crates/hark-pipeline/src/worker/shape.rs#L122-L143), [record.rs:69-76](../../crates/hark-pipeline/src/worker/record.rs#L69-L76)).
+For dictation, `shape_transcript` receives the cleanup step of the app the text is going into and corrects the transcript before matching invocations. Only an accepted voice rewrite gets a second correction pass. A fired invocation keeps its authored text, including any trailing period. The record sums actual replacements from both passes. A skipped or rejected cleanup contributes zero ([shape.rs:20-47](../../crates/hark-pipeline/src/worker/shape.rs#L20-L47), [shape.rs:79-93](../../crates/hark-pipeline/src/worker/shape.rs#L79-L93), [shape.rs:124-145](../../crates/hark-pipeline/src/worker/shape.rs#L124-L145), [record.rs:74-81](../../crates/hark-pipeline/src/worker/record.rs#L74-L81)).
 
 The worker tests count corrections across both passes. Insights stores the sum for delivered dictations. The count measures local substitutions and does not include edits made by the provider ([tests.rs:250-262](../../crates/hark-pipeline/src/worker/tests.rs#L250-L262), [lib.rs:313-331](../../crates/hark-store/src/lib.rs#L313-L331), [persistence.rs:7-29](../../crates/hark-store/src/insights/persistence.rs#L7-L29)).
 
 Meeting transcription uses the same corrector on live lines and on Deepgram or Gemini final-pass segments. These paths leave invocation triggers as speech ([live.rs:315-323](../../crates/hark-pipeline/src/meeting/live.rs#L315-L323), [rerun.rs:234-245](../../crates/hark-pipeline/src/meeting/rerun.rs#L234-L245), [gemini_final.rs:113-124](../../crates/hark-pipeline/src/meeting/gemini_final.rs#L113-L124)).
 
-Sources: [spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [lib.rs:47-109](../../crates/hark-spellbook/src/lib.rs#L47-L109), [shape.rs:19-143](../../crates/hark-pipeline/src/worker/shape.rs#L19-L143), [record.rs:69-76](../../crates/hark-pipeline/src/worker/record.rs#L69-L76), [tests.rs:250-262](../../crates/hark-pipeline/src/worker/tests.rs#L250-L262), [persistence.rs:7-29](../../crates/hark-store/src/insights/persistence.rs#L7-L29), [live.rs:315-323](../../crates/hark-pipeline/src/meeting/live.rs#L315-L323), [rerun.rs:234-245](../../crates/hark-pipeline/src/meeting/rerun.rs#L234-L245), [gemini_final.rs:113-124](../../crates/hark-pipeline/src/meeting/gemini_final.rs#L113-L124)
+Sources: [spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [lib.rs:47-109](../../crates/hark-spellbook/src/lib.rs#L47-L109), [shape.rs:20-145](../../crates/hark-pipeline/src/worker/shape.rs#L20-L145), [record.rs:74-81](../../crates/hark-pipeline/src/worker/record.rs#L74-L81), [tests.rs:250-262](../../crates/hark-pipeline/src/worker/tests.rs#L250-L262), [persistence.rs:7-29](../../crates/hark-store/src/insights/persistence.rs#L7-L29), [live.rs:315-323](../../crates/hark-pipeline/src/meeting/live.rs#L315-L323), [rerun.rs:234-245](../../crates/hark-pipeline/src/meeting/rerun.rs#L234-L245), [gemini_final.rs:113-124](../../crates/hark-pipeline/src/meeting/gemini_final.rs#L113-L124)
 <!-- END:AUTOGEN hark_08_spellbook_overview -->
 
 ---

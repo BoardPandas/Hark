@@ -172,6 +172,8 @@ impl SettingsPage {
         ui.add_space(theme::SECTION_GAP);
         let key_change = theme::card(ui, |ui| {
             form::voice_section(ui, &mut self.draft, &mut self.voice_secret_clicks);
+            self.app_voices
+                .show(ui, &mut self.draft.voice, self.voice_secret_clicks);
             ui.add_space(theme::GAP);
             cleanup::section(
                 ui,

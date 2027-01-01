@@ -428,23 +428,43 @@ fn client() -> reqwest::blocking::Client {
 #[test]
 fn verbatim_voice_never_constructs_a_cleaner() {
     let s = settings_from("[provider]\nkind = \"openai\"\n[voice]\ndefault = \"verbatim\"");
-    assert!(build_cleanup(&s, client(), "STT-KEY").is_none());
+    assert!(build_cleanup(&s, client(), "STT-KEY").any().is_none());
 }
 
 #[test]
 fn default_deepgram_config_degrades_to_no_cleaner() {
     // Out-of-the-box config: Deepgram STT + Clean voice. Warn, no plan,
     // and crucially no error: the pipeline must start.
-    assert!(build_cleanup(&settings_from(""), client(), "STT-KEY").is_none());
+    assert!(build_cleanup(&settings_from(""), client(), "STT-KEY")
+        .any()
+        .is_none());
 }
 
 #[test]
 fn primary_without_an_inherited_key_stays_verbatim() {
     let settings = settings_from("[provider]\nkind = \"openai\"\n[local_stt]\nmode = \"primary\"");
     for key in ["", "  "] {
-        assert!(build_cleanup(&settings, client(), key).is_none());
+        assert!(build_cleanup(&settings, client(), key).any().is_none());
     }
-    assert!(build_cleanup(&settings, client(), "STT-KEY").is_some());
+    assert!(build_cleanup(&settings, client(), "STT-KEY")
+        .any()
+        .is_some());
+}
+
+#[test]
+fn an_app_voice_runs_even_when_the_default_is_verbatim() {
+    let s = settings_from(
+        "[provider]\nkind = \"openai\"\n[voice]\ndefault = \"verbatim\"\n\
+         [[voice.apps]]\napp = \"code\"\nvoice = \"verbatim\"\n\
+         [[voice.apps]]\napp = \"slack\"\nvoice = \"casual\"",
+    );
+    let cleanup = build_cleanup(&s, client(), "STT-KEY");
+    assert!(cleanup.for_app(None).is_none());
+    assert!(cleanup.for_app(Some("code")).is_none());
+    let slack = cleanup.for_app(Some("Slack")).expect("its own plan");
+    assert_eq!(slack.voice, hark_voice::Voice::Casual);
+    // The connection is still warmed for the one app that needs it.
+    assert!(cleanup.any().is_some());
 }
 
 #[test]
@@ -452,7 +472,9 @@ fn openai_stt_inherits_into_a_cleanup_plan_without_keychain() {
     let s = settings_from(
         "[provider]\nkind = \"openai\"\n[voice]\nskip_below_words = 3\n[spellbook]\nterms = [\"Hark\"]",
     );
-    let plan = build_cleanup(&s, client(), "STT-KEY").expect("inherit path builds a plan");
+    let plan = build_cleanup(&s, client(), "STT-KEY")
+        .default
+        .expect("inherit path builds a plan");
     assert_eq!(plan.voice, hark_voice::Voice::Clean);
     assert_eq!(plan.model, "gpt-6-luna");
     assert_eq!(plan.skip_below_words, 3);

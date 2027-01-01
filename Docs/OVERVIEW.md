@@ -204,6 +204,7 @@ Sources: [README: Architecture](../README.md#architecture), [CLAUDE.md:26-30](..
 | Understand process/thread structure and the pipeline in depth | [Architecture](core/ARCHITECTURE.md) |
 | Install or build the app locally | [Getting Started](GETTING_STARTED.md) |
 | Look up a domain term or acronym | [Glossary](GLOSSARY.md) |
+| Give an app its own voice | [Voice per app](features/VOICE_CLEANUP.md#voice-per-app) |
 | Understand settings, defaults, and the BYOK keychain | [Configuration and Secrets](core/CONFIGURATION.md) |
 | Understand the SQLite history/stats schema | [Data Storage](core/DATA_STORAGE.md) |
 | Understand a specific pipeline stage (audio, STT, spellbook, cleanup, injection) | see the `features/` pages |

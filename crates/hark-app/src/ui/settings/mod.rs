@@ -4,6 +4,7 @@
 //! restart. Failures leave the app running with the pipeline stopped and a
 //! visible cause; never a silent dead state.
 
+mod app_voices;
 pub mod capture;
 pub mod cleanup;
 pub mod form;
@@ -61,6 +62,7 @@ pub struct SettingsPage {
     /// Session-scoped click tally on the Voice heading; unlocks the hidden
     /// voices once it crosses the threshold. Intentionally not persisted.
     voice_secret_clicks: u32,
+    app_voices: app_voices::AppVoices,
     /// Consumed by the app root, which shares the tray's clean shutdown path.
     close_requested: bool,
     meetings: meetings::MeetingsSettings,
@@ -91,6 +93,7 @@ impl SettingsPage {
                     .unwrap_or(&hark_local_stt::PARAKEET_V3_INT8),
             ),
             voice_secret_clicks: 0,
+            app_voices: Default::default(),
             close_requested: false,
             meetings: meetings::MeetingsSettings::new(settings),
             recovery_key: recovery_key::RecoveryKey::default(),
@@ -135,6 +138,7 @@ impl SettingsPage {
         self.cleanup_test.poll();
         self.test.poll();
         self.recovery_key.poll();
+        self.app_voices.poll(&mut self.draft.voice);
     }
 
     /// A verified recovery key was stored; the app root reopens storage.

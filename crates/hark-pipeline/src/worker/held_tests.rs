@@ -79,7 +79,7 @@ fn dictate_once(
         32_000,
         PipelineState::Transcribing,
         LiveTurn::default(),
-        None,
+        AppLookup::default(),
         inject,
     );
 }
@@ -192,7 +192,7 @@ fn dictations_that_produced_nothing_to_retry_keep_no_clip() {
         16_100,
         PipelineState::Transcribing,
         LiveTurn::default(),
-        None,
+        AppLookup::default(),
         |_, _| panic!("nothing to inject"),
     );
     assert!(rig_gated.worker.held.is_none());
@@ -350,7 +350,7 @@ fn dismiss_and_retry_arrive_over_the_worker_input_channel() {
     let clip = || HeldClip {
         samples: vec![0.25; 16_000],
         audio_ms: 1_000,
-        foreground_app: None,
+        app: None,
     };
     rig.worker.set_held(Some(clip()));
     let control = rig.worker.control.clone();
@@ -385,7 +385,7 @@ fn a_dismissed_clip_cannot_be_retried() {
     rig.worker.set_held(Some(HeldClip {
         samples: vec![0.25; 16_000],
         audio_ms: 1_000,
-        foreground_app: None,
+        app: None,
     }));
     let control = rig.worker.control.clone();
     let (tx, raw) = mpsc::channel::<crate::DictationInput>();

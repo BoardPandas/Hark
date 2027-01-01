@@ -163,7 +163,7 @@ The banner and **Settings → Updates** share one `Updater`. Workers send result
 <!-- BEGIN:AUTOGEN hark_11_updates_autostart_autostart -->
 ## Launch at Login
 
-Hark applies the launch preference after a successful settings load or save. A failed load leaves registration alone. Hark logs registration failures and continues startup or the save ([app.rs:99-108](../../crates/hark-app/src/app.rs#L99-L108), [mod.rs:249-255](../../crates/hark-app/src/ui/settings/mod.rs#L249-L255), [app.rs:506-512](../../crates/hark-app/src/app.rs#L506-L512)).
+Hark applies the launch preference after a successful settings load or save. A failed load leaves registration alone. Hark logs registration failures and continues startup or the save ([app.rs:99-108](../../crates/hark-app/src/app.rs#L99-L108), [mod.rs:253-259](../../crates/hark-app/src/ui/settings/mod.rs#L253-L259), [app.rs:506-512](../../crates/hark-app/src/app.rs#L506-L512)).
 
 Windows and Linux login commands pass `--hidden`. A second launch from a login command or the updater leaves the running instance alone. A manual second launch asks the running instance to open History. macOS reopen events reach the same activation handler even when LaunchServices starts no second process ([main.rs:50-83](../../crates/hark-app/src/main.rs#L50-L83), [app.rs:157-163](../../crates/hark-app/src/app.rs#L157-L163), [app.rs:479-504](../../crates/hark-app/src/app.rs#L479-L504)).
 

@@ -33,6 +33,7 @@ built moves through a plan in `tasks/` like any other work, and this file links 
 | F-006 | "Book" view for the Spellbook and Invocations | Spellbook | Complete (0.67.0) |
 | F-007 | Wizard level setting: Full Wizard, Half-Wizard, Non-Wizard | Whole app | Incomplete |
 | F-008 | Recovery key for encrypted history and recordings | Privacy | Complete (0.75.0) |
+| F-009 | Voice per app | Dictation | Complete (0.76.0) |
 
 ## Meetings
 
@@ -177,3 +178,13 @@ built moves through a plan in `tasks/` like any other work, and this file links 
   save a copy and use it after a reset or on a new computer.
 - **Plan:** [a-computer-reset-loses-all-history-plan.md](a-computer-reset-loses-all-history-plan.md),
   spec in `intent/a-computer-reset-loses-all-history/`.
+
+## Dictation
+
+### F-009 Voice per app
+
+- **Status:** Complete (0.76.0)
+- **Raised by:** Claude, approved by Chaz, 2026-12-31
+- **Idea:** Use a different voice in each app, such as Casual in Slack and Professional in Outlook.
+- **Plan:** [one-voice-does-not-fit-every-app-plan.md](one-voice-does-not-fit-every-app-plan.md),
+  spec in `intent/one-voice-does-not-fit-every-app/`.

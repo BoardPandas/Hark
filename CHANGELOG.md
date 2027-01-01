@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.76.0] - 2026-12-31
+
+### Added
+
+- Give an app its own voice, such as Casual in Slack and Professional in Outlook. In Settings → Dictation → **Voice per app**, choose **Add an app…**, switch to the app, and pick its voice. Every other app keeps your usual voice. Hark checks which app is in front as you start speaking, adds no delay, and does not store the name unless you already allow app names in Insights. Not available on Wayland.
+
+### Changed
+
+- **Test cleanup** and the cleanup key fields now also work when your default voice is Verbatim but an app uses a voice that cleans up.
+
 ## [0.75.0] - 2026-12-31
 
 ### Added

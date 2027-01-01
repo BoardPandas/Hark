@@ -64,6 +64,19 @@ set_paste_delay_ms = 50       # clipboard set -> synthesized Ctrl+V
 paste_restore_delay_ms = 50   # Ctrl+V -> restore the old clipboard
 clipboard_retries = 8         # bounded retries while the clipboard is busy
 
+# [voice]
+# The voice every dictation uses: verbatim | grammar | clean | professional |
+# casual | notes | concise | direct | plain | custom. All but verbatim send the
+# text to your cleanup provider.
+# default = "clean"
+# One app can have a voice of its own. "app" is the name the OS gives it: the
+# program file without ".exe" on Windows, the app's name on macOS. Upper and
+# lower case do not matter. Unavailable on Wayland. Settings -> Dictation fills
+# these in when you switch to the app.
+# [[voice.apps]]
+# app = "slack"
+# voice = "casual"
+
 [dictionary]
 # Canonical terms (names, jargon, product words). Transcript spans that
 # sound like a term but are spelled wrong are replaced with the canonical

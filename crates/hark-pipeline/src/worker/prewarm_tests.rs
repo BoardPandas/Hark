@@ -290,7 +290,7 @@ fn a_cancelled_run_sends_nothing() {
     let server = MockServer::start(Reply::BodyAfter(Duration::ZERO));
     let mut worker = worker(Box::new(Unused), Arc::new(RunControl::default()));
     worker.prewarm_url = Some(server.url.clone());
-    worker.cleanup = Some(CleanupPlan {
+    worker.cleanup.default = Some(CleanupPlan {
         cleaner: Box::new(Unused),
         voice: Voice::Clean,
         model: "test".into(),
@@ -312,7 +312,7 @@ fn configured_worker(settings: &Settings) -> Worker {
     let mut worker = worker(Box::new(Unused), Arc::new(RunControl::default()));
     worker.provider =
         crate::plan::batch_adapter(&settings.local_stt, false, &fallback, client.clone()).unwrap();
-    worker.prewarm_url = crate::plan::speech_prewarm_url(&fallback, cleanup.as_ref());
+    worker.prewarm_url = crate::plan::speech_prewarm_url(&fallback, cleanup.any());
     worker.cleanup = cleanup;
     worker.client = client;
     worker
@@ -367,13 +367,13 @@ fn gemini_only_warms_the_separate_http_cleanup_base_in_cloud_mode() {
         Some(key) => std::env::set_var(key_var, key),
         None => std::env::remove_var(key_var),
     }
-    let plan = worker.cleanup.as_ref().expect("explicit cleanup plan");
+    let plan = worker.cleanup.any().expect("explicit cleanup plan");
     assert_eq!(plan.model, "gemini-3.5-flash-lite");
     assert_eq!(plan.cleaner.label(), "gemini");
     run_without_dictation(worker);
     cleanup.assert_keyless_gets(1);
     assert!(
-        primary.cleanup.is_some(),
+        primary.cleanup.any().is_some(),
         "cleanup is still available on demand"
     );
     run_without_dictation(primary);
