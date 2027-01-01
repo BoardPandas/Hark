@@ -32,14 +32,14 @@ Exceeding the hold limit keeps the cloud first. Both cases spend the one
 cloud retry ([engines.rs:12-15](../../crates/hark-pipeline/src/worker/engines.rs#L12-L15),
 [local.rs:263-314](../../crates/hark-pipeline/src/local.rs#L263-L314)).
 If the pipeline stops while one engine is working, it skips the other engine
-and discards the cancelled dictation ([recovery_tests.rs:100-132](../../crates/hark-pipeline/src/worker/recovery_tests.rs#L100-L132)).
+and discards the cancelled dictation ([recovery_tests.rs:101-133](../../crates/hark-pipeline/src/worker/recovery_tests.rs#L101-L133)).
 
 Only `primary` allows startup without a speech API key. If Hark cannot
 initialize the local plan, it reports an on-device error and keeps the failed
 clip in memory for retry. It never switches to cloud recognition
-([pipeline.rs:272-283](../../crates/hark-app/src/pipeline.rs#L272-L283),
+([pipeline.rs:277-288](../../crates/hark-app/src/pipeline.rs#L277-L288),
 [engines.rs:23-36](../../crates/hark-pipeline/src/worker/engines.rs#L23-L36),
-[recovery_tests.rs:134-177](../../crates/hark-pipeline/src/worker/recovery_tests.rs#L134-L177)).
+[recovery_tests.rs:135-178](../../crates/hark-pipeline/src/worker/recovery_tests.rs#L135-L178)).
 
 ## The model
 
@@ -99,7 +99,7 @@ weights are actually on disk**, the pipeline limits each batch HTTP request to
 the clip is
 ([hark-config/src/local.rs:52-56](../../crates/hark-config/src/local.rs#L52-L56),
 [local.rs:105-109](../../crates/hark-config/src/local.rs#L105-L109),
-[hark-pipeline/src/plan.rs:305-314](../../crates/hark-pipeline/src/plan.rs#L305-L314)).
+[hark-pipeline/src/plan.rs:324-333](../../crates/hark-pipeline/src/plan.rs#L324-L333)).
 
 The adapter uses `build_with_total_timeout` to set the deadline on each
 request, overriding the client’s default
@@ -123,9 +123,9 @@ recording at once. The first dictation in Primary, or the first rescue in
 Backup, then finds the engine already loaded and skips the cold load, which the
 code puts at about 1.2 s. Off never loads anything, and a model that is not
 downloaded has nothing to load
-([plan.rs:255-282](../../crates/hark-pipeline/src/plan.rs#L255-L282),
+([plan.rs:274-301](../../crates/hark-pipeline/src/plan.rs#L274-L301),
 [local.rs:128-143](../../crates/hark-pipeline/src/local.rs#L128-L143),
-[worker.rs:163-180](../../crates/hark-pipeline/src/worker.rs#L163-L180)).
+[worker.rs:169-186](../../crates/hark-pipeline/src/worker.rs#L169-L186)).
 
 The slot that holds the engine has three states: empty, loading, and loaded. A
 dictation that needs the engine while the preload is still running waits for it
@@ -159,7 +159,7 @@ load is next (`LocalPlan::needs_load_wait`). A preload that has already finished
 costs the dictation nothing, so the status bar never says "loading model" for
 it. When the wait is real, the event goes out before the worker blocks, so the
 app does not look frozen
-([events.rs:101-105](../../crates/hark-pipeline/src/events.rs#L101-L105),
+([events.rs:108-112](../../crates/hark-pipeline/src/events.rs#L108-L112),
 [worker/engines.rs:84-103](../../crates/hark-pipeline/src/worker/engines.rs#L84-L103),
 [local.rs:156-163](../../crates/hark-pipeline/src/local.rs#L156-L163)).
 

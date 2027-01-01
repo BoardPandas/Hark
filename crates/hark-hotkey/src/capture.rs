@@ -113,6 +113,8 @@ pub enum Rejected {
     MovesTheCaret { key: PttKeyCode, with_shift: bool },
     /// Ctrl+V — the chord Hark itself synthesizes to paste a transcript.
     CollidesWithInjection,
+    /// A key that would replace or drop the text an edit is about.
+    LosesTheSelection(PttKeyCode),
     /// Quartz cannot report the physical press and release of this key.
     UnsupportedOnMac(PttKeyCode),
 }
@@ -166,6 +168,11 @@ impl Rejected {
                 "{} is how Hark pastes your transcript, so a shortcut built on it would fight its own typing. Pick another key.",
                 if cfg!(target_os = "macos") { "Command+V" } else { "Ctrl+V" }
             ),
+            Rejected::LosesTheSelection(key) => format!(
+                "{} could change the text you selected before Hark reads it. \
+                 Use an F-key, or {modifiers} keys held together.",
+                key.label()
+            ),
             Rejected::UnsupportedOnMac(key) => format!(
                 "{} cannot be used as a held shortcut on macOS. Choose a supported function key (F1–F20) or a different combination.",
                 key.label()
@@ -197,9 +204,18 @@ pub struct CaptureBuffer {
     /// All keys still physically down. The chord commits when this empties.
     down: Vec<PttKeyCode>,
     rejected: Option<Rejected>,
-    /// Whether this recorder is capturing the paste-last shortcut (which
-    /// permits 3+ key chords built on Ctrl+V / Cmd+V such as LCtrl+LWin+V).
-    paste_last: bool,
+    purpose: Purpose,
+}
+
+/// What the recorded chord is for, which decides the keys it may hold.
+#[derive(Debug, Default, Clone, Copy)]
+enum Purpose {
+    #[default]
+    Any,
+    /// Permits 3+ key chords built on Ctrl+V / Cmd+V such as LCtrl+LWin+V.
+    PasteLast,
+    /// No key that could change the selection: [`PttChord::edit_rejection`].
+    Edit,
 }
 
 impl CaptureBuffer {
@@ -209,7 +225,14 @@ impl CaptureBuffer {
 
     pub fn for_paste_last() -> CaptureBuffer {
         CaptureBuffer {
-            paste_last: true,
+            purpose: Purpose::PasteLast,
+            ..CaptureBuffer::default()
+        }
+    }
+
+    pub fn for_edit() -> CaptureBuffer {
+        CaptureBuffer {
+            purpose: Purpose::Edit,
             ..CaptureBuffer::default()
         }
     }
@@ -244,10 +267,10 @@ impl CaptureBuffer {
         }
 
         let chord = PttChord::from_keys(std::mem::take(&mut self.held));
-        let rejection = if self.paste_last {
-            chord.paste_last_rejection()
-        } else {
-            chord.rejection()
+        let rejection = match self.purpose {
+            Purpose::Any => chord.rejection(),
+            Purpose::PasteLast => chord.paste_last_rejection(),
+            Purpose::Edit => chord.edit_rejection(),
         };
         if let Some(why) = rejection {
             self.rejected = Some(why);

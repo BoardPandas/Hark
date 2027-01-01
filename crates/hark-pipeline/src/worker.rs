@@ -4,10 +4,10 @@
 
 use crate::events::{FailStage, PipelineEvent};
 use crate::foreground::AppLookup;
-use crate::input::WorkerInput;
+use crate::input::{Purpose, WorkerInput};
 use crate::local::{LocalPlan, Source};
 use crate::state::{advance, Action, Event, PipelineState};
-use crate::stream::{BatchReason, LiveTurn};
+use crate::stream::LiveTurn;
 use hark_audio::ring::Consumer;
 use hark_audio::WindowParams;
 use hark_hotkey::PttEvent;
@@ -20,7 +20,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod edit;
 mod engines;
+mod hear;
 mod held;
 mod record;
 mod shape;
@@ -34,7 +36,8 @@ mod recovery_tests;
 #[cfg(test)]
 mod tests;
 
-use engines::transcribe_clip;
+pub(crate) use edit::Editor;
+use hear::{assemble, hear, Heard, Hold};
 use held::{retry_requested, HeldClip};
 use record::{build_record, RecordParts};
 use shape::shape_transcript;
@@ -118,6 +121,9 @@ pub(crate) struct Worker {
     pub expander: Expander,
     /// Optional voice cleanup between spellbook pass 1 and injection.
     pub cleanup: Cleanup,
+    /// Carries out spoken edits of the selected text. `Err` says why it
+    /// cannot, in words for the user.
+    pub editor: Result<Editor, String>,
     /// Base URL to warm for HTTP transcription or shared-base HTTP cleanup.
     pub prewarm_url: Option<String>,
     /// The shared HTTP client (same instance the provider adapter holds),
@@ -186,6 +192,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
     // path out of Recording, so a session can never outlive its dictation.
     let mut live = LiveTurn::default();
     let mut target = AppLookup::default();
+    let mut purpose = Purpose::default();
     loop {
         if worker.control.is_cancelled() {
             break;
@@ -310,7 +317,11 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
         // flight. Everything after that is reported from dictate itself.
         if matches!(state, PipelineState::Idle) {
             if let PipelineState::Recording { down_abs } = next {
-                target = AppLookup::start(worker.track_apps || !worker.cleanup.apps.is_empty());
+                purpose = edge.purpose;
+                target = AppLookup::start(
+                    purpose == Purpose::Dictate
+                        && (worker.track_apps || !worker.cleanup.apps.is_empty()),
+                );
                 let _ = worker.events.send(PipelineEvent::Recording);
                 discontinuities_at_down = worker.discontinuities.load(Ordering::Relaxed);
                 // Overlap the handshake with the hold to save time at release.
@@ -327,14 +338,25 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
         if let Action::Dictate { down_abs, up_abs } = action {
             let _ = worker.events.send(PipelineEvent::Processing);
             report_discontinuities(&worker, discontinuities_at_down);
-            state = dictate_guarded(
-                &mut worker,
-                down_abs,
-                up_abs,
-                state,
-                std::mem::take(&mut live),
-                std::mem::take(&mut target),
-            );
+            let (live, target) = (std::mem::take(&mut live), std::mem::take(&mut target));
+            state = guarded(&mut worker, state, |worker| match purpose {
+                Purpose::Dictate => dictate(
+                    worker,
+                    down_abs,
+                    up_abs,
+                    state,
+                    live,
+                    target,
+                    hark_inject::inject,
+                ),
+                Purpose::Edit => edit::edit_selection(
+                    worker,
+                    Hold { down_abs, up_abs },
+                    state,
+                    live,
+                    &mut edit::FocusedApp,
+                ),
+            });
         }
         // Any other way out of Recording (abort, abandoned hold) ends the
         // session too: an orphaned socket would keep billing and never inject.
@@ -409,7 +431,6 @@ fn prewarm(client: &reqwest::blocking::Client, url: &str) {
     }
 }
 
-/// One full dictation: assemble -> gate -> encode -> transcribe -> inject.
 /// Report how many capture discontinuities landed inside the hold just ended.
 ///
 /// Per dictation rather than per occurrence, which is the form this is
@@ -433,7 +454,7 @@ fn report_discontinuities(worker: &Worker, at_down: u64) {
     }
 }
 
-/// Run one dictation, surviving a panic inside it.
+/// Run one dictation or edit, surviving a panic inside it.
 ///
 /// This thread is the only consumer of push-to-talk events, and [`dictate`] is
 /// a long reach into audio assembly, a provider, the spellbook, cleanup and
@@ -448,26 +469,13 @@ fn report_discontinuities(worker: &Worker, at_down: u64) {
 /// provider) or an owned handle whose invariants do not span a dictation
 /// (the resident on-device engine, the ring reader). The state machine is
 /// driven back to Idle explicitly below rather than left wherever it stopped.
-fn dictate_guarded(
+fn guarded(
     worker: &mut Worker,
-    down_abs: u64,
-    up_abs: u64,
     state: PipelineState,
-    live: LiveTurn,
-    target: AppLookup,
+    run: impl FnOnce(&mut Worker) -> PipelineState,
 ) -> PipelineState {
     let events = worker.events.clone();
-    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        dictate(
-            worker,
-            down_abs,
-            up_abs,
-            state,
-            live,
-            target,
-            hark_inject::inject,
-        )
-    }));
+    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(worker)));
     match attempt {
         Ok(next) => next,
         Err(_) => {
@@ -483,6 +491,7 @@ fn dictate_guarded(
     }
 }
 
+/// One full dictation: assemble -> gate -> encode -> transcribe -> inject.
 /// Always returns the post-dictation state (Idle via Injected or Aborted).
 /// Every exit reports its outcome on the events channel (best-effort).
 fn dictate(
@@ -506,114 +515,39 @@ fn dictate(
         let _ = events.send(PipelineEvent::Failed { stage, detail });
     };
 
-    let clip = match hark_audio::assemble_window(
-        &worker.consumer,
-        worker.sample_rate,
-        down_abs,
-        up_abs,
-        &worker.window,
-    ) {
-        Ok(hark_audio::Assembled::Clip(clip)) => clip,
-        Ok(hark_audio::Assembled::Gated(verdict)) => {
-            // Report WHICH gate fired: a tap is the user's own doing and needs
-            // no response, while "we heard nothing" may mean their microphone
-            // is misconfigured and is worth offering help for.
-            let (stage, detail) = match verdict {
-                hark_audio::GateVerdict::TooShort => (FailStage::GatedTooShort, "hold too short"),
-                // Speech never reaches here; treat it as too-quiet defensively
-                // rather than inventing a third outcome.
-                _ => (FailStage::GatedTooQuiet, "no speech detected"),
-            };
-            log::info!("dictation gated ({detail}); no request sent");
-            fail(stage, detail.to_string());
-            return advance(state, Event::Aborted).0;
-        }
-        Err(e) => {
-            log::error!("window assembly failed: {e}");
-            fail(FailStage::Audio, e.to_string());
+    let hold = Hold { down_abs, up_abs };
+    let clip = match assemble(worker, hold) {
+        Ok(clip) => clip,
+        Err((stage, detail)) => {
+            fail(stage, detail);
             return advance(state, Event::Aborted).0;
         }
     };
     let audio_ms = (clip.samples_16k.len() as u64) * 1_000 / 16_000;
-
-    // Finish the live session first, when there is one: most of this window is
-    // already uploaded, so all that remains is the tail plus the provider's
-    // finalise. Only if that fails does the clip need a WAV at all.
-    if worker.control.is_cancelled() {
-        return PipelineState::Idle;
-    }
-    let streamed = live.into_pump(up_abs).and_then(|p| {
-        let (start_abs, end_abs) =
-            hark_audio::window::window_bounds(down_abs, up_abs, worker.sample_rate, &worker.window);
-        let window_len = end_abs.saturating_sub(start_abs);
-        let before_finish = p.sent();
-        match p.finish(end_abs, clip.applied_gain) {
-            Ok(transcript) => {
-                log::info!(
-                    "live stream: {:.0}% of the window was already uploaded at release; finalise took {} ms",
-                    crate::stream::streamed_fraction(before_finish, window_len) * 100.0,
-                    transcript.request_ms
-                );
-                Ok(transcript)
+    let Heard {
+        transcript,
+        source,
+        delivered_by_stream,
+    } = match hear(worker, hold, &clip, live) {
+        Ok(Some(heard)) => heard,
+        Ok(None) => return PipelineState::Idle,
+        Err(e) => {
+            log::error!("transcription failed: {e}");
+            fail(FailStage::transcription(&e), e.to_string());
+            // Keep the audio so the user can retry from History rather
+            // than speak it all again. A retired pipeline has nobody
+            // left to ask.
+            if !worker.control.is_cancelled() {
+                worker.set_held(Some(HeldClip {
+                    samples: clip.samples_16k,
+                    audio_ms,
+                    app: target.app().map(str::to_string),
+                }));
+                let _ = events.send(PipelineEvent::ClipHeld { held: true });
             }
-            Err(e) => {
-                log::warn!("live stream failed at finalise: {e}");
-                Err(BatchReason::Failed)
-            }
-        }
-    });
-
-    if worker.control.is_cancelled() {
-        return PipelineState::Idle;
-    }
-
-    let encode_started = Instant::now();
-    let wav = match (&streamed, &worker.provider) {
-        (Err(_), Some(_)) => hark_stt::wav::encode_wav_16k_mono(&clip.samples_16k),
-        _ => Vec::new(),
-    };
-    log::debug!(
-        "clip: {} samples at 16 kHz ({} bytes WAV, encoded in {} ms)",
-        clip.samples_16k.len(),
-        wav.len(),
-        encode_started.elapsed().as_millis()
-    );
-
-    let delivered_by_stream = streamed.is_ok();
-    let (source, transcript) = match streamed {
-        Ok(transcript) => (Source::Cloud, transcript),
-        Err(reason) => {
-            // Expiration keeps the normal cloud-first order, but its replay
-            // still spends the only retry, just as a failed stream's does.
-            let live_failed = reason == BatchReason::Failed;
-            let may_retry = reason == BatchReason::NoStream;
-            let outcome =
-                match transcribe_clip(worker, &clip.samples_16k, &wav, live_failed, may_retry) {
-                    Ok(o) => o,
-                    Err(_) if worker.control.is_cancelled() => return PipelineState::Idle,
-                    Err(e) => {
-                        log::error!("transcription failed: {e}");
-                        fail(FailStage::transcription(&e), e.to_string());
-                        // Keep the audio so the user can retry from History rather
-                        // than speak it all again. A retired pipeline has nobody
-                        // left to ask.
-                        if !worker.control.is_cancelled() {
-                            worker.set_held(Some(HeldClip {
-                                samples: clip.samples_16k,
-                                audio_ms,
-                                app: target.app().map(str::to_string),
-                            }));
-                            let _ = events.send(PipelineEvent::ClipHeld { held: true });
-                        }
-                        return advance(state, Event::Aborted).0;
-                    }
-                };
-            (outcome.source, outcome.transcript)
+            return advance(state, Event::Aborted).0;
         }
     };
-    if worker.control.is_cancelled() {
-        return PipelineState::Idle;
-    }
     let state = advance(state, Event::TranscriptReady).0;
 
     if transcript.text.trim().is_empty() {

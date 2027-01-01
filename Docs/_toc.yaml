@@ -854,6 +854,7 @@ pages:
       - "crates/hark-voice/src/error.rs"
       - "crates/hark-voice/src/json_list.rs"
       - "crates/hark-voice/src/misheard.rs"
+      - "crates/hark-voice/src/edit.rs"
       - "crates/hark-config/src/voice.rs"
       - "crates/hark-config/src/lib.rs"
       - "crates/hark-config/src/provider.rs"
@@ -862,6 +863,7 @@ pages:
       - "crates/hark-pipeline/src/worker.rs"
       - "crates/hark-pipeline/src/worker/shape.rs"
       - "crates/hark-pipeline/src/worker/record.rs"
+      - "crates/hark-pipeline/src/worker/edit.rs"
       - "crates/hark-stt/src/lib.rs"
       - "crates/hark-stt/src/gemini_live.rs"
       - "crates/hark-stt/src/gemini_live/mode.rs"
@@ -903,6 +905,15 @@ pages:
           - "crates/hark-config/src/provider.rs"
         diagrams_needed: false
         diagram_types: []
+      - id: hark_09_voice_cleanup_edit
+        title: "Editing Selected Text"
+        autogen: true
+        source_files:
+          - "crates/hark-voice/src/edit.rs"
+          - "crates/hark-pipeline/src/worker/edit.rs"
+          - "crates/hark-pipeline/src/plan.rs"
+        diagrams_needed: false
+        diagram_types: []
       - id: hark_09_voice_cleanup_api
         title: "Public API"
         autogen: true
@@ -939,6 +950,7 @@ pages:
       - "crates/hark-inject/src/clipboard_arboard.rs"
       - "crates/hark-inject/src/clipboard_arboard/offer.rs"
       - "crates/hark-inject/src/clipboard_arboard/wayland.rs"
+      - "crates/hark-inject/src/selection.rs"
       - "crates/hark-inject/src/uinput_linux.rs"
       - "crates/hark-inject/src/keys.rs"
       - "crates/hark-inject/Cargo.toml"
@@ -958,6 +970,15 @@ pages:
           - "crates/hark-inject/src/clipboard_arboard.rs"
           - "crates/hark-inject/src/clipboard_arboard/offer.rs"
           - "crates/hark-inject/src/clipboard_arboard/wayland.rs"
+        diagrams_needed: false
+        diagram_types: []
+      - id: hark_10_text_injection_selection
+        title: "Reading the Selected Text"
+        autogen: true
+        source_files:
+          - "crates/hark-inject/src/selection.rs"
+          - "crates/hark-inject/src/clipboard_arboard.rs"
+          - "crates/hark-inject/src/keys.rs"
         diagrams_needed: false
         diagram_types: []
       - id: hark_10_text_injection_keys
@@ -1073,6 +1094,7 @@ pages:
       - "crates/hark-app/src/ui/stats.rs"
       - "crates/hark-app/src/ui/settings/mod.rs"
       - "crates/hark-app/src/ui/settings/hotkey.rs"
+      - "crates/hark-app/src/ui/settings/edit_shortcut.rs"
       - "crates/hark-app/src/ui/settings/capture.rs"
       - "crates/hark-app/src/ui/settings/sections.rs"
       - "crates/hark-app/src/ui/settings/recovery_key.rs"

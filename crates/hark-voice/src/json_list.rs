@@ -1,6 +1,6 @@
-//! Asking the text provider for a short JSON list, shared by the calls that
-//! review stored text (speaker names, misheard terms). Never retried and never
-//! on a latency path: the caller has an answer for "nothing came back".
+//! Asking the text provider for one JSON object, shared by the calls that
+//! review stored text (speaker names, misheard terms) and the one that edits a
+//! selection. Never retried: the caller has an answer for "nothing came back".
 
 use crate::error::error_for_chat_status;
 use crate::error_for_transport;
@@ -35,7 +35,7 @@ pub(crate) fn request(
     body
 }
 
-/// Send `body` and return the answer's content. `what` names the list in
+/// Send `body` and return the answer's content. `what` names the request in
 /// errors, which never carry any of its text.
 pub(crate) fn ask(
     client: &Client,

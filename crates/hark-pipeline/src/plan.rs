@@ -173,9 +173,10 @@ fn cleanup_account(
 }
 
 /// The text provider and its key for calls that are not a voice: meeting notes,
-/// speaker names, Spellbook suggestions. The same provider cleanup uses, even
-/// when every voice is Verbatim. Reads the OS keychain, so never per frame. The
-/// error says what to fix, in words for the user.
+/// speaker names, Spellbook suggestions, edits of the selected text. The same
+/// provider cleanup uses, even when every voice is Verbatim. Reads the OS
+/// keychain, so never per frame. The error says what to fix, in words for the
+/// user.
 pub fn text_provider(settings: &Settings) -> Result<hark_voice::SummaryConfig, String> {
     use hark_config::{CleanupKeySource, CleanupResolution};
 
@@ -203,6 +204,24 @@ pub fn text_provider(settings: &Settings) -> Result<hark_voice::SummaryConfig, S
         temperature: resolved.temperature,
         reasoning_effort: resolved.reasoning_effort.clone(),
     })
+}
+
+/// The provider that edits the selected text, or why there is none, in words
+/// for the user. Looked up only when the shortcut is on: it reads the keychain.
+pub(crate) fn build_editor(
+    settings: &Settings,
+    client: reqwest::blocking::Client,
+) -> Result<worker::Editor, String> {
+    if settings.hotkey.effective_edit_key().is_none() {
+        return Err("editing the selected text is off".to_string());
+    }
+    let cfg = text_provider(settings).inspect_err(|e| {
+        log::warn!("the edit shortcut has no text provider: {e}");
+    })?;
+    log::info!("edit shortcut: provider={} model={}", cfg.label, cfg.model);
+    Ok(Box::new(move |instruction, selection| {
+        hark_voice::edit_selection(&client, &cfg, instruction, selection)
+    }))
 }
 
 /// One voice's cleanup step. `None` for Verbatim, which never makes a call.

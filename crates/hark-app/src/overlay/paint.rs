@@ -89,11 +89,13 @@ pub(super) fn paint(
     );
     let origin = egui::pos2(rect.left() + theme::OVERLAY_INSET, rect.center().y);
     let (icon, color) = match state {
-        State::Inserted => (theme::icons::CHECK, theme::SUCCESS),
+        State::Inserted | State::Edited => (theme::icons::CHECK, theme::SUCCESS),
         State::Quiet => (theme::icons::MICROPHONE, theme::WARNING),
+        State::NothingSelected => (theme::icons::PENCIL_SIMPLE, theme::WARNING),
         State::AudioError
         | State::ProviderError
         | State::InsertError
+        | State::EditFailed
         | State::NotPasted
         | State::TranscriptionHeld => (theme::icons::WARNING, theme::DANGER),
         _ => (theme::icons::CIRCLE_NOTCH, theme::OVERLAY_ACCENT),
@@ -243,6 +245,9 @@ mod tests {
             State::NotPasted,
             State::TranscriptionHeld,
             State::Quiet,
+            State::Edited,
+            State::NothingSelected,
+            State::EditFailed,
         ] {
             let ctx = egui::Context::default();
             let now = Instant::now();

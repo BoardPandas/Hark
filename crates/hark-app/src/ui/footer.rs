@@ -122,14 +122,10 @@ fn state_side(
             );
             jump = *key_related && settings_jump(ui);
         }
-        PipelineStatus::Hint { detail } => {
-            icon_label(
-                ui,
-                theme::icons::MICROPHONE,
-                theme::warning(ui.visuals()),
-                detail,
-            );
-            jump = settings_jump(ui);
+        PipelineStatus::Hint { detail, microphone } => {
+            let icon = hint_icon(*microphone);
+            icon_label(ui, icon, theme::warning(ui.visuals()), detail);
+            jump = *microphone && settings_jump(ui);
         }
         PipelineStatus::Stopped {
             detail,
@@ -194,6 +190,14 @@ fn pulsing_dot(ui: &mut Ui, color: egui::Color32) {
 /// A spinning circle-notch for the Processing / model-loading states.
 fn spinner(ui: &mut Ui, color: egui::Color32) {
     ui.add(egui::Spinner::new().size(13.0).color(color));
+}
+
+pub(super) fn hint_icon(microphone: bool) -> &'static str {
+    if microphone {
+        theme::icons::MICROPHONE
+    } else {
+        theme::icons::PENCIL_SIMPLE
+    }
 }
 
 fn settings_jump(ui: &mut Ui) -> bool {

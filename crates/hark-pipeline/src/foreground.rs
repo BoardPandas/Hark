@@ -51,6 +51,13 @@ impl AppLookup {
     }
 }
 
+/// The app in front right now, waiting the moment the answer takes. For a step
+/// that is already seconds long; a dictation uses [`AppLookup`] and never
+/// waits.
+pub(crate) fn current_app() -> Option<String> {
+    request(true)?.recv_timeout(MAX_SNAPSHOT_AGE).ok().flatten()
+}
+
 /// Whether this session can say which app is in front. Wayland does not.
 pub fn can_see_apps() -> bool {
     #[cfg(target_os = "linux")]

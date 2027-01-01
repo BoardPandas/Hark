@@ -221,6 +221,27 @@ impl PttChord {
         self.typing_or_navigation_rejection()
     }
 
+    /// Why this chord cannot start an edit of the selected text, if it cannot.
+    ///
+    /// Hark observes keys and never swallows them, so the focused app sees
+    /// every key of this chord while the text is still selected. A letter
+    /// would replace the selection and an arrow would drop it, whatever
+    /// modifiers go with them, so only keys that do neither are left.
+    pub fn edit_rejection(&self) -> Option<Rejected> {
+        if let Some(reason) = self.platform_rejection() {
+            return Some(reason);
+        }
+        if let [only] = self.keys[..] {
+            if only.is_modifier() {
+                return Some(Rejected::LoneModifier(only));
+            }
+        }
+        self.keys
+            .iter()
+            .find(|k| matches!(k.class(), KeyClass::Typing | KeyClass::Navigation))
+            .map(|&key| Rejected::LosesTheSelection(key))
+    }
+
     fn typing_or_navigation_rejection(&self) -> Option<Rejected> {
         // No command modifier, so Shift is the only modifier that can be here,
         // which is why it is the only one worth naming in the message.
@@ -461,6 +482,27 @@ mod tests {
             };
             assert_eq!(c.rejection(), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn an_edit_chord_holds_no_key_that_could_touch_the_selection() {
+        for text in ["F9", "LCtrl+F9", "LCtrl+LAlt", "LAlt+LShift+F2"] {
+            assert_eq!(chord(text).edit_rejection(), None, "{text}");
+        }
+        for (text, key) in [
+            ("LCtrl+E", PttKeyCode::E),
+            ("LCtrl+LAlt+Space", PttKeyCode::Space),
+            ("F9+Delete", PttKeyCode::Delete),
+            ("LCtrl+Left", PttKeyCode::Left),
+        ] {
+            let rejection = chord(text).edit_rejection();
+            assert_eq!(rejection, Some(Rejected::LosesTheSelection(key)), "{text}");
+            assert!(rejection.unwrap().message().contains(key.label()));
+        }
+        assert_eq!(
+            chord("RCtrl").edit_rejection(),
+            Some(Rejected::LoneModifier(PttKeyCode::RCtrl))
+        );
     }
 
     #[test]

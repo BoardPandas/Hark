@@ -22,6 +22,7 @@
 //! exposed to us -- and it is why X11 sessions go through enigo, which resolves
 //! keysyms properly. This is the same trade `ydotool` and `wtype` make.
 
+use crate::keys::Chord;
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode};
 use std::sync::{Mutex, OnceLock};
@@ -59,11 +60,12 @@ pub(crate) fn is_wayland_session() -> bool {
 }
 
 /// Every key the virtual device may ever emit. A uinput device can only send
-/// codes it declared at creation, so this must cover the paste chord and the
+/// codes it declared at creation, so this must cover both chords and the
 /// whole typing table or those events are silently discarded.
 fn declared_keys() -> AttributeSet<KeyCode> {
     let mut keys = AttributeSet::<KeyCode>::new();
     keys.insert(KeyCode::KEY_LEFTCTRL);
+    keys.insert(KeyCode::KEY_INSERT);
     keys.insert(KeyCode::KEY_LEFTSHIFT);
     for (_, code, _) in ASCII_KEYS {
         keys.insert(*code);
@@ -124,16 +126,23 @@ fn edge(device: &mut VirtualDevice, code: KeyCode, value: i32) -> Result<(), Str
     Ok(())
 }
 
-/// Synthesize Ctrl+V.
+fn chord_key(chord: Chord) -> KeyCode {
+    match chord {
+        Chord::Paste => KeyCode::KEY_V,
+        Chord::Copy => KeyCode::KEY_INSERT,
+    }
+}
+
+/// Synthesize Ctrl plus the chord's key.
 ///
-/// The modifier is released whatever happens to the V edges: a stuck Ctrl
+/// The modifier is released whatever happens to the key's edges: a stuck Ctrl
 /// makes every subsequent keystroke on the machine a shortcut, which is far
 /// worse than a paste that did not land.
-pub(crate) fn send_paste() -> Result<(), String> {
+pub(crate) fn send(chord: Chord) -> Result<(), String> {
+    let key = chord_key(chord);
     let mut device = lock()?;
     edge(&mut device, KeyCode::KEY_LEFTCTRL, 1)?;
-    let tapped =
-        edge(&mut device, KeyCode::KEY_V, 1).and_then(|()| edge(&mut device, KeyCode::KEY_V, 0));
+    let tapped = edge(&mut device, key, 1).and_then(|()| edge(&mut device, key, 0));
     let released = edge(&mut device, KeyCode::KEY_LEFTCTRL, 0);
     tapped.and(released)
 }
@@ -320,13 +329,15 @@ mod tests {
     }
 
     #[test]
-    fn the_declared_key_set_covers_the_paste_chord_and_the_table() {
+    fn the_declared_key_set_covers_both_chords_and_the_table() {
         // A uinput device silently discards codes it did not declare, so a key
         // missing here is an injection that reports success and types nothing.
         let keys = declared_keys();
         assert!(keys.contains(KeyCode::KEY_LEFTCTRL));
         assert!(keys.contains(KeyCode::KEY_LEFTSHIFT));
-        assert!(keys.contains(KeyCode::KEY_V), "the paste chord needs V");
+        for chord in [Chord::Paste, Chord::Copy] {
+            assert!(keys.contains(chord_key(chord)), "{chord:?} needs its key");
+        }
         for (ch, code, _) in ASCII_KEYS {
             assert!(keys.contains(*code), "{ch:?} needs its key declared");
         }

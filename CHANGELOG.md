@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.79.0] - 2026-12-31
+
+**Known gaps:** edits are plain text, so bold, links and other formatting in the selection are lost. Some editors copy the whole line when nothing is selected, and Hark then edits that line. Apps that ignore Ctrl+Insert cannot be edited.
+
+### Added
+
+- **Edit selected text by voice.** Select text in any app, hold a second shortcut, and say what to change, like "make this shorter" or "translate to French". Let go, and the new text replaces the selection. Off until you set a shortcut in Settings → Audio & shortcut → **Edit selected text**. Each edit sends the selected text and what you said to your cleanup provider; neither is saved in History, and your clipboard is put back afterwards.
+
 ## [0.78.0] - 2026-12-31
 
 **Known gaps:** once 0.78.0 has opened your history, an older version of Hark cannot open it.

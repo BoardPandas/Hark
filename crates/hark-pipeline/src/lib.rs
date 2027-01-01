@@ -37,8 +37,8 @@ use hands_free::HandsFree;
 use hark_config::Settings;
 use hark_stt::SttError;
 use plan::{
-    batch_adapter, build_cleanup, build_expander, build_local, inject_settings, live_adapter,
-    speech_prewarm_url, window_params,
+    batch_adapter, build_cleanup, build_editor, build_expander, build_local, inject_settings,
+    live_adapter, speech_prewarm_url, window_params,
 };
 use route::fallback_config;
 use std::sync::atomic::AtomicBool;
@@ -275,6 +275,7 @@ fn run_inner(
     let client = hark_stt::shared_client()?;
     // Before provider_config consumes the key: the inherit path reuses it.
     let cleanup = build_cleanup(settings, client.clone(), &api_key);
+    let editor = build_editor(settings, client.clone());
     let provider_cfg = provider_config(settings, api_key)?;
     // The streaming adapter keeps `provider_cfg`; the batch one, which
     // carries every dictation the stream does not, takes the batch route.
@@ -319,6 +320,9 @@ fn run_inner(
             let paste_last = settings
                 .effective_paste_last_chord()
                 .map_err(|e| PipelineError::Config(e.to_string()))?;
+            let edit = settings
+                .effective_edit_chord()
+                .map_err(|e| PipelineError::Config(e.to_string()))?;
             let (shortcut_tx, shortcut_rx) = mpsc::channel();
             let listener = hark_hotkey::spawn_shared_listener(
                 hark_hotkey::Shortcuts {
@@ -326,6 +330,7 @@ fn run_inner(
                     swallow_locks: settings.hotkey.swallow_lock_keys,
                     meeting: None,
                     paste_last,
+                    edit,
                     escape: settings.hotkey.hands_free,
                 },
                 shortcut_tx,
@@ -338,6 +343,7 @@ fn run_inner(
                         let mapped = match ev {
                             hark_hotkey::ShortcutEvent::Dictation(e) => DictationInput::Ptt(e),
                             hark_hotkey::ShortcutEvent::PasteLast => DictationInput::PasteLast,
+                            hark_hotkey::ShortcutEvent::Edit(e) => DictationInput::Edit(e),
                             hark_hotkey::ShortcutEvent::Escape => DictationInput::Escape,
                             hark_hotkey::ShortcutEvent::MeetingToggle => continue,
                         };
@@ -373,6 +379,7 @@ fn run_inner(
         corrector: hark_spellbook::Corrector::new(&settings.spellbook.corrector_entries()),
         expander: build_expander(&settings.invocations),
         cleanup,
+        editor,
         prewarm_url,
         client,
         stream_model: provider_cfg.model.clone(),

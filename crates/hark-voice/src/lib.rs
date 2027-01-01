@@ -9,6 +9,7 @@
 //! the pipeline worker thread (no tokio); no code path ever logs API keys,
 //! prompts, or transcript text.
 
+mod edit;
 mod error;
 mod json_list;
 mod misheard;
@@ -18,6 +19,7 @@ mod speaker_refs;
 pub mod summary;
 mod voices;
 
+pub use edit::{build_edit_request, edit_selection, EDIT_TIMEOUT_MS, MAX_SELECTION_CHARS};
 pub use error::{error_for_status, error_for_transport, CleanupError};
 pub use misheard::{
     build_misheard_request, find_misheard, MisheardPair, MAX_PAIRS, MISHEARD_TIMEOUT_MS,

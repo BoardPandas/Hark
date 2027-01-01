@@ -1,4 +1,4 @@
-//! "Record a shortcut" state for the push-to-talk and paste-last fields.
+//! "Record a shortcut" state for the push-to-talk, paste-last and edit fields.
 //! egui's high-level input cannot tell left from right modifiers and does not
 //! reliably see the Win key, so recording watches real key edges from the
 //! platform hook.
@@ -28,6 +28,7 @@ use std::sync::Arc;
 pub enum CaptureTarget {
     PushToTalk,
     PasteLast,
+    EditSelection,
 }
 
 /// Where the raw key edges are coming from.
@@ -104,6 +105,7 @@ pub struct HotkeyCapture {
     /// Whether the typed-chord escape hatch is showing per shortcut field.
     typing_ptt: bool,
     typing_paste_last: bool,
+    typing_edit: bool,
 }
 
 impl HotkeyCapture {
@@ -125,24 +127,24 @@ impl HotkeyCapture {
         let flag = match target {
             CaptureTarget::PushToTalk => self.typing_ptt,
             CaptureTarget::PasteLast => self.typing_paste_last,
+            CaptureTarget::EditSelection => self.typing_edit,
         };
         flag || !hark_hotkey::capture_supported()
     }
 
     pub fn toggle_typing(&mut self, target: CaptureTarget) {
-        match target {
-            CaptureTarget::PushToTalk => self.typing_ptt = !self.typing_ptt,
-            CaptureTarget::PasteLast => self.typing_paste_last = !self.typing_paste_last,
-        }
+        let typing = self.typing_mut(target);
+        *typing = !*typing;
         if self.notice.as_ref().is_some_and(|(t, _)| *t == target) {
             self.notice = None;
         }
     }
 
-    fn set_typing(&mut self, target: CaptureTarget, on: bool) {
+    fn typing_mut(&mut self, target: CaptureTarget) -> &mut bool {
         match target {
-            CaptureTarget::PushToTalk => self.typing_ptt = on,
-            CaptureTarget::PasteLast => self.typing_paste_last = on,
+            CaptureTarget::PushToTalk => &mut self.typing_ptt,
+            CaptureTarget::PasteLast => &mut self.typing_paste_last,
+            CaptureTarget::EditSelection => &mut self.typing_edit,
         }
     }
 
@@ -159,6 +161,7 @@ impl HotkeyCapture {
         let buffer = match target {
             CaptureTarget::PushToTalk => CaptureBuffer::new(),
             CaptureTarget::PasteLast => CaptureBuffer::for_paste_last(),
+            CaptureTarget::EditSelection => CaptureBuffer::for_edit(),
         };
         if let Some(tap) = pipeline.arm_capture() {
             log::info!("shortcut recording ({target:?}): tapping the live push-to-talk hook");
@@ -193,7 +196,7 @@ impl HotkeyCapture {
             }
             Err(e) => {
                 self.notice = Some((target, format!("Can't record a shortcut here: {e}")));
-                self.set_typing(target, true);
+                *self.typing_mut(target) = true;
             }
         }
     }
@@ -242,7 +245,7 @@ impl HotkeyCapture {
                 "Recording stopped: the system disconnected Hark's keyboard hook.".to_string()
             };
             self.notice = Some((target, msg));
-            self.set_typing(target, true);
+            *self.typing_mut(target) = true;
             let rec = self.recording.take().expect("checked just above");
             self.release(rec, pipeline);
         }

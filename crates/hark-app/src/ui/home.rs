@@ -213,9 +213,11 @@ fn status_line(ui: &mut Ui, status: &PipelineStatus) {
         PipelineStatus::Errored { detail, .. } | PipelineStatus::Stopped { detail, .. } => {
             (theme::icons::WARNING, theme::warning(v), detail.as_str())
         }
-        PipelineStatus::Hint { detail } => {
-            (theme::icons::MICROPHONE, theme::accent(v), detail.as_str())
-        }
+        PipelineStatus::Hint { detail, microphone } => (
+            super::footer::hint_icon(*microphone),
+            theme::accent(v),
+            detail.as_str(),
+        ),
     };
     ui.add_space(theme::GAP);
     ui.label(theme::hued_icon_label_job(ui.style(), icon, text, color));

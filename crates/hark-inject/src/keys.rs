@@ -1,4 +1,4 @@
-//! Key synthesis: the Ctrl+V paste chord and the char-typing fallback. I/O
+//! Key synthesis: the paste and copy chords and the char-typing fallback. I/O
 //! glue: run-on-real-HW only.
 //!
 //! Two backends, chosen by session type rather than by trying one and seeing:
@@ -43,25 +43,46 @@ fn new_enigo() -> Result<Enigo, String> {
     Enigo::new(&Settings::default()).map_err(|e| format!("cannot initialize key synthesis: {e}"))
 }
 
-/// Synthesize the platform paste chord (Ctrl+V; Cmd+V on macOS).
-pub(crate) fn send_paste() -> Result<(), String> {
+/// A clipboard chord Hark presses in the focused app.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Chord {
+    /// Ctrl+V; Cmd+V on macOS.
+    Paste,
+    /// Ctrl+Insert; Cmd+C on macOS. Never Ctrl+C: with nothing selected, a
+    /// terminal reads that as "stop the running program".
+    Copy,
+}
+
+impl Chord {
+    fn key(self) -> Key {
+        match self {
+            Chord::Paste => Key::Unicode('v'),
+            #[cfg(target_os = "macos")]
+            Chord::Copy => Key::Unicode('c'),
+            #[cfg(not(target_os = "macos"))]
+            Chord::Copy => Key::Insert,
+        }
+    }
+}
+
+pub(crate) fn send(chord: Chord) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     if crate::uinput_linux::is_wayland_session() {
-        return crate::uinput_linux::send_paste();
+        return crate::uinput_linux::send(chord);
     }
-    let result = send_paste_enigo();
+    let result = send_enigo(chord);
     #[cfg(target_os = "linux")]
     if let Err(e) = &result {
         // An X11 session whose XTEST is unavailable (a locked-down server, a
         // remote display). uinput sits below the display server, so it is
-        // worth one try before giving up on the paste entirely.
-        log::warn!("X11 paste synthesis failed ({e}); trying the virtual keyboard");
-        return crate::uinput_linux::send_paste();
+        // worth one try before giving up entirely.
+        log::warn!("X11 key synthesis failed ({e}); trying the virtual keyboard");
+        return crate::uinput_linux::send(chord);
     }
     result
 }
 
-fn send_paste_enigo() -> Result<(), String> {
+fn send_enigo(chord: Chord) -> Result<(), String> {
     let mut enigo = new_enigo()?;
     #[cfg(target_os = "macos")]
     let modifier = Key::Meta;
@@ -72,8 +93,8 @@ fn send_paste_enigo() -> Result<(), String> {
         .key(modifier, Direction::Press)
         .map_err(|e| format!("modifier press failed: {e}"))?;
     let result = enigo
-        .key(Key::Unicode('v'), Direction::Click)
-        .map_err(|e| format!("V click failed: {e}"));
+        .key(chord.key(), Direction::Click)
+        .map_err(|e| format!("key click failed: {e}"));
     // Always release the modifier, even if the click failed: a stuck Ctrl
     // key is worse than a failed paste.
     let release = enigo

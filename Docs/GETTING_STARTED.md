@@ -22,7 +22,7 @@ The following files were used as evidence for this page:
 <!-- BEGIN:AUTOGEN hark_03_getting_started_prerequisites -->
 ## Prerequisites
 
-For dictation, choose a cloud provider and enter your key under **Settings → Dictation → Speech to text**, or download Parakeet and select **Primary**. Primary also handles live meeting transcription locally. To keep meeting content on-device, choose **Keep the Me / Them transcript only** and turn off **Write notes and guess speaker names after the call** in **Settings → Meetings**. A manual re-run still uploads audio to Deepgram ([README.md:219-229](../README.md#L219-L229), [meetings.rs:114-122](../crates/hark-app/src/ui/settings/meetings.rs#L114-L122), [meetings.rs:256-270](../crates/hark-app/src/ui/settings/meetings.rs#L256-L270), [detail.rs:417-433](../crates/hark-app/src/ui/meetings/detail.rs#L417-L433)).
+For dictation, choose a cloud provider and enter your key under **Settings → Dictation → Speech to text**, or download Parakeet and select **Primary**. Primary also handles live meeting transcription locally. To keep meeting content on-device, choose **Keep the Me / Them transcript only** and turn off **Write notes and guess speaker names after the call** in **Settings → Meetings**. A manual re-run still uploads audio to Deepgram ([README.md:220-230](../README.md#L220-L230), [meetings.rs:114-122](../crates/hark-app/src/ui/settings/meetings.rs#L114-L122), [meetings.rs:256-270](../crates/hark-app/src/ui/settings/meetings.rs#L256-L270), [detail.rs:417-433](../crates/hark-app/src/ui/meetings/detail.rs#L417-L433)).
 
 Building from source requires the tools below.
 
@@ -30,7 +30,7 @@ Building from source requires the tools below.
 |---|---|
 | Rust toolchain | Stable Rust via [rustup](https://rustup.rs), providing `cargo`, `rustfmt`, and `clippy` ([README: Prerequisites](../README.md#prerequisites)) |
 | Minimum Rust version | The workspace requires Rust `1.100` or newer. Use the current stable toolchain to match CI ([Cargo.toml:23-31](../Cargo.toml#L23-L31)). |
-| Platform build tools | Use Xcode command-line tools on macOS or MSVC on Windows. Linux needs ALSA, GTK, AppIndicator, X11/XKB and PipeWire headers even if you never record a meeting. Install the PipeWire modules for tests without a desktop audio session ([Linux package lists](../README.md#L84-L97)). |
+| Platform build tools | Use Xcode command-line tools on macOS or MSVC on Windows. Linux needs ALSA, GTK, AppIndicator, X11/XKB and PipeWire headers even if you never record a meeting. Install the PipeWire modules for tests without a desktop audio session ([Linux package lists](../README.md#L85-L98)). |
 
 The default Cargo dev and test profiles optimize selected audio dependencies (`aec3`, `rubato`, `rustfft`, Symphonia, and LAME). A clean build spends more time compiling those dependencies, and later test runs reuse the compiled libraries. Hark's own crates retain the default debuggable build. ([Cargo.toml:36-46](../Cargo.toml#L36-L46))
 
@@ -46,7 +46,7 @@ The simplest way to run Hark on Windows is the signed setup executable published
 
 - Download `Hark-<version>-windows-x64-setup.exe` from the [Releases page](https://github.com/BoardPandas/Hark/releases/latest) and run it ([README: Install (Windows)](../README.md#install-windows)).
 - The installer runs per-user with no admin prompt, and installs to `%LOCALAPPDATA%\Programs\Hark` ([README: Install (Windows)](../README.md#install-windows)).
-- Setup adds a Start Menu shortcut. Fresh installs start hidden at sign-in by default. **Settings → General → Launch Hark at startup** survives upgrades. If you reinstall with saved settings, open Hark once to apply them ([README.md:103-110](../README.md#L103-L110), [hark.iss:98-108](../installer/hark.iss#L98-L108), [hark.iss:139-150](../installer/hark.iss#L139-L150)).
+- Setup adds a Start Menu shortcut. Fresh installs start hidden at sign-in by default. **Settings → General → Launch Hark at startup** survives upgrades. If you reinstall with saved settings, open Hark once to apply them ([README.md:104-111](../README.md#L104-L111), [hark.iss:98-108](../installer/hark.iss#L98-L108), [hark.iss:139-150](../installer/hark.iss#L139-L150)).
 - The installer is the **only** Windows download. A portable `Hark-<version>-windows-x64.exe` used to be attached to each release and no longer is: it produced an install Windows had no record of — no entry in Add or remove programs, no upgrade path — and it was also the file the in-app updater installed over itself ([README: Install (Windows)](../README.md#install-windows)).
 - To remove Hark, use **Add or remove programs**; settings and history in `%APPDATA%\hark` are left in place ([README: Install (Windows)](../README.md#install-windows)).
 
@@ -80,7 +80,7 @@ captured playback reference; actual speakerphone quality remains unverified
 
 The meeting detail view's **Share** menu can save Markdown/text, SRT/VTT subtitles, a Word document, or audio. **Save an excerpt with audio** lets you choose transcript lines or a time range and writes audio plus matching text; **Share with Windows** opens the native chooser for meeting text ([sharing details](features/MEETINGS.md#sharing-and-export)).
 
-Sources: [Windows and Linux installation](../README.md#L101-L157), [Linux updates](../packaging/LINUX.md#L98-L109), [meeting controls](../crates/hark-app/src/ui/settings/meetings.rs#L180-L202)
+Sources: [Windows and Linux installation](../README.md#L102-L158), [Linux updates](../packaging/LINUX.md#L98-L109), [meeting controls](../crates/hark-app/src/ui/settings/meetings.rs#L180-L202)
 <!-- END:AUTOGEN hark_03_getting_started_install -->
 
 ---
@@ -145,7 +145,7 @@ Gemini and OpenAI with **Live transcribe** enabled stream audio while you hold t
 Older Groq configurations load as `openai-compatible` with Groq's URL and model. Hark copies the old key only into an empty destination and skips a destination marked as explicitly cleared ([keychain/lib.rs:205-218](../crates/hark-keychain/src/lib.rs#L205-L218), [keychain/lib.rs:234-251](../crates/hark-keychain/src/lib.rs#L234-L251)).
 
 Sources: [config/default-config.toml:9-22](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/config/default-config.toml#L9-L22), [config/default-config.toml:23-52](../config/default-config.toml#L23-L52)
-After setup, Home shows your real shortcut and recent dictations. To talk without holding the keys, turn on **Settings → Audio & shortcut → Double-tap to talk hands-free**. To have Hark suggest names it keeps getting wrong, turn on [Spellbook suggestions](features/SPELLBOOK.md#suggested-terms) under **Settings → Privacy**. To insert the last dictation again, release all keys of the paste-last shortcut while Hark is idle. Hark adds **V** to the push-to-talk chord automatically when that combination is safe and available. You can edit or clear the shortcut in Settings ([hotkey.rs:30-38](../crates/hark-config/src/hotkey.rs#L30-L38), [chord.rs:98-109](../crates/hark-hotkey/src/edges/chord.rs#L98-L109), [input.rs:55-114](../crates/hark-pipeline/src/input.rs#L55-L114)). Use the top appearance picker for System, Light, Dark, Solarized Light, Solarized Dark, or Parchment; the choice applies immediately. Open Insights for 7/30/90-day local usage views. App-name tracking and word/phrase analysis are separate opt-ins under Settings → Privacy and take effect after Save. Disabling history capture does not disable numeric Insights; use Reset stats to remove numeric details and lifetime totals ([UI guide](features/DESKTOP_UI.md), [settings](core/CONFIGURATION.md)).
+After setup, Home shows your real shortcut and recent dictations. To talk without holding the keys, turn on **Settings → Audio & shortcut → Double-tap to talk hands-free**. To change text you already wrote, set an **Edit selected text** shortcut in the same place, then [select text and say what to change](features/VOICE_CLEANUP.md#editing-selected-text). To have Hark suggest names it keeps getting wrong, turn on [Spellbook suggestions](features/SPELLBOOK.md#suggested-terms) under **Settings → Privacy**. To insert the last dictation again, release all keys of the paste-last shortcut while Hark is idle. Hark adds **V** to the push-to-talk chord automatically when that combination is safe and available. You can edit or clear the shortcut in Settings ([hotkey.rs:35-43](../crates/hark-config/src/hotkey.rs#L35-L43), [chord.rs:98-109](../crates/hark-hotkey/src/edges/chord.rs#L98-L109), [input.rs:71-158](../crates/hark-pipeline/src/input.rs#L71-L158)). Use the top appearance picker for System, Light, Dark, Solarized Light, Solarized Dark, or Parchment; the choice applies immediately. Open Insights for 7/30/90-day local usage views. App-name tracking and word/phrase analysis are separate opt-ins under Settings → Privacy and take effect after Save. Disabling history capture does not disable numeric Insights; use Reset stats to remove numeric details and lifetime totals ([UI guide](features/DESKTOP_UI.md), [settings](core/CONFIGURATION.md)).
 <!-- END:AUTOGEN hark_03_getting_started_firstrun -->
 
 ---
@@ -157,7 +157,7 @@ Local development uses the same rustup toolchain called out in Prerequisites: `c
 
 - Build and run day-to-day with `cargo build` / `cargo run`, the same commands used for a from-source install ([README.md:87-88](https://github.com/BoardPandas/Hark/blob/1c1738716fa4cd758b0c26ec94d0873d1bc35ac1/README.md#L87-L88)).
 - Debug builds carry line tables for Hark's own crates and no debug info for dependencies, so backtraces keep file and line numbers while the build directory stays small. To step through code in a debugger, build once with `CARGO_PROFILE_DEV_DEBUG=full cargo build` ([Cargo.toml:33-52](../Cargo.toml#L33-L52)).
-- Validate microphone permissions, shortcuts, injection and distribution on the corresponding Windows, macOS or Linux system ([README.md:172](../README.md#L172)).
+- Validate microphone permissions, shortcuts, injection and distribution on the corresponding Windows, macOS or Linux system ([README.md:173](../README.md#L173)).
 - Run `npm test` for the repository scripts and installer tests. Run `npm run check:claude` and `npm run check:docs` alongside the [Rust checks](../AGENTS.md#verification) before submitting a change ([package.json:6-14](../package.json#L6-L14)).
 - Coding-agent tooling is indexed in two files: `instructions.md` for skill triggers and `AGENT-REGISTRY.md` for the subagents ([CLAUDE.md:154](../CLAUDE.md#L154)); `CLAUDE.md` says when delegating to one is worth it ([CLAUDE.md:69](../CLAUDE.md#L69)).
 
@@ -175,7 +175,7 @@ Sources: [CLAUDE.md:54](../CLAUDE.md#L54), [CLAUDE.md:69](../CLAUDE.md#L69), [CL
 | [Architecture](core/ARCHITECTURE.md) | The main-thread/worker-thread process model and the release-to-inject pipeline |
 | [Transcription (STT Providers)](features/TRANSCRIPTION.md) | Batch and live provider traits, Deepgram, OpenAI-compatible, gpt-transcribe, and Gemini Live |
 | [On-Device STT](features/ON_DEVICE_STT.md) | Optional Parakeet model, downloads, and local-primary/cloud-backup modes |
-| [Meetings](features/MEETINGS.md) | Recording on Windows, macOS 14.2+ and Linux, live transcripts, notes, audio retention and sharing ([README.md:13](../README.md#L13)) |
+| [Meetings](features/MEETINGS.md) | Recording on Windows, macOS 14.2+ and Linux, live transcripts, notes, audio retention and sharing ([README.md:14](../README.md#L14)) |
 <!-- END:AUTOGEN hark_03_getting_started_next -->
 
 ---

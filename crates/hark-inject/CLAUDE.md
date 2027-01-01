@@ -24,11 +24,20 @@
   check the OS clipboard sequence/change count so a concurrent user copy is
   never clobbered. If a non-empty clipboard cannot be safely captured, abort
   before touching it and fall back to typing.
+- **Copying the selection (`selection.rs`) is the one time Hark empties the
+  clipboard on purpose.** Save first, and give up untouched if that fails:
+  there is no typing fallback for a read. Then clear, so any text that appears
+  can only be the app's answer. The user's clipboard always comes back, with no
+  "did it change?" check, because another app changing it is the point. Linux
+  writes a placeholder instead of clearing: clipboard managers refill an empty
+  clipboard with its last entry, which would read as the selection.
+- **The copy chord is Ctrl+Insert, never Ctrl+C** (Cmd+C on macOS). With
+  nothing selected, a terminal takes Ctrl+C as "stop the running program".
 - **enigo stays pinned (0.6.1).** Its synthesized events must carry the
   injected flag (`LLKHF_INJECTED`) that `hark-hotkey` filters on, and that
   contract has regressed across enigo versions before (RustDesk #14667). On
   any enigo bump, re-run the real-HW check that our own hook ignores our own
-  Ctrl+V.
+  Ctrl+V and Ctrl+Insert.
 - **Restore failure is a warning, not a failed dictation**: by that point the
   text is already pasted. Key-synthesis failure never falls back to typing
   (typing rides the same machinery).

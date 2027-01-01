@@ -38,6 +38,8 @@ pub enum ClipboardError {
     Backend(String),
     #[error("paste synthesis failed: {0}")]
     Paste(String),
+    #[error("copy synthesis failed: {0}")]
+    Copy(String),
 }
 
 impl ClipboardError {
@@ -46,7 +48,7 @@ impl ClipboardError {
     /// when key synthesis itself failed, because typing rides the same
     /// synthesis machinery and would fail the same way.
     pub(crate) fn should_fallback_to_typing(&self) -> bool {
-        !matches!(self, ClipboardError::Paste(_))
+        !matches!(self, ClipboardError::Paste(_) | ClipboardError::Copy(_))
     }
 }
 
@@ -81,7 +83,7 @@ pub(crate) enum SnapshotOutcome<S> {
 }
 
 /// Run `op` up to `1 + retries` times, retrying only while the clipboard is occupied.
-fn with_retries<T>(
+pub(crate) fn with_retries<T>(
     retries: u32,
     mut op: impl FnMut() -> Result<T, BackendError>,
 ) -> Result<T, (BackendError, u32)> {
@@ -134,9 +136,19 @@ pub(crate) trait ClipboardAccess {
     fn restore(&mut self, snapshot: &Self::Snapshot) -> Result<(), BackendError>;
     /// Empty the clipboard (when the pre-paste clipboard was empty).
     fn clear(&mut self) -> Result<(), BackendError>;
+    /// Take the saved contents off the clipboard, so that text appearing on it
+    /// afterwards can only be a new copy.
+    fn make_room(&mut self) -> Result<(), BackendError> {
+        self.clear()
+    }
+    /// Text another app copied after [`Self::make_room`]. `ContentNotAvailable`
+    /// until there is some. Unlike [`Self::get_text`], the copy is never Hark's.
+    fn copied_text(&mut self) -> Result<String, BackendError> {
+        self.get_text()
+    }
 }
 
-fn clipboard_error((error, attempts): (BackendError, u32)) -> ClipboardError {
+pub(crate) fn clipboard_error((error, attempts): (BackendError, u32)) -> ClipboardError {
     if is_occupied(&error) {
         ClipboardError::Busy { attempts }
     } else {
@@ -205,14 +217,50 @@ impl<C: ClipboardAccess> Drop for ClipboardRestore<'_, C> {
             log::info!("clipboard changed or unreadable during paste; skipping restore");
             return;
         }
-        let restore = with_retries(self.retries, || match &self.stashed {
-            None => self.clipboard.clear(),
-            Some(snapshot) => self.clipboard.restore(snapshot),
-        });
-        if let Err((e, attempts)) = restore {
-            log::warn!("could not restore clipboard after {attempts} attempt(s): {e}");
-        }
+        put_back(self.clipboard, self.stashed.as_ref(), self.retries);
     }
+}
+
+/// Save what the user has on the clipboard. `None` means it was empty. Data
+/// that cannot be preserved is an error, before anything has been touched.
+pub(crate) fn stash<C: ClipboardAccess>(
+    clipboard: &mut C,
+    retries: u32,
+) -> Result<Option<C::Snapshot>, ClipboardError> {
+    match with_retries(retries, || clipboard.snapshot()).map_err(clipboard_error)? {
+        SnapshotOutcome::Empty => Ok(None),
+        SnapshotOutcome::Saved(snapshot) => Ok(Some(snapshot)),
+        SnapshotOutcome::Uncapturable => Err(ClipboardError::Uncapturable),
+    }
+}
+
+/// Return the clipboard to what [`stash`] found.
+pub(crate) fn put_back<C: ClipboardAccess>(
+    clipboard: &mut C,
+    stashed: Option<&C::Snapshot>,
+    retries: u32,
+) {
+    let restore = with_retries(retries, || match stashed {
+        None => clipboard.clear(),
+        Some(snapshot) => clipboard.restore(snapshot),
+    });
+    if let Err((e, attempts)) = restore {
+        log::warn!("could not restore clipboard after {attempts} attempt(s): {e}");
+    }
+}
+
+/// The platform's clipboard.
+pub(crate) fn open() -> Result<impl ClipboardAccess, ClipboardError> {
+    #[cfg(windows)]
+    let clipboard: Result<_, BackendError> = Ok(crate::clipboard_win::WinClipboard);
+
+    #[cfg(target_os = "macos")]
+    let clipboard = crate::clipboard_mac::MacClipboard::new();
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let clipboard = crate::clipboard_arboard::ArboardClipboard::new();
+
+    clipboard.map_err(|e| ClipboardError::Backend(format!("cannot open clipboard: {e}")))
 }
 
 /// The full clipboard paste sequence. I/O glue over native OS clipboard APIs +
@@ -221,22 +269,11 @@ pub(crate) fn paste_via_clipboard(
     text: &str,
     settings: &InjectSettings,
 ) -> Result<(), ClipboardError> {
-    #[cfg(windows)]
-    let mut clipboard = crate::clipboard_win::WinClipboard;
-
-    #[cfg(target_os = "macos")]
-    let mut clipboard = crate::clipboard_mac::MacClipboard::new()
-        .map_err(|e| ClipboardError::Backend(format!("cannot open clipboard: {e}")))?;
-
-    #[cfg(not(any(windows, target_os = "macos")))]
-    let mut clipboard = crate::clipboard_arboard::ArboardClipboard::new()
-        .map_err(|e| ClipboardError::Backend(format!("cannot open clipboard: {e}")))?;
-
     paste_with(
-        &mut clipboard,
+        &mut open()?,
         text,
         settings,
-        crate::keys::send_paste,
+        || crate::keys::send(crate::keys::Chord::Paste),
         std::thread::sleep,
     )
 }
@@ -250,13 +287,7 @@ fn paste_with<C: ClipboardAccess>(
 ) -> Result<(), ClipboardError> {
     // If the clipboard holds data we cannot safely preserve, bail out before
     // touching it so the caller can fall back to typing.
-    let stashed = match with_retries(settings.clipboard_retries, || clipboard.snapshot())
-        .map_err(clipboard_error)?
-    {
-        SnapshotOutcome::Empty => None,
-        SnapshotOutcome::Saved(snapshot) => Some(snapshot),
-        SnapshotOutcome::Uncapturable => return Err(ClipboardError::Uncapturable),
-    };
+    let stashed = stash(clipboard, settings.clipboard_retries)?;
 
     let expected_token = with_retries(settings.clipboard_retries, || {
         clipboard.set_text(text, stashed.as_ref())

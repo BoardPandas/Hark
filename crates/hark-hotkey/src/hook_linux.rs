@@ -741,6 +741,7 @@ mod tests {
                 swallow_locks: true,
                 meeting: meeting.map(|m| PttChord::parse(m).unwrap()),
                 paste_last: paste.map(|p| PttChord::parse(p).unwrap()),
+                edit: None,
                 escape: true,
             })),
             tx,

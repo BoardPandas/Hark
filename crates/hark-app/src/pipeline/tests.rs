@@ -173,11 +173,52 @@ fn a_too_quiet_capture_hints_rather_than_erroring_or_vanishing() {
     })
     .expect("moves the status");
     match s {
-        PipelineStatus::Hint { detail } => {
+        PipelineStatus::Hint { detail, microphone } => {
+            assert!(microphone);
             assert!(detail.contains("microphone"), "unhelpful hint: {detail}")
         }
         other => panic!("expected a hint, got {:?}", std::mem::discriminant(&other)),
     }
+}
+
+#[test]
+fn an_edit_ends_in_words_about_the_selection_and_never_in_history() {
+    let failed = |stage, detail: &str| {
+        next_status(PipelineEvent::Failed {
+            stage,
+            detail: detail.into(),
+        })
+    };
+    let Some(PipelineStatus::Hint { detail, microphone }) =
+        failed(FailStage::NothingSelected, "no text is selected")
+    else {
+        panic!("expected a hint");
+    };
+    assert!(!microphone);
+    assert!(detail.contains("selected"), "{detail}");
+
+    let Some(PipelineStatus::Errored {
+        detail,
+        key_related,
+    }) = failed(FailStage::Edit, "openai timed out.")
+    else {
+        panic!("expected Errored");
+    };
+    assert!(!key_related);
+    assert_eq!(detail, "Couldn't edit the selected text: openai timed out.");
+
+    let edited = PipelineEvent::Edited {
+        text: "Shorter.".into(),
+    };
+    assert!(storage_command(&edited, &policy(true)).is_none());
+    let (tx, rx) = mpsc::channel();
+    let mut controller = PipelineController::with_last_text(None, None);
+    controller.events = Some(rx);
+    tx.send(edited).unwrap();
+    controller.drain_events();
+    assert!(matches!(controller.status, PipelineStatus::Idle));
+    assert_eq!(controller.last_text.as_deref(), Some("Shorter."));
+    assert_eq!(controller.injected_count(), 0);
 }
 
 #[test]

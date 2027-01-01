@@ -185,15 +185,30 @@ fn reuses_stt_key(draft: &Settings) -> bool {
     )
 }
 
+/// Where text that is not a dictation goes (`hark_pipeline::text_provider`),
+/// by name. `None` when nothing usable is configured.
+pub(super) fn text_provider_name(draft: &Settings) -> Option<&'static str> {
+    match hark_config::resolve_cleanup_provider(&draft.provider, &draft.voice, VoiceName::Notes) {
+        CleanupResolution::Resolved(p) => {
+            crate::theme::provider_chip(p.kind.label()).map(|(_, name)| name)
+        }
+        _ => None,
+    }
+}
+
 /// Inherited cleanup is covered by the speech account check.
 pub(super) fn uses_account(voice: &hark_config::Voice, account: &str) -> bool {
-    voice.cleanup_voice() != VoiceName::Verbatim
-        && voice.provider.as_ref().is_some_and(|p| {
-            same_account(
-                p.key_account.as_deref().unwrap_or_else(|| p.kind.label()),
-                account,
-            )
-        })
+    voice.cleanup_voice() != VoiceName::Verbatim && names_account(voice, account)
+}
+
+/// Is `account` the cleanup provider's own, whether or not any voice uses it?
+pub(super) fn names_account(voice: &hark_config::Voice, account: &str) -> bool {
+    voice.provider.as_ref().is_some_and(|p| {
+        same_account(
+            p.key_account.as_deref().unwrap_or_else(|| p.kind.label()),
+            account,
+        )
+    })
 }
 
 /// The cleanup section's own test button: one tiny chat call against

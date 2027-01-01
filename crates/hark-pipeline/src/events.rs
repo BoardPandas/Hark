@@ -69,6 +69,13 @@ pub enum FailStage {
     EmptyTranscript,
     /// Injection into the focused app failed.
     Inject,
+    /// An edit was asked for with no text selected. Informational, not an
+    /// error: no text was sent and nothing changed.
+    NothingSelected,
+    /// The selected text was not edited: no text provider, a selection that
+    /// could not be read or is too long, a failed transcription, or no usable
+    /// answer. The selection is as it was, and nothing is held for a retry.
+    Edit,
     /// The chord's release was never delivered and the hold had already run
     /// past the maximum, so the recording was thrown away instead of
     /// transcribed. Informational: nothing is broken, and the audio after the
@@ -109,6 +116,10 @@ pub enum PipelineEvent {
     /// shortcut. Shows brief insertion feedback without recording a duplicate
     /// history row or inflating stats.
     PastedLast,
+    /// The selected text was replaced by the user's spoken edit of it. Not a
+    /// dictation: it is kept out of history and stats. Carries the new text so
+    /// the paste-last shortcut can insert it again.
+    Edited { text: String },
     /// An in-progress hold was cancelled because a longer shortcut sharing
     /// push-to-talk's keys took over (e.g. `LCtrl+LWin+V`), or a hands-free
     /// recording was discarded with Esc. Returns status and overlay to idle

@@ -60,6 +60,12 @@ pub(crate) enum ArboardSnapshot {
     Text(String),
 }
 
+/// Held while the focused app answers the copy chord. Not an empty clipboard:
+/// some clipboard managers refill one with its last entry, which would then
+/// read as the selection.
+#[cfg(target_os = "linux")]
+const PLACEHOLDER: &str = "Hark is reading the selected text";
+
 pub(crate) struct ArboardClipboard {
     inner: arboard::Clipboard,
     #[cfg(target_os = "linux")]
@@ -83,6 +89,17 @@ impl ArboardClipboard {
                 verified: None,
             })
             .map_err(map_error)
+    }
+
+    /// The user could have copied an image while we fetched the snapshot.
+    #[cfg(target_os = "linux")]
+    fn check_unchanged(&mut self) -> Result<(), BackendError> {
+        if offer::current(&mut self.wayland_seat)? != self.original {
+            return Err(BackendError::Other(
+                "clipboard changed during snapshot".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -149,13 +166,8 @@ impl ClipboardAccess for ArboardClipboard {
         text: &str,
         _saved: Option<&ArboardSnapshot>,
     ) -> Result<Option<()>, BackendError> {
-        // The user could have copied an image while we fetched the snapshot.
         #[cfg(target_os = "linux")]
-        if offer::current(&mut self.wayland_seat)? != self.original {
-            return Err(BackendError::Other(
-                "clipboard changed during snapshot".into(),
-            ));
-        }
+        self.check_unchanged()?;
         #[cfg(target_os = "linux")]
         if self.wayland_seat.uses_data_control() {
             return wayland::set_text(text).map(|()| None);
@@ -223,6 +235,31 @@ impl ClipboardAccess for ArboardClipboard {
             return wayland::clear();
         }
         self.inner.clear().map_err(map_error)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn make_room(&mut self) -> Result<(), BackendError> {
+        use arboard::SetExtLinux as _;
+
+        self.check_unchanged()?;
+        if self.wayland_seat.uses_data_control() {
+            return wayland::restore(&vec![("text/plain".into(), PLACEHOLDER.into())]);
+        }
+        let set = self.inner.set().exclude_from_history();
+        set.text(PLACEHOLDER).map_err(map_error)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn copied_text(&mut self) -> Result<String, BackendError> {
+        let text = if self.wayland_seat.uses_data_control() {
+            wayland::get_text()?
+        } else {
+            self.inner.get_text().map_err(map_error)?
+        };
+        if text == PLACEHOLDER {
+            return Err(BackendError::ContentNotAvailable);
+        }
+        Ok(text)
     }
 }
 
