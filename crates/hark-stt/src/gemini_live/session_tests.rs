@@ -37,9 +37,13 @@ fn streamed_session(
         current_thread_runtime().unwrap().block_on(async move {
             let stream = tokio::net::TcpStream::from_std(stream).unwrap();
             let mut socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+            // One flush, so the frames leave in one write. Sent one by one,
+            // Nagle holds the last of them until the client acknowledges the
+            // rest, which macOS can put off for 100 ms, past the wait below.
             for frame in on_connect {
-                socket.send(frame).await.unwrap();
+                socket.feed(frame).await.unwrap();
             }
+            socket.flush().await.unwrap();
             opened.send(()).unwrap();
             let mut sizes = Vec::new();
             while let Some(Ok(Message::Text(body))) = socket.next().await {

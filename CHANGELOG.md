@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.73] - 2026-12-31
+
+### Fixed
+
+- A test of live transcription no longer fails at random on macOS. Its stand-in server sent many tiny messages one at a time, and macOS could hold back the last ones for longer than the test waited. The app is unchanged.
+
 ## [0.74.72] - 2026-12-31
 
 ### Changed
