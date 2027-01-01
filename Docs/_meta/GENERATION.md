@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## x11rb 0.14 in text injection (0.74.72, 2026-12-31)
+
+- Reviewed over `1ae91c5`: `crates/hark-inject/Cargo.toml`.
+- Updated `features/TEXT_INJECTION.md`. The global baseline remains `784272c`.
+
 ## Remaining audit reports (0.74.68, 2026-12-25)
 
 - Reviewed changes over `6a0c856` across all 17 mapped pages. Updated source mappings for the new tests, native helpers, recording protection and storage receipts. The global baseline remains `784272c`.

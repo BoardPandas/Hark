@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.74.72] - 2026-12-31
+
+### Changed
+
+- On Linux, Hark's clipboard checks use the same X11 library version (`x11rb` 0.14) as meeting detection. This version connects only through the display's socket file, so an X11 display that offers nothing but an abstract socket is no longer reachable.
+
 ## [0.74.71] - 2026-12-31
 
 ### Changed
