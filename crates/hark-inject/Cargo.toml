@@ -55,7 +55,7 @@ evdev = "0.13.2"
 # arboard prefers when WAYLAND_DISPLAY is set and falls back from on X11.
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 # Inspect seats and offered formats without fetching or decoding images.
-# All three protocol libraries are already in arboard's dependency tree.
+# The Wayland pair is arboard's own; x11rb matches hark-meeting and hark-pipeline.
 wayland-client = "0.31.15"
 wl-clipboard-rs = "0.9.5"
 x11rb = "0.14.0"
