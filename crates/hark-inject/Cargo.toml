@@ -58,7 +58,7 @@ arboard = { version = "3.7.0", default-features = false, features = ["wayland-da
 # All three protocol libraries are already in arboard's dependency tree.
 wayland-client = "0.31.15"
 wl-clipboard-rs = "0.9.5"
-x11rb = "0.13.2"
+x11rb = "0.14.0"
 
 [target.'cfg(not(any(windows, target_os = "macos", target_os = "linux")))'.dependencies]
 arboard = { version = "3.7.0", default-features = false }
