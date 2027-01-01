@@ -23,7 +23,8 @@ mod files;
 #[cfg(windows)]
 mod native;
 mod word;
-pub(in crate::ui) use files::open_meetings_folder;
+pub(crate) use files::write_private_file;
+pub(in crate::ui) use files::{ask_path, open_meetings_folder};
 use files::{meeting_dir, save_audio, save_text, show_in_folder};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

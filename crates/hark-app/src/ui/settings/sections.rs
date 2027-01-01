@@ -152,6 +152,8 @@ impl SettingsPage {
                         }
                         Section::Privacy => {
                             theme::card(ui, |ui| preferences::privacy_section(ui, &mut self.draft));
+                            ui.add_space(theme::SECTION_GAP);
+                            theme::card(ui, |ui| self.recovery_key.show(ui, storage.is_some()));
                         }
                         Section::Updates => {
                             theme::card(ui, |ui| updates::section(ui, updater, &mut self.draft));

@@ -26,7 +26,7 @@ Hark checks GitHub Releases for a newer version. Windows runs a signed Inno Setu
 
 Workers check for releases, download the package and verify the native signature and detached ML-DSA-87 signature policy. Download or verification failure leaves the current version running ([update.rs:183-232](../../crates/hark-app/src/update.rs#L183-L232), [lib.rs:49-59](../../crates/hark-update/src/lib.rs#L49-L59)).
 
-**Restart waits for work to finish.** A worker prepares the installer. Hark rechecks whether it can restart, closes the UI normally and waits for pending storage writes before launching Setup or the Mac helper ([app.rs:200-226](../../crates/hark-app/src/app.rs#L200-L226), [update.rs:88-105](../../crates/hark-app/src/update.rs#L88-L105), [main.rs:109-128](../../crates/hark-app/src/main.rs#L109-L128)).
+**Restart waits for work to finish.** A worker prepares the installer. Hark rechecks whether it can restart, closes the UI normally and waits for pending storage writes before launching Setup or the Mac helper ([app.rs:192-218](../../crates/hark-app/src/app.rs#L192-L218), [update.rs:88-105](../../crates/hark-app/src/update.rs#L88-L105), [main.rs:109-128](../../crates/hark-app/src/main.rs#L109-L128)).
 
 ```mermaid
 graph TD
@@ -141,7 +141,7 @@ Sources: [verify.rs](../../crates/hark-update/src/verify.rs), [pq.rs](../../crat
 <!-- BEGIN:AUTOGEN hark_11_updates_autostart_appglue -->
 ## App Integration
 
-The banner and **Settings → Updates** share one `Updater`. Workers send results over a channel and wake the main window ([update.rs:249-283](../../crates/hark-app/src/update.rs#L249-L283), [app.rs:200-226](../../crates/hark-app/src/app.rs#L200-L226)).
+The banner and **Settings → Updates** share one `Updater`. Workers send results over a channel and wake the main window ([update.rs:249-283](../../crates/hark-app/src/update.rs#L249-L283), [app.rs:192-218](../../crates/hark-app/src/app.rs#L192-L218)).
 
 | Phase | What the user sees |
 |---|---|
@@ -153,8 +153,8 @@ The banner and **Settings → Updates** share one `Updater`. Workers send result
 
 ### Restart and cleanup
 
-1. **Finish pending work.** Hark checks before and after preparation for active meetings, processing jobs, exports, unsaved edits, active or retiring dictation workers, model loading and unresolved dictation in History. Before shutdown it [reserves idle input](../../crates/hark-app/src/pipeline.rs#L196-L203) so a new dictation and the update cannot both start. If work starts during preparation, Hark returns to `Ready` and keeps the prepared update for another manual restart ([app.rs:200-216](../../crates/hark-app/src/app.rs#L200-L216), [pipeline.rs:164-183](../../crates/hark-app/src/pipeline.rs#L164-L183), [update.rs:234-246](../../crates/hark-app/src/update.rs#L234-L246), [update.rs:285-294](../../crates/hark-app/src/update.rs#L285-L294), [update.rs:390-415](../../crates/hark-app/src/update.rs#L390-L415)).
-2. **Save before launch.** After the UI closes, the main thread waits up to 15 seconds for storage to confirm its queue drained if a confirmation channel exists. A timeout, disconnect or failed drain cancels installation. [Meeting edit receipts](../../crates/hark-app/src/storage/commits.rs) distinguish pending writes from saved changes. If this wait or the installer launch fails, Hark tries to reopen the current version with an error banner ([update.rs:88-105](../../crates/hark-app/src/update.rs#L88-L105), [main.rs:109-141](../../crates/hark-app/src/main.rs#L109-L141), [app.rs:156-163](../../crates/hark-app/src/app.rs#L156-L163), [update.rs:417-482](../../crates/hark-app/src/update.rs#L417-L482)).
+1. **Finish pending work.** Hark checks before and after preparation for active meetings, processing jobs, exports, unsaved edits, active or retiring dictation workers, model loading and unresolved dictation in History. Before shutdown it [reserves idle input](../../crates/hark-app/src/pipeline.rs#L204-L211) so a new dictation and the update cannot both start. If work starts during preparation, Hark returns to `Ready` and keeps the prepared update for another manual restart ([app.rs:192-208](../../crates/hark-app/src/app.rs#L192-L208), [pipeline.rs:172-191](../../crates/hark-app/src/pipeline.rs#L172-L191), [update.rs:234-246](../../crates/hark-app/src/update.rs#L234-L246), [update.rs:285-294](../../crates/hark-app/src/update.rs#L285-L294), [update.rs:390-415](../../crates/hark-app/src/update.rs#L390-L415)).
+2. **Save before launch.** After the UI closes, the main thread waits up to 15 seconds for storage to confirm its queue drained if a confirmation channel exists. A timeout, disconnect or failed drain cancels installation. [Meeting edit receipts](../../crates/hark-app/src/storage/commits.rs) distinguish pending writes from saved changes. If this wait or the installer launch fails, Hark tries to reopen the current version with an error banner ([update.rs:88-105](../../crates/hark-app/src/update.rs#L88-L105), [main.rs:109-141](../../crates/hark-app/src/main.rs#L109-L141), [app.rs:148-155](../../crates/hark-app/src/app.rs#L148-L155), [update.rs:417-482](../../crates/hark-app/src/update.rs#L417-L482)).
 3. **Remove temporary files.** Hark attempts to remove abandoned downloads and the Mac DMG after handoff. Windows leaves the file for Setup. On startup, the single-instance owner runs a worker targeting only the installed `Hark.exe` version's matching `.download` file. It skips reparse points, requires an exclusive delete-on-close handle and retries access or lock errors up to 60 times at one-second intervals. A busy file can be retried next launch ([update.rs:80-85](../../crates/hark-app/src/update.rs#L80-L85), [update.rs:107-115](../../crates/hark-app/src/update.rs#L107-L115), [main.rs:93-105](../../crates/hark-app/src/main.rs#L93-L105), [cleanup.rs:8-75](../../crates/hark-update/src/cleanup.rs#L8-L75)).
 <!-- END:AUTOGEN hark_11_updates_autostart_appglue -->
 
@@ -163,9 +163,9 @@ The banner and **Settings → Updates** share one `Updater`. Workers send result
 <!-- BEGIN:AUTOGEN hark_11_updates_autostart_autostart -->
 ## Launch at Login
 
-Hark applies the launch preference after a successful settings load or save. A failed load leaves registration alone. Hark logs registration failures and continues startup or the save ([app.rs:107-116](../../crates/hark-app/src/app.rs#L107-L116), [mod.rs:236-242](../../crates/hark-app/src/ui/settings/mod.rs#L236-L242), [app.rs:487-493](../../crates/hark-app/src/app.rs#L487-L493)).
+Hark applies the launch preference after a successful settings load or save. A failed load leaves registration alone. Hark logs registration failures and continues startup or the save ([app.rs:99-108](../../crates/hark-app/src/app.rs#L99-L108), [mod.rs:249-255](../../crates/hark-app/src/ui/settings/mod.rs#L249-L255), [app.rs:506-512](../../crates/hark-app/src/app.rs#L506-L512)).
 
-Windows and Linux login commands pass `--hidden`. A second launch from a login command or the updater leaves the running instance alone. A manual second launch asks the running instance to open History. macOS reopen events reach the same activation handler even when LaunchServices starts no second process ([main.rs:50-83](../../crates/hark-app/src/main.rs#L50-L83), [app.rs:165-171](../../crates/hark-app/src/app.rs#L165-L171), [app.rs:460-485](../../crates/hark-app/src/app.rs#L460-L485)).
+Windows and Linux login commands pass `--hidden`. A second launch from a login command or the updater leaves the running instance alone. A manual second launch asks the running instance to open History. macOS reopen events reach the same activation handler even when LaunchServices starts no second process ([main.rs:50-83](../../crates/hark-app/src/main.rs#L50-L83), [app.rs:157-163](../../crates/hark-app/src/app.rs#L157-L163), [app.rs:479-504](../../crates/hark-app/src/app.rs#L479-L504)).
 
 | Platform | Registration and diagnostics |
 |---|---|

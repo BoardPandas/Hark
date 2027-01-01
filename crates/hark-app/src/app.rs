@@ -86,16 +86,8 @@ impl HarkApp {
         crate::overlay::init_display(cc);
 
         let (settings, load_error) = load_settings();
-        let (storage, storage_error) = open_storage(&cc.egui_ctx);
-        let initial_last_text = if settings.history.capture {
-            storage
-                .as_ref()
-                .and_then(|s| s.reader().entries(None, 1, 0).ok())
-                .and_then(|mut rows| rows.pop())
-                .map(|entry| entry.final_text)
-        } else {
-            None
-        };
+        let (storage, storage_error) = storage::access::open(&cc.egui_ctx);
+        let initial_last_text = newest_text(&settings, storage.as_ref());
         let mut pipeline = PipelineController::with_last_text(
             storage.as_ref().map(|s| s.sender()),
             initial_last_text,
@@ -371,6 +363,33 @@ impl HarkApp {
         }
     }
 
+    /// Open storage again after the user restored its key, and hand it to the
+    /// parts that started without it. Meetings never launched without storage,
+    /// so replacing its controller cannot cut a recording.
+    fn unlock_storage(&mut self, ctx: &egui::Context) {
+        if self.storage.is_some() {
+            return;
+        }
+        let (storage, error) = storage::access::open(ctx);
+        self.views.settings.storage_unlocked(error.as_deref());
+        self.storage_error = error;
+        let Some(storage) = storage else { return };
+        // The event pump takes its storage lane when a run starts.
+        let running = self.pipeline.is_running();
+        self.pipeline.stop();
+        self.pipeline.attach_storage(
+            storage.sender(),
+            newest_text(&self.settings, Some(&storage)),
+        );
+        self.meetings =
+            MeetingController::new(Some(storage.sender()), storage.audio_key().cloned());
+        self.storage = Some(storage);
+        self.meetings.apply_settings(&self.settings, ctx);
+        if running {
+            self.pipeline.start(&self.settings, ctx);
+        }
+    }
+
     /// A close that hides the window also cancels shortcut capture.
     fn handle_close(&mut self, ctx: &egui::Context) {
         if self
@@ -534,36 +553,13 @@ fn load_settings() -> (Settings, Option<String>) {
     }
 }
 
-/// Open the encrypted history database and start the storage worker. Failure
-/// (missing data dir, unavailable OS keychain, or wrong storage key) disables
-/// history/stats for the session without silently falling back to plaintext
-/// and never blocks dictation itself.
-fn open_storage(ctx: &egui::Context) -> (Option<storage::StorageHandle>, Option<String>) {
-    let Some(dir) = hark_config::default_data_dir() else {
-        let detail = "No OS data directory found; history and stats are disabled.".to_string();
-        log::warn!("{detail}");
-        return (None, Some(detail));
-    };
-    let keys = match hark_keychain::resolve_or_create_storage_keys() {
-        Ok(keys) => keys,
-        Err(e) => {
-            let detail = format!("Cannot initialize local storage encryption key: {e}");
-            log::error!("{detail}");
-            return (None, Some(detail));
-        }
-    };
-    let path = dir.join("hark.db");
-    match storage::spawn(&path, &keys, ctx.clone()) {
-        Ok(handle) => {
-            log::info!("history database (AES-256-GCM): {}", path.display());
-            (Some(handle), None)
-        }
-        Err(e) => {
-            let detail = format!("Cannot open the history database: {e}");
-            log::error!("{detail}");
-            (None, Some(detail))
-        }
+/// The newest stored dictation, so paste-last works right after launch.
+fn newest_text(settings: &Settings, storage: Option<&storage::StorageHandle>) -> Option<String> {
+    if !settings.history.capture {
+        return None;
     }
+    let mut rows = storage?.reader().entries(None, 1, 0).ok()?;
+    rows.pop().map(|entry| entry.final_text)
 }
 
 impl eframe::App for HarkApp {
@@ -593,6 +589,9 @@ impl eframe::App for HarkApp {
         }
         self.show_meeting_prompt(ctx);
         self.views.settings.poll();
+        if self.views.settings.take_unlock_request() {
+            self.unlock_storage(ctx);
+        }
         self.handle_tray_actions(ctx);
         handle_activations(ctx, &self.activations, &mut self.page, || {
             self.views.settings.leave(&mut self.pipeline);

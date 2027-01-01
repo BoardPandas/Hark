@@ -211,7 +211,7 @@ No web env vars. Settings and secrets live in OS-standard locations:
 | `config.toml` (hotkey, default voice, BYOK provider/model, spellbook, invocations, capture toggle, retention cap) | OS config dir (`~/Library/Application Support/hark/`, `%APPDATA%\hark\`) |
 | `hark.db` (history, stats, meeting transcripts, speaker names, and notes) | OS data dir (`%APPDATA%\hark\` on Windows); user text columns are encrypted with 256-bit AES-256-GCM keyed from the OS keychain |
 | Meeting recordings | `meetings/<id>/` under the OS data dir (`%APPDATA%\hark\meetings\<id>\` on Windows); encrypted on disk with chunked AES-256-GCM (`HARKENC1`) as WAV during recording/processing and stereo MP3 afterward |
-| BYOK API keys & `storage-master-key` | OS keychain (`service = "hark"`) — never written to `config.toml` |
+| BYOK API keys & `storage-master-key` | OS keychain (`service = "hark"`) — never written to `config.toml`. **Settings → Privacy → Save recovery key…** writes a copy of the storage key to a file you choose, so you can still open your history after a reset or on a new computer |
 | On-device model weights (~670 MB, only if you download them) | OS data dir, under `models/`, verified against pinned SHA-512 digests from an immutable Hugging Face commit |
 
 ## On-device transcription

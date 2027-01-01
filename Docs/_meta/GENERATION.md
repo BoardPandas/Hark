@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Recovery key (0.75.0, 2026-12-31)
+
+- Reviewed over `08c2560`: `crates/hark-store/src/{crypto,lib,unlock}.rs`, `crates/hark-keychain/src/lib.rs`, `crates/hark-app/src/{app,pipeline}.rs`, `crates/hark-app/src/storage/{access,mod}.rs`, `crates/hark-app/src/ui/settings/{mod,recovery_key,sections}.rs`, `crates/hark-app/src/ui/meetings/{mod,share}.rs`, `crates/hark-app/src/ui/meetings/share/files.rs` and `crates/hark-pipeline/src/meeting/rerun.rs`.
+- Updated `core/ARCHITECTURE.md`, `core/CONFIGURATION.md`, `core/DATA_STORAGE.md`, `features/DESKTOP_UI.md`, `features/MEETINGS.md` and `operations/RELEASE_AND_PACKAGING.md`. Moved line citations with the source. The global baseline remains `784272c`.
+
 ## Live session test peers (0.74.73, 2026-12-31)
 
 - Reviewed over `55ffa95`: `crates/hark-stt/src/gemini_live/session_tests.rs` and `crates/hark-stt/src/openai_live/session/tests.rs`.

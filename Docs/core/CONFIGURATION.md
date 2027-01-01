@@ -10,7 +10,7 @@ The following files were used as evidence for this page:
 - [crates/hark-config/src/hotkey.rs](../../crates/hark-config/src/hotkey.rs), [audio.rs](../../crates/hark-config/src/audio.rs), [inject.rs](../../crates/hark-config/src/inject.rs), [spellbook.rs](../../crates/hark-config/src/spellbook.rs), [history.rs](../../crates/hark-config/src/history.rs), [insights.rs](../../crates/hark-config/src/insights.rs), [updates.rs](../../crates/hark-config/src/updates.rs), [startup.rs](../../crates/hark-config/src/startup.rs), [general.rs](../../crates/hark-config/src/general.rs), [output.rs](../../crates/hark-config/src/output.rs)
 - [crates/hark-config/src/groq_migration.rs](../../crates/hark-config/src/groq_migration.rs)
 - [crates/hark-config/src/voice.rs:11-336](../../crates/hark-config/src/voice.rs#L11-L336)
-- [crates/hark-keychain/src/lib.rs:18-302](../../crates/hark-keychain/src/lib.rs#L18-L302)
+- [crates/hark-keychain/src/lib.rs:18-311](../../crates/hark-keychain/src/lib.rs#L18-L311)
 - [config/default-config.toml:1-48](../../config/default-config.toml#L1-L48)
 - [crates/hark-config/src/meeting.rs](../../crates/hark-config/src/meeting.rs)
 - [config/default-config.toml:85-122](../../config/default-config.toml#L85-L122)
@@ -36,7 +36,7 @@ Hark reads `config.toml` over compiled defaults. API and storage keys resolve se
 
 Missing fields inherit defaults and unknown fields are tolerated. Only an absent file is treated as a first run. See [Load and Save](#load-and-save) for unreadable files and recovery copies ([load_save.rs:15-19](../../crates/hark-config/src/load_save.rs#L15-L19), [load_save.rs:195-212](../../crates/hark-config/src/load_save.rs#L195-L212)).
 
-Hark trims surrounding whitespace from `HARK_STT_KEY` and `HARK_CLEANUP_KEY`. A nonblank value bypasses the OS keychain for that lookup. An empty or whitespace-only value falls back to the stored key ([lib.rs:249-286](../../crates/hark-keychain/src/lib.rs#L249-L286), [lib.rs:395-443](../../crates/hark-keychain/src/lib.rs#L395-L443)).
+Hark trims surrounding whitespace from `HARK_STT_KEY` and `HARK_CLEANUP_KEY`. A nonblank value bypasses the OS keychain for that lookup. An empty or whitespace-only value falls back to the stored key ([lib.rs:258-295](../../crates/hark-keychain/src/lib.rs#L258-L295), [lib.rs:451-499](../../crates/hark-keychain/src/lib.rs#L451-L499)).
 
 ```toml
 # config/default-config.toml:9-11
@@ -88,7 +88,7 @@ The crate is one module per section. `lib.rs` keeps the `Settings` struct, the s
 | `[startup]` | `launch_at_login` | `bool` | `true` | Source of truth for the OS startup entry; `hark-autostart` reconciles to it ([startup.rs:3-19](../../crates/hark-config/src/startup.rs#L3-L19)) |
 | `[general]` | `always_on_top` | `bool` | `false` | Keep the main Hark window above other windows; applied at startup and after Save |
 | `[general]` | `exit_on_close` | `bool` | `false` | Exit on the window's X instead of hiding in the tray. Close Program and tray Quit always exit |
-| `[meeting]` | `enabled` | `bool` | `true` | Requires encrypted storage. Turning Meetings off unbinds the global shortcut, prevents new starts and leaves **Stop** available for an active recording ([pipeline.rs:558-569](../../crates/hark-app/src/pipeline.rs#L558-L569), [meeting.rs:113-145](../../crates/hark-app/src/meeting.rs#L113-L145), [meeting.rs:169-190](../../crates/hark-app/src/meeting.rs#L169-L190), [meeting.rs:214-234](../../crates/hark-app/src/meeting.rs#L214-L234)) |
+| `[meeting]` | `enabled` | `bool` | `true` | Requires encrypted storage. Turning Meetings off unbinds the global shortcut, prevents new starts and leaves **Stop** available for an active recording ([pipeline.rs:566-577](../../crates/hark-app/src/pipeline.rs#L566-L577), [meeting.rs:113-145](../../crates/hark-app/src/meeting.rs#L113-L145), [meeting.rs:169-190](../../crates/hark-app/src/meeting.rs#L169-L190), [meeting.rs:214-234](../../crates/hark-app/src/meeting.rs#L214-L234)) |
 | `[meeting]` | `toggle_key` | `Option<String>` | `None` | Optional global start/stop chord; blank in the UI clears it. Conflicts with push-to-talk are rejected ([meeting settings](../../crates/hark-config/src/meeting.rs), [validation](../../crates/hark-config/src/lib.rs#L178-L194)) |
 | `[meeting]` | `mic_device` | `Option<String>` | `None` | cpal device name for "Me"; unset is automatic: the mic the call app is recording from (Windows), else the communications-default microphone ([meeting.rs](../../crates/hark-config/src/meeting.rs)) |
 | `[meeting]` | `system_source` | enum | `"app"` | `app` prefers the detected app, `all` prefers all playback except Hark. Manual starts and unresolved apps can include other audio. Windows can capture a whole output device under either setting. Linux can use the default output if no app stream exists at startup ([devices.rs:12-53](../../crates/hark-pipeline/src/meeting/coordinator/devices.rs#L12-L53), [meetings.rs:180-202](../../crates/hark-app/src/ui/settings/meetings.rs#L180-L202)) |
@@ -173,9 +173,9 @@ Schema 7 retires Groq as a speech and cleanup preset. An unknown provider kind f
 
 Sources: [groq_migration.rs:47-122](../../crates/hark-config/src/groq_migration.rs#L47-L122).
 
-At startup, Hark copies the stored `groq` speech key only into an empty `openai-compatible` account. It keeps the original for cleanup. Later launches can retry a failed copy when speech uses Groq’s endpoint ([groq_migration.rs:31-42](../../crates/hark-config/src/groq_migration.rs#L31-L42), [pipeline.rs:518-556](../../crates/hark-app/src/pipeline.rs#L518-L556)).
+At startup, Hark copies the stored `groq` speech key only into an empty `openai-compatible` account. It keeps the original for cleanup. Later launches can retry a failed copy when speech uses Groq’s endpoint ([groq_migration.rs:31-42](../../crates/hark-config/src/groq_migration.rs#L31-L42), [pipeline.rs:526-564](../../crates/hark-app/src/pipeline.rs#L526-L564)).
 
-Choosing **Remove** for `openai-compatible` records a separate, nonsecret keychain marker before deleting the key. That marker blocks reimport on restart, even without a Settings save. If Hark cannot write the marker, it leaves the key intact. A failed marker lookup blocks the copy ([lib.rs:54-64](../../crates/hark-keychain/src/lib.rs#L54-L64), [lib.rs:117-141](../../crates/hark-keychain/src/lib.rs#L117-L141), [lib.rs:224-245](../../crates/hark-keychain/src/lib.rs#L224-L245), [lib.rs:579-619](../../crates/hark-keychain/src/lib.rs#L579-L619)).
+Choosing **Remove** for `openai-compatible` records a separate, nonsecret keychain marker before deleting the key. That marker blocks reimport on restart, even without a Settings save. If Hark cannot write the marker, it leaves the key intact. A failed marker lookup blocks the copy ([lib.rs:54-64](../../crates/hark-keychain/src/lib.rs#L54-L64), [lib.rs:126-150](../../crates/hark-keychain/src/lib.rs#L126-L150), [lib.rs:233-254](../../crates/hark-keychain/src/lib.rs#L233-L254), [lib.rs:635-675](../../crates/hark-keychain/src/lib.rs#L635-L675)).
 <!-- END:AUTOGEN hark_04_configuration_schema -->
 
 ---
@@ -205,7 +205,7 @@ For `kind = "openai-compatible"`, enter a **Chat model** when using the standard
 <!-- BEGIN:AUTOGEN hark_04_configuration_loadsave -->
 ## Load and Save
 
-A missing `config.toml` starts Hark with defaults. If an existing file cannot be read, parsed or validated, Hark opens Settings with a default draft, shows the error in the footer and leaves dictation and Meetings stopped. The TOML error includes a line number when available and omits the offending text ([app.rs:78-116](../../crates/hark-app/src/app.rs#L78-L116), [app.rs:138-150](../../crates/hark-app/src/app.rs#L138-L150), [app.rs:513-532](../../crates/hark-app/src/app.rs#L513-L532), [load_save.rs:81-119](../../crates/hark-config/src/load_save.rs#L81-L119)).
+A missing `config.toml` starts Hark with defaults. If an existing file cannot be read, parsed or validated, Hark opens Settings with a default draft, shows the error in the footer and leaves dictation and Meetings stopped. The TOML error includes a line number when available and omits the offending text ([app.rs:78-108](../../crates/hark-app/src/app.rs#L78-L108), [app.rs:130-142](../../crates/hark-app/src/app.rs#L130-L142), [app.rs:532-551](../../crates/hark-app/src/app.rs#L532-L551), [load_save.rs:81-119](../../crates/hark-config/src/load_save.rs#L81-L119)).
 
 On **Save**, Hark validates the draft and reads the file again before replacing it. The result depends on what is on disk ([load_save.rs:164-212](../../crates/hark-config/src/load_save.rs#L164-L212)).
 
@@ -249,18 +249,20 @@ const KEYRING_SERVICE: &str = "hark";
 | Function | Behavior |
 |---|---|
 | `store_key(account, key)` | Trims and rejects empty/whitespace keys before ever touching the backend, so a stray paste can't blank a working slot ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
-| `delete_key(account)` | An absent credential counts as deleted. Removing `openai-compatible` first requires the [Groq removal marker](#groq-retirement-schema-7) ([lib.rs:117-141](../../crates/hark-keychain/src/lib.rs#L117-L141), [lib.rs:164-174](../../crates/hark-keychain/src/lib.rs#L164-L174)) |
-| `key_status(account)` | Non-destructive presence check (`Stored` \| `Missing` \| `Backend(detail)`); the stored value is read and immediately dropped ([keychain/lib.rs:143-153](../../crates/hark-keychain/src/lib.rs#L143-L153)) |
+| `delete_key(account)` | An absent credential counts as deleted. Removing `openai-compatible` first requires the [Groq removal marker](#groq-retirement-schema-7) ([lib.rs:126-150](../../crates/hark-keychain/src/lib.rs#L126-L150), [lib.rs:173-183](../../crates/hark-keychain/src/lib.rs#L173-L183)) |
+| `key_status(account)` | Non-destructive presence check (`Stored` \| `Missing` \| `Backend(detail)`); the stored value is read and immediately dropped ([keychain/lib.rs:152-162](../../crates/hark-keychain/src/lib.rs#L152-L162)) |
 | `resolve_key(provider)` | Thin wrapper over `resolve_key_for(ENV_OVERRIDE, provider)` for the STT role ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
-| `resolve_key_for(env_var, account)` | Uses the trimmed provider override if nonblank, then falls back to the keychain. Inherited cleanup reuses the speech key. Explicit cleanup checks `HARK_CLEANUP_KEY` even when both roles share an account ([lib.rs:249-286](../../crates/hark-keychain/src/lib.rs#L249-L286), [plan.rs:122-134](../../crates/hark-pipeline/src/plan.rs#L122-L134)) |
-| `copy_key_if_empty(from, to)` | Returns `Copied`, `DestinationOccupied` or `SourceMissing`. The last result includes an explicitly removed Groq migration key. The source stays intact ([lib.rs:185-245](../../crates/hark-keychain/src/lib.rs#L185-L245)) |
-| `resolve_or_create_storage_keys()` | Resolves the 256-bit `MasterKey` for `hark.db` and encrypted meeting audio: checks `HARK_STORAGE_KEY` (base64, 32 bytes) first, otherwise reads `"storage-master-key"` from the OS keychain, or generates and stores a fresh CSPRNG key on first run. Also parses optional comma-separated legacy base64 keys from `HARK_STORAGE_LEGACY_KEYS` for dual-read rotation and derives domain-separated `StorageKeys` via HKDF-SHA512 ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs), [hark-crypto/src/lib.rs](../../crates/hark-crypto/src/lib.rs)) |
+| `resolve_key_for(env_var, account)` | Uses the trimmed provider override if nonblank, then falls back to the keychain. Inherited cleanup reuses the speech key. Explicit cleanup checks `HARK_CLEANUP_KEY` even when both roles share an account ([lib.rs:258-295](../../crates/hark-keychain/src/lib.rs#L258-L295), [plan.rs:122-134](../../crates/hark-pipeline/src/plan.rs#L122-L134)) |
+| `copy_key_if_empty(from, to)` | Returns `Copied`, `DestinationOccupied` or `SourceMissing`. The last result includes an explicitly removed Groq migration key. The source stays intact ([lib.rs:194-254](../../crates/hark-keychain/src/lib.rs#L194-L254)) |
+| `resolve_or_create_storage_keys()` | Resolves the 256-bit `MasterKey` for `hark.db` and encrypted meeting audio: checks `HARK_STORAGE_KEY` (base64, 32 bytes) first, otherwise reads `"storage-master-key"` from the OS keychain, or generates and stores a fresh CSPRNG key on first run. Only called when no encrypted database exists yet. Also parses optional comma-separated legacy base64 keys from `HARK_STORAGE_LEGACY_KEYS` for dual-read rotation and derives domain-separated `StorageKeys` via HKDF-SHA512 ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs), [hark-crypto/src/lib.rs](../../crates/hark-crypto/src/lib.rs)) |
+| `resolve_existing_storage_keys()` | The same lookup for a database that is already encrypted. It never creates a key: a missing one is `KeyError::StorageKeyMissing` ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs)) |
+| `storage_master_key()`, `restore_storage_master_key(key)` | Read the master key for **Save recovery key…**, and store a pasted one for **Unlock**. Restoring is refused while `HARK_STORAGE_KEY` is set, because the override would still win ([keychain/lib.rs](../../crates/hark-keychain/src/lib.rs), [access.rs](../../crates/hark-app/src/storage/access.rs)) |
 
-A malformed storage key, invalid legacy key or required keychain read failure produces `KeyError::Backend`. Hark leaves a malformed stored key untouched. Without the storage key it cannot open the encrypted database or start meeting recording and recovery. Check **History** for the cause, restore key access and restart Hark. Dictation can still run with its own speech credentials or a ready local Primary model ([keychain/lib.rs:308-376](../../crates/hark-keychain/src/lib.rs#L308-L376), [app.rs:85-116](../../crates/hark-app/src/app.rs#L85-L116), [meeting.rs:113-129](../../crates/hark-app/src/meeting.rs#L113-L129), [pipeline.rs:314-324](../../crates/hark-app/src/pipeline.rs#L314-L324)).
+A malformed storage key, invalid legacy key or required keychain read failure produces `KeyError::Backend`. Hark leaves a malformed stored key untouched. Without the storage key it cannot open the encrypted database or start meeting recording and recovery. Check **History** for the cause. A missing or wrong key can be replaced with a saved recovery key under **Settings → Privacy**. For an unreadable keychain, restore access and restart Hark. Dictation can still run with its own speech credentials or a ready local Primary model ([keychain/lib.rs:317-432](../../crates/hark-keychain/src/lib.rs#L317-L432), [app.rs:85-108](../../crates/hark-app/src/app.rs#L85-L108), [meeting.rs:113-129](../../crates/hark-app/src/meeting.rs#L113-L129), [pipeline.rs:322-332](../../crates/hark-app/src/pipeline.rs#L322-L332)).
 
-When cloud speech is enabled, a missing key triggers guided setup at startup. If Hark cannot read the keychain, hover over the footer warning for details. Neither diagnostic includes the key ([lib.rs:66-92](../../crates/hark-keychain/src/lib.rs#L66-L92), [pipeline.rs:45-72](../../crates/hark-app/src/pipeline.rs#L45-L72), [app.rs:119-127](../../crates/hark-app/src/app.rs#L119-L127), [footer.rs:126-139](../../crates/hark-app/src/ui/footer.rs#L126-L139)).
+When cloud speech is enabled, a missing key triggers guided setup at startup. If Hark cannot read the keychain, hover over the footer warning for details. Neither diagnostic includes the key ([lib.rs:66-101](../../crates/hark-keychain/src/lib.rs#L66-L101), [pipeline.rs:45-72](../../crates/hark-app/src/pipeline.rs#L45-L72), [app.rs:111-119](../../crates/hark-app/src/app.rs#L111-L119), [footer.rs:126-139](../../crates/hark-app/src/ui/footer.rs#L126-L139)).
 
-Sources: [Keychain accounts and status](../../crates/hark-keychain/src/lib.rs#L18-L92), [provider key resolution](../../crates/hark-keychain/src/lib.rs#L249-L286), [storage keys](../../crates/hark-keychain/src/lib.rs#L303-L376), [key derivation](../../crates/hark-crypto/src/lib.rs#L217-L240)
+Sources: [Keychain accounts and status](../../crates/hark-keychain/src/lib.rs#L18-L101), [provider key resolution](../../crates/hark-keychain/src/lib.rs#L258-L295), [storage keys](../../crates/hark-keychain/src/lib.rs#L312-L432), [key derivation](../../crates/hark-crypto/src/lib.rs#L217-L240)
 <!-- END:AUTOGEN hark_04_configuration_keychain -->
 
 ---
@@ -268,7 +270,7 @@ Sources: [Keychain accounts and status](../../crates/hark-keychain/src/lib.rs#L1
 <!-- BEGIN:AUTOGEN hark_04_configuration_locations -->
 ## File Locations
 
-Look for `config.toml` and its recovery copies in the configuration directory. The data directory contains `hark.db` and the `meetings/` folder ([lib.rs:278-342](../../crates/hark-config/src/lib.rs#L278-L342), [storage/mod.rs:198-216](../../crates/hark-app/src/storage/mod.rs#L198-L216)).
+Look for `config.toml` and its recovery copies in the configuration directory. The data directory contains `hark.db` and the `meetings/` folder ([lib.rs:278-342](../../crates/hark-config/src/lib.rs#L278-L342), [storage/mod.rs:199-217](../../crates/hark-app/src/storage/mod.rs#L199-L217)).
 
 | Platform | Configuration directory | Data directory |
 |---|---|---|
@@ -280,7 +282,7 @@ On-device weights live in `models/<model-id>/` under the data directory ([lib.rs
 
 **Cancel** keeps partial files and can stop the writer while the server is silent. If **Delete** fails partway, Settings reports the error and checks which files remain ([transport.rs:1-13](../../crates/hark-local-stt/src/download/transport.rs#L1-L13), [transport.rs:75-91](../../crates/hark-local-stt/src/download/transport.rs#L75-L91), [model_download.rs:142-183](../../crates/hark-app/src/model_download.rs#L142-L183)).
 
-Linux uses each XDG override only when it is an absolute path. If Hark cannot resolve a configuration directory, it loads defaults with a warning. If it cannot resolve a data directory, encrypted storage is unavailable for that session ([lib.rs:301-312](../../crates/hark-config/src/lib.rs#L301-L312), [lib.rs:331-341](../../crates/hark-config/src/lib.rs#L331-L341), [app.rs:513-553](../../crates/hark-app/src/app.rs#L513-L553)).
+Linux uses each XDG override only when it is an absolute path. If Hark cannot resolve a configuration directory, it loads defaults with a warning. If it cannot resolve a data directory, encrypted storage is unavailable for that session ([lib.rs:301-312](../../crates/hark-config/src/lib.rs#L301-L312), [lib.rs:331-341](../../crates/hark-config/src/lib.rs#L331-L341), [app.rs:532-559](../../crates/hark-app/src/app.rs#L532-L559)).
 <!-- END:AUTOGEN hark_04_configuration_locations -->
 
 ---

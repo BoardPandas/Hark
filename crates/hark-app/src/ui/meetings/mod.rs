@@ -27,7 +27,8 @@ use egui::{RichText, ScrollArea, TextEdit, Ui};
 use hark_config::{AutoDetect, Settings};
 use hark_store::MeetingSummary;
 use jiff::tz::TimeZone;
-pub(in crate::ui) use share::open_meetings_folder;
+pub(crate) use share::write_private_file;
+pub(in crate::ui) use share::{ask_path, open_meetings_folder};
 
 /// What the page asks of the app (settings live outside it).
 pub enum PageIntent {

@@ -36,6 +36,7 @@ hark-pipeline = { path = "../hark-pipeline" }
 # one for the keyboard hook, the tray, and the history DB.
 hark-single-instance = { path = "../hark-single-instance" }
 hark-store = { path = "../hark-store" }
+zeroize = "1"
 hark-stt = { path = "../hark-stt" }
 # In-app update checker + Windows self-update (GitHub Releases). Reuses the
 # shared reqwest client from hark-stt.
