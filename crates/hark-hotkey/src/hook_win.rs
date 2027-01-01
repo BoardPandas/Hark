@@ -240,9 +240,10 @@ impl EventSink {
         match self {
             Self::Dictation(tx) => match event {
                 ShortcutEvent::Dictation(event) => tx.send(event).is_err(),
-                ShortcutEvent::MeetingToggle | ShortcutEvent::PasteLast | ShortcutEvent::Escape => {
-                    false
-                }
+                ShortcutEvent::MeetingToggle
+                | ShortcutEvent::PasteLast
+                | ShortcutEvent::Edit(_)
+                | ShortcutEvent::Escape => false,
             },
             Self::Shared(tx) => tx.send(event).is_err(),
         }

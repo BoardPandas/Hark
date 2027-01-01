@@ -16,13 +16,26 @@ use std::time::Instant;
 pub enum DictationInput {
     Ptt(PttEvent),
     PasteLast,
+    /// A hold of the shortcut that edits the selected text.
+    Edit(PttEvent),
     /// Esc, which discards a hands-free recording and is otherwise ignored.
     Escape,
+}
+
+/// What the words of a hold are for.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    /// Text for the cursor.
+    #[default]
+    Dictate,
+    /// What to do with the selected text.
+    Edit,
 }
 
 pub(crate) struct Edge {
     pub event: PttEvent,
     pub at_abs: u64,
+    pub purpose: Purpose,
 }
 
 /// Everything the worker thread blocks on: an admitted push-to-talk edge, a
@@ -48,6 +61,9 @@ struct Admission {
     /// Some(false) consumes the rest of a hold rejected while busy, even if
     /// transcription finishes before that hold's release.
     held: Option<bool>,
+    /// The same for the edit shortcut. Its own slot, so that neither
+    /// shortcut's release can end the other's recording.
+    edit: Option<bool>,
     /// A superseding shortcut fires on the last key-up. Preserve the
     /// admission decision from its Cancel, even if the worker finishes first.
     takeover: Option<bool>,
@@ -72,7 +88,34 @@ impl Admission {
             }
             PttEvent::Intercepted(_) => true,
         };
-        accepted.then_some(Edge { event, at_abs })
+        accepted.then_some(Edge {
+            event,
+            at_abs,
+            purpose: Purpose::Dictate,
+        })
+    }
+
+    /// An edit is a plain hold: no hands-free, and nothing takes it over.
+    fn observe_edit(
+        &mut self,
+        event: PttEvent,
+        at_abs: u64,
+        run: &RunControl,
+    ) -> Option<WorkerInput> {
+        let accepted = match event {
+            PttEvent::Down if self.edit.is_none() => {
+                let accepted = run.start_cycle();
+                self.edit = Some(accepted);
+                accepted
+            }
+            PttEvent::Up | PttEvent::UpMissed => self.edit.take() == Some(true),
+            PttEvent::Down | PttEvent::Cancel | PttEvent::Intercepted(_) => false,
+        };
+        accepted.then_some(WorkerInput::Edge(Edge {
+            event,
+            at_abs,
+            purpose: Purpose::Edit,
+        }))
     }
 
     /// Esc, unlike a superseding shortcut, has no key-up of its own to fire on.
@@ -80,6 +123,7 @@ impl Admission {
         (self.held.take() == Some(true)).then_some(Edge {
             event: PttEvent::Cancel,
             at_abs,
+            purpose: Purpose::Dictate,
         })
     }
 
@@ -153,6 +197,7 @@ pub(crate) fn route(
                         admission.apply(step, at_abs, &mut hands_free, &run)
                     }
                     Ok(DictationInput::PasteLast) => admission.paste_last(&run),
+                    Ok(DictationInput::Edit(event)) => admission.observe_edit(event, at_abs, &run),
                     Err(_) => None,
                 };
                 if due
@@ -227,6 +272,33 @@ mod tests {
             admission.observe(PttEvent::Up, 50, &run).unwrap().at_abs,
             50
         );
+    }
+
+    #[test]
+    fn an_edit_and_a_dictation_never_end_each_other() {
+        let run = RunControl::default();
+        let mut admission = Admission::default();
+        let down = admission.observe_edit(PttEvent::Down, 10, &run);
+        let Some(WorkerInput::Edge(down)) = down else {
+            panic!("an idle pipeline admits an edit");
+        };
+        assert_eq!((down.at_abs, down.purpose), (10, Purpose::Edit));
+        // Push-to-talk during the edit is refused through its own release.
+        assert!(admission.observe(PttEvent::Down, 20, &run).is_none());
+        assert!(admission.observe(PttEvent::Up, 30, &run).is_none());
+        assert!(admission.paste_last(&run).is_none());
+        let up = admission.observe_edit(PttEvent::UpMissed, 40, &run);
+        assert!(matches!(up, Some(WorkerInput::Edge(edge)) if edge.at_abs == 40));
+
+        // The edit is still being worked on, then a hands-free recording runs.
+        assert!(admission.observe_edit(PttEvent::Down, 50, &run).is_none());
+        run.finish_cycle();
+        assert!(admission.observe_edit(PttEvent::Up, 60, &run).is_none());
+        let dictation = admission.observe(PttEvent::Down, 70, &run).unwrap();
+        assert_eq!(dictation.purpose, Purpose::Dictate);
+        assert!(admission.observe_edit(PttEvent::Down, 80, &run).is_none());
+        assert!(admission.observe_edit(PttEvent::Up, 90, &run).is_none());
+        assert!(admission.observe(PttEvent::Up, 100, &run).is_some());
     }
 
     #[test]

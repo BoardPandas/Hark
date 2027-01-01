@@ -48,7 +48,7 @@ expansions remain disabled for every meeting path
 <!-- BEGIN:AUTOGEN hark_08_spellbook_overview -->
 ## Overview
 
-A Spellbook entry pairs the desired spelling with optional exact aliases for repeatable mishearings. Cloud vocabulary hints contain only canonical terms. The local `Corrector` receives both terms and aliases, precomputes matches once and applies exact aliases before phonetic correction ([spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [route.rs:84-97](../../crates/hark-pipeline/src/route.rs#L84-L97), [lib.rs:353-357](../../crates/hark-pipeline/src/lib.rs#L353-L357), [lib.rs:49-64](../../crates/hark-spellbook/src/lib.rs#L49-L64)).
+A Spellbook entry pairs the desired spelling with optional exact aliases for repeatable mishearings. Cloud vocabulary hints contain only canonical terms. The local `Corrector` receives both terms and aliases, precomputes matches once and applies exact aliases before phonetic correction ([spellbook.rs:53-70](../../crates/hark-config/src/spellbook.rs#L53-L70), [route.rs:84-97](../../crates/hark-pipeline/src/route.rs#L84-L97), [lib.rs:359-363](../../crates/hark-pipeline/src/lib.rs#L359-L363), [lib.rs:49-64](../../crates/hark-spellbook/src/lib.rs#L49-L64)).
 
 ```mermaid
 graph TD
@@ -194,7 +194,7 @@ Sources: [crates/hark-spellbook/src/lib.rs:20-173](../../crates/hark-spellbook/s
 
 List and Book finish a pending rename before editing another row or leaving the page. Each edit starts with a fresh text undo history ([mod.rs:177-200](../../crates/hark-app/src/ui/spellbook/mod.rs#L177-L200), [state.rs:28-53](../../crates/hark-app/src/ui/spellbook/state.rs#L28-L53), [pages.rs:122-129](../../crates/hark-app/src/ui/pages.rs#L122-L129)).
 
-Each change triggers an immediate settings save. If the settings file failed to load or is now invalid, Hark backs up its original bytes before replacement. A read or backup error stops the write. The UI reports the error and updates the Settings draft. The [vocabulary refresh](../../crates/hark-app/src/pipeline.rs#L220-L257) uses valid in-memory settings and waits for active dictation and any held audio to resolve. Navigating away saves the edit without cancelling a pending retry ([load_save.rs:159-191](../../crates/hark-config/src/load_save.rs#L159-L191), [pages.rs:261-301](../../crates/hark-app/src/ui/pages.rs#L261-L301)).
+Each change triggers an immediate settings save. If the settings file failed to load or is now invalid, Hark backs up its original bytes before replacement. A read or backup error stops the write. The UI reports the error and updates the Settings draft. The [vocabulary refresh](../../crates/hark-app/src/pipeline.rs#L225-L262) uses valid in-memory settings and waits for active dictation and any held audio to resolve. Navigating away saves the edit without cancelling a pending retry ([load_save.rs:159-191](../../crates/hark-config/src/load_save.rs#L159-L191), [pages.rs:261-301](../../crates/hark-app/src/ui/pages.rs#L261-L301)).
 
 If a write fails, use **Retry saving** to save the current terms, even after removing the last entry. An app update waits for unsaved Spellbook edits, including a draft alias in a collapsed row. A History suggestion alone leaves restart available ([app.rs:189-217](../../crates/hark-app/src/app.rs#L189-L217), [tests.rs:13-36](../../crates/hark-app/src/ui/spellbook/tests.rs#L13-L36)).
 

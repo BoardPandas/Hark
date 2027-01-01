@@ -234,6 +234,37 @@ impl Settings {
         self.effective_paste_last_chord().map(|_| ())
     }
 
+    /// Resolve and validate the shortcut that edits the selected text. `None`
+    /// means it is off. Unlike paste-last there is no automatic chord, so
+    /// every conflict is one the user made and is reported.
+    pub fn effective_edit_chord(&self) -> Result<Option<hark_hotkey::PttChord>, ConfigError> {
+        let Some(raw) = self.hotkey.effective_edit_key() else {
+            return Ok(None);
+        };
+        let invalid = |why: String| ConfigError::Invalid(format!("hotkey.edit_key: {why}"));
+        let edit = hark_hotkey::PttChord::parse(raw).map_err(|e| invalid(e.to_string()))?;
+        if let Some(rejected) = edit.edit_rejection() {
+            return Err(invalid(rejected.message()));
+        }
+        let paste = self.effective_paste_last_chord()?;
+        let parsed = |raw: &str| hark_hotkey::PttChord::parse(raw).ok();
+        for (other, name) in [
+            (parsed(&self.hotkey.ptt_key), "push-to-talk"),
+            (paste, "the paste-last shortcut"),
+            (
+                self.meeting.toggle_key.as_deref().and_then(parsed),
+                "the meeting shortcut",
+            ),
+        ] {
+            if other.is_some_and(|other| edit.conflicts_with(&other)) {
+                return Err(invalid(format!(
+                    "conflicts with {name}; neither shortcut may contain all keys of the other"
+                )));
+            }
+        }
+        Ok(Some(edit))
+    }
+
     /// Apply the same checks to an in-memory edit as to settings loaded from disk.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.provider.kind == ProviderKind::OpenaiCompatible && self.provider.base_url.is_none()
@@ -267,6 +298,7 @@ impl Settings {
         local::validate(&self.local_stt)?;
         self.validate_meeting_shortcut()?;
         self.validate_paste_last_shortcut()?;
+        self.effective_edit_chord()?;
         if self.meeting.gemini_model.trim().is_empty() {
             return Err(ConfigError::Invalid(
                 "meeting.gemini_model must not be empty".into(),

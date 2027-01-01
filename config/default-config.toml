@@ -50,6 +50,11 @@ ptt_key = "LCtrl+LWin"
 # Conflicting shortcuts and chords that would type V stay unassigned.
 # Set to "" to disable.
 # paste_last_key = "LCtrl+LWin+V"
+# Hold to change the selected text by voice: say "make this shorter" or
+# "translate to French" and release. Sends the selected text and what you said
+# to your cleanup provider. Off until you set it, e.g. "LCtrl+F9". Modifiers and
+# F-keys only, because any other key would change the selection.
+# edit_key = ""
 # Double-tap the push-to-talk chord to keep recording with the keys up. Tap it
 # again to stop and insert, or press Esc to discard. Stops by itself at
 # [audio] max_hold_s.

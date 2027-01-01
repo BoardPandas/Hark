@@ -23,6 +23,10 @@ impl KeyChange {
     pub(super) fn affects_pipeline(&self, saved: &Settings) -> bool {
         same_account(&self.account, saved.provider.kind.label())
             || super::cleanup::uses_account(&saved.voice, &self.account)
+            // Editing the selected text needs the provider with every voice
+            // on Verbatim.
+            || (saved.hotkey.effective_edit_key().is_some()
+                && super::cleanup::names_account(&saved.voice, &self.account))
     }
 }
 
@@ -501,6 +505,10 @@ mod tests {
             let mut chat = super::super::cleanup::default_provider(ProviderKind::Openai);
             chat.key_account = Some(account.into());
             saved.voice.provider = Some(chat);
+            assert!(removed.affects_pipeline(&saved));
+            saved.voice.default = VoiceName::Verbatim;
+            assert!(!removed.affects_pipeline(&saved));
+            saved.hotkey.edit_key = Some("F9".into());
             assert!(removed.affects_pipeline(&saved));
         }
     }

@@ -7,6 +7,7 @@
 mod app_voices;
 pub mod capture;
 pub mod cleanup;
+mod edit_shortcut;
 pub mod form;
 pub mod get_started;
 pub mod hotkey;

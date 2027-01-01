@@ -30,7 +30,7 @@ impl SttProvider for Scripted {
     }
 }
 
-fn words(text: &str) -> Result<Transcript, SttError> {
+pub(super) fn words(text: &str) -> Result<Transcript, SttError> {
     Ok(Transcript {
         text: text.to_string(),
         cleaned: None,
@@ -38,7 +38,7 @@ fn words(text: &str) -> Result<Transcript, SttError> {
     })
 }
 
-fn auth_failure() -> Result<Transcript, SttError> {
+pub(super) fn auth_failure() -> Result<Transcript, SttError> {
     Err(SttError::Auth {
         provider: "test".into(),
         status: 401,
@@ -46,13 +46,13 @@ fn auth_failure() -> Result<Transcript, SttError> {
     })
 }
 
-struct Rig {
-    worker: Worker,
-    events: mpsc::Receiver<PipelineEvent>,
-    provider_calls: Arc<AtomicU64>,
+pub(super) struct Rig {
+    pub(super) worker: Worker,
+    pub(super) events: mpsc::Receiver<PipelineEvent>,
+    pub(super) provider_calls: Arc<AtomicU64>,
 }
 
-fn rig(script: Vec<Result<Transcript, SttError>>) -> Rig {
+pub(super) fn rig(script: Vec<Result<Transcript, SttError>>) -> Rig {
     let calls = Arc::new(AtomicU64::new(0));
     let provider = Scripted {
         script: Mutex::new(script.into()),
@@ -88,7 +88,7 @@ fn ok_inject(_: &str, _: &InjectSettings) -> Result<(), hark_inject::InjectError
     Ok(())
 }
 
-fn drain(events: &mpsc::Receiver<PipelineEvent>) -> Vec<PipelineEvent> {
+pub(super) fn drain(events: &mpsc::Receiver<PipelineEvent>) -> Vec<PipelineEvent> {
     events.try_iter().collect()
 }
 
@@ -412,6 +412,7 @@ fn a_dismissed_clip_cannot_be_retried() {
         .send(WorkerInput::Edge(crate::input::Edge {
             event: PttEvent::Intercepted(hark_hotkey::PttKeyCode::LCtrl),
             at_abs: 0,
+            purpose: Purpose::Dictate,
         }))
         .unwrap();
     assert!(matches!(

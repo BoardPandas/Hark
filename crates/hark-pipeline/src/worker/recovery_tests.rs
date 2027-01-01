@@ -52,6 +52,7 @@ pub(super) fn worker(provider: Box<dyn SttProvider>, control: Arc<RunControl>) -
         corrector: Corrector::new(&[]),
         expander: Expander::new(&[]),
         cleanup: Cleanup::default(),
+        editor: Err("off in this test".into()),
         prewarm_url: None,
         client: hark_stt::shared_client().unwrap(),
         stream_model: "test".into(),

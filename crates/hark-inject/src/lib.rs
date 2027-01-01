@@ -16,6 +16,7 @@ mod clipboard_mac;
 #[cfg(any(windows, test))]
 mod clipboard_win;
 mod keys;
+mod selection;
 #[cfg(target_os = "linux")]
 mod uinput_linux;
 
@@ -66,6 +67,8 @@ pub enum InjectError {
     Clipboard(ClipboardError),
     #[error("typing injection failed: {0}")]
     Typing(String),
+    #[error("could not read the selected text: {0}")]
+    Selection(ClipboardError),
 }
 
 /// Inject `text` at the cursor of the foreground app. Empty text is a no-op
@@ -87,6 +90,17 @@ pub fn inject(text: &str, settings: &InjectSettings) -> Result<(), InjectError> 
             Err(e) => Err(InjectError::Clipboard(e)),
         },
     }
+}
+
+/// The text selected in the foreground app, or `None` when it copied none.
+/// Goes through the clipboard whatever the strategy is, and puts the user's
+/// own clipboard back. Content is the user's: never log it.
+pub fn copy_selection(settings: &InjectSettings) -> Result<Option<String>, InjectError> {
+    #[cfg(target_os = "macos")]
+    keys::preflight()
+        .map_err(ClipboardError::Copy)
+        .map_err(InjectError::Selection)?;
+    selection::copy(settings).map_err(InjectError::Selection)
 }
 
 #[cfg(test)]

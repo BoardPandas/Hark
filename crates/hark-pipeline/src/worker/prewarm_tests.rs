@@ -164,6 +164,7 @@ fn a_press_starts_recording_while_the_warm_up_is_still_unanswered() {
         .send(WorkerInput::Edge(crate::input::Edge {
             event: PttEvent::Down,
             at_abs: 16_000,
+            purpose: Purpose::Dictate,
         }))
         .unwrap();
 

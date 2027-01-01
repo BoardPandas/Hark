@@ -209,16 +209,7 @@ fn suggestions_row(ui: &mut Ui, draft: &mut Settings) {
         ),
     )
     .on_disabled_hover_text("Needs saved dictation history.");
-    let provider = match hark_config::resolve_cleanup_provider(
-        &draft.provider,
-        &draft.voice,
-        hark_config::VoiceName::Notes,
-    ) {
-        hark_config::CleanupResolution::Resolved(p) => {
-            crate::theme::provider_chip(p.kind.label()).map(|(_, name)| name)
-        }
-        _ => None,
-    };
+    let provider = super::cleanup::text_provider_name(draft);
     ui.label(
         RichText::new(format!(
             "Sends up to {} recent dictations as text to {}, at most once a day or when you \

@@ -24,6 +24,11 @@ pub struct Hotkey {
     /// - `Some("...")`: explicit custom chord, independent of `ptt_key`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paste_last_key: Option<String>,
+    /// Hold to say what to do with the selected text. Omitted or blank means
+    /// off: an edit sends the selection to the cleanup provider, so nobody
+    /// gets the shortcut without asking for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_key: Option<String>,
 }
 
 impl Hotkey {
@@ -45,6 +50,14 @@ impl Hotkey {
             None => self.default_paste_last_key(),
         }
     }
+
+    /// The configured edit shortcut, or `None` when it is off.
+    pub fn effective_edit_key(&self) -> Option<&str> {
+        self.edit_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+    }
 }
 
 impl Default for Hotkey {
@@ -54,6 +67,7 @@ impl Default for Hotkey {
             swallow_lock_keys: true,
             hands_free: false,
             paste_last_key: None,
+            edit_key: None,
         }
     }
 }
@@ -77,6 +91,42 @@ mod tests {
         assert_eq!(on.hotkey.ptt_key, Hotkey::default().ptt_key);
         let reloaded = Settings::from_toml(&on.to_toml().unwrap()).unwrap();
         assert!(reloaded.hotkey.hands_free);
+    }
+
+    fn edit_chord(hotkey: &str) -> Result<Option<String>, ConfigError> {
+        let settings = Settings::from_toml(&format!("[hotkey]\n{hotkey}"))?;
+        let chord = settings.effective_edit_chord()?;
+        Ok(chord.map(|chord| chord.to_string()))
+    }
+
+    #[test]
+    fn editing_by_voice_is_off_until_a_shortcut_is_set() {
+        assert_eq!(edit_chord("").unwrap(), None);
+        assert_eq!(edit_chord("edit_key = \" \"").unwrap(), None);
+        assert!(!Settings::default().to_toml().unwrap().contains("edit_key"));
+
+        let on = Settings::from_toml("[hotkey]\nedit_key = \" LCtrl+F9 \"").unwrap();
+        let reloaded = Settings::from_toml(&on.to_toml().unwrap()).unwrap();
+        let chord = reloaded.effective_edit_chord().unwrap().unwrap();
+        assert_eq!(chord.to_string(), "LCtrl+F9");
+    }
+
+    #[test]
+    fn an_edit_shortcut_that_cannot_work_is_refused() {
+        for hotkey in [
+            "edit_key = \"Banana\"",
+            // Would replace the selection before Hark reads it.
+            "edit_key = \"LCtrl+E\"",
+            "edit_key = \"RCtrl\"",
+            // The same keys as, part of, or more than another shortcut.
+            "edit_key = \"LWin+LCtrl\"",
+            "edit_key = \"LCtrl+LWin+F9\"",
+            "edit_key = \"F9\"\npaste_last_key = \"LAlt+F9\"",
+            "edit_key = \"F9\"\n[meeting]\ntoggle_key = \"LCtrl+F9\"",
+        ] {
+            let refused = edit_chord(hotkey);
+            assert!(matches!(refused, Err(ConfigError::Invalid(_))), "{hotkey}");
+        }
     }
 
     #[test]

@@ -22,6 +22,12 @@ pub(super) enum State {
     TranscriptionHeld,
     /// Recording with the keys up; they stop it.
     HandsFree,
+    /// The selected text was replaced by an edit of it.
+    Edited,
+    /// An edit was asked for with nothing selected.
+    NothingSelected,
+    /// The edit did not happen and the selection is as it was.
+    EditFailed,
 }
 
 impl State {
@@ -42,13 +48,21 @@ impl State {
             Self::NotPasted => "Not pasted: History",
             Self::TranscriptionHeld => "Retry from History",
             Self::HandsFree => "Tap keys to stop",
+            Self::Edited => "Edited",
+            Self::NothingSelected => "Select text first",
+            Self::EditFailed => "Couldn't edit text",
         }
     }
 
     fn duration_ms(self) -> Option<u64> {
         match self {
-            Self::Inserted => Some(1_000),
-            Self::AudioError | Self::ProviderError | Self::InsertError | Self::Quiet => Some(3_000),
+            Self::Inserted | Self::Edited => Some(1_000),
+            Self::AudioError
+            | Self::ProviderError
+            | Self::InsertError
+            | Self::Quiet
+            | Self::NothingSelected
+            | Self::EditFailed => Some(3_000),
             // Longer: these tell the user where to go, not just what happened.
             Self::NotPasted | Self::TranscriptionHeld => Some(4_000),
             _ => None,
@@ -82,6 +96,7 @@ impl Feedback {
             PipelineEvent::Processing => State::Processing,
             PipelineEvent::LoadingLocalModel => State::LoadingModel,
             PipelineEvent::Injected(_) | PipelineEvent::PastedLast => State::Inserted,
+            PipelineEvent::Edited { .. } => State::Edited,
             PipelineEvent::Cancelled => State::Hidden,
             PipelineEvent::NotPasted { .. } => State::NotPasted,
             PipelineEvent::ClipHeld { held: true } => State::TranscriptionHeld,
@@ -99,6 +114,8 @@ impl Feedback {
                 FailStage::Audio => State::AudioError,
                 FailStage::Transcribe | FailStage::TranscribeKey => State::ProviderError,
                 FailStage::Inject => State::InsertError,
+                FailStage::NothingSelected => State::NothingSelected,
+                FailStage::Edit => State::EditFailed,
                 // A bug in Hark, not the provider's doing -- but the overlay's
                 // vocabulary is about where the dictation stopped, and from the
                 // user's seat this stopped in the same place a provider failure
@@ -154,6 +171,9 @@ impl Feedback {
             8 => State::Quiet,
             9 => State::NotPasted,
             10 => State::TranscriptionHeld,
+            12 => State::Edited,
+            13 => State::NothingSelected,
+            14 => State::EditFailed,
             // The worker's live flag decides when recording ends, not an old
             // Recording event waiting for the parent's next pass.
             _ => State::Hidden,
@@ -260,6 +280,27 @@ mod tests {
         assert_eq!(feedback.state_at(false, 0), State::Processing);
         feedback.publish(&PipelineEvent::Recovered(record()));
         assert_eq!(feedback.state_at(false, 0), State::Hidden);
+    }
+
+    #[test]
+    fn an_edit_says_how_it_ended_and_then_expires() {
+        let failed = |stage| PipelineEvent::Failed {
+            stage,
+            detail: String::new(),
+        };
+        let edited = PipelineEvent::Edited {
+            text: "shorter".into(),
+        };
+        for (event, state) in [
+            (edited, State::Edited),
+            (failed(FailStage::NothingSelected), State::NothingSelected),
+            (failed(FailStage::Edit), State::EditFailed),
+        ] {
+            let feedback = Feedback::new();
+            feedback.publish(&event);
+            assert_eq!(feedback.state_at(false, 0), state);
+            assert_eq!(feedback.state_at(false, 60_000), State::Hidden);
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ The following files were used as evidence for this page:
 - [crates/hark-store/tests/store.rs:1-546](../../crates/hark-store/tests/store.rs#L1-L546)
 - [crates/hark-app/src/storage/mod.rs:1-369](../../crates/hark-app/src/storage/mod.rs#L1-L369)
 - [crates/hark-app/src/storage/meetings.rs](../../crates/hark-app/src/storage/meetings.rs)
-- [crates/hark-app/src/pipeline.rs:538-597](../../crates/hark-app/src/pipeline.rs#L538-L597)
+- [crates/hark-app/src/pipeline.rs:546-605](../../crates/hark-app/src/pipeline.rs#L546-L605)
 - [crates/hark-app/src/app.rs](../../crates/hark-app/src/app.rs)
 - [crates/hark-config/src/lib.rs](../../crates/hark-config/src/lib.rs)
 - [crates/hark-config/src/load_save.rs](../../crates/hark-config/src/load_save.rs)
@@ -66,7 +66,7 @@ Meeting audio lives beside the database under `<data-dir>/meetings/<id>/`. The r
 | macOS | `~/Library/Application Support/hark` |
 | Linux | `$XDG_DATA_HOME/hark` when that variable is absolute; otherwise `~/.local/share/hark` |
 
-If the data directory, storage keys or encrypted database are unavailable at startup, **History** shows the error. Hark cannot save history, update statistics, recover meeting audio or start a recording in that session. Push-to-talk can still transcribe and insert text with a working speech provider or local model. If the key is missing or does not match, paste the [recovery key](#recovery-key) to reopen storage. For any other cause, restore access and restart Hark ([lib.rs:321-342](../../crates/hark-config/src/lib.rs#L321-L342), [access.rs:30-56](../../crates/hark-app/src/storage/access.rs#L30-L56), [app.rs:88-109](../../crates/hark-app/src/app.rs#L88-L109), [History](../../crates/hark-app/src/ui/history/mod.rs#L102-L121), [meeting.rs:113-129](../../crates/hark-app/src/meeting.rs#L113-L129)).
+If the data directory, storage keys or encrypted database are unavailable at startup, **History** shows the error. Hark cannot save history, update statistics, recover meeting audio or start a recording in that session. Push-to-talk can still transcribe and insert text with a working speech provider or local model. If the key is missing or does not match, paste the [recovery key](#recovery-key) to reopen storage. For any other cause, restore access and restart Hark ([lib.rs:353-374](../../crates/hark-config/src/lib.rs#L353-L374), [access.rs:30-56](../../crates/hark-app/src/storage/access.rs#L30-L56), [app.rs:88-109](../../crates/hark-app/src/app.rs#L88-L109), [History](../../crates/hark-app/src/ui/history/mod.rs#L102-L121), [meeting.rs:113-129](../../crates/hark-app/src/meeting.rs#L113-L129)).
 
 ### Recovery key
 
@@ -197,7 +197,7 @@ Migration 005 backfills only surviving history within retention and at or after 
 
 Pace divides words from measured rows by those rows' clip durations. With no measured clip duration there is no pace, and Insights shows a dash. Estimated time saved subtracts measured clip duration from a 40 WPM typing baseline and floors at zero; missing durations are excluded from both numerator and denominator. Clip time includes capture padding. Median/p95 use recorded completion latencies; these are not failure-rate statistics. Provider, voice, optional app, and busiest-hour aggregates use the same selected period; absent app labels are counted separately.
 
-If a live hold exceeds `max_hold_s`, Hark drops the stream and uses the most recent clip on release ([stream.rs:64-84](../../crates/hark-pipeline/src/stream.rs#L64-L84), [window.rs:32-56](../../crates/hark-audio/src/window.rs#L32-L56)). For a delivered dictation, Insights records the duration of the same clip used for transcription ([worker.rs:536-599](../../crates/hark-pipeline/src/worker.rs#L536-L599), [persistence.rs:7-29](../../crates/hark-store/src/insights/persistence.rs#L7-L29)).
+If a live hold exceeds `max_hold_s`, Hark drops the stream and uses the most recent clip on release ([stream.rs:64-84](../../crates/hark-pipeline/src/stream.rs#L64-L84), [window.rs:32-56](../../crates/hark-audio/src/window.rs#L32-L56)). For a delivered dictation, Insights records the duration of the same clip used for transcription ([hear.rs:65-120](../../crates/hark-pipeline/src/worker/hear.rs#L65-L120), [persistence.rs:7-29](../../crates/hark-store/src/insights/persistence.rs#L7-L29)).
 
 Opted-in word analysis uses the final text for ordinary dictations and the spoken text for invocations. It counts `save`, `'save'` and `‘Save’` together and treats `don't` and `don’t` as the same single word. It excludes common words from individual counts and includes two- and three-word phrases containing at least one other word. The worker reports coverage and truncation at 5,000 recent entries or 200,000 tokens. Derived words and phrases stay in memory ([patterns.rs:9-16](../../crates/hark-store/src/insights/patterns.rs#L9-L16), [patterns.rs:42-89](../../crates/hark-store/src/insights/patterns.rs#L42-L89), [regression test](../../crates/hark-store/src/insights/patterns.rs#L110-L148)).
 
@@ -213,7 +213,7 @@ Sources: [store lifecycle](../../crates/hark-store/src/lib.rs), [Insights types]
 <!-- BEGIN:AUTOGEN hark_05_data_storage_retention -->
 ## Retention and Pruning
 
-`Retention` combines `max_entries` and `max_age_days`; configuration validation requires both to be at least one, while the store simply executes the supplied policy. Defaults are 1,000 entries and 90 days ([lib.rs:164-172](../../crates/hark-store/src/lib.rs#L164-L172), [hark-config lib.rs:255-264](../../crates/hark-config/src/lib.rs#L255-L264), [hark-config history.rs:29-39](../../crates/hark-config/src/history.rs#L29-L39)).
+`Retention` combines `max_entries` and `max_age_days`; configuration validation requires both to be at least one, while the store simply executes the supplied policy. Defaults are 1,000 entries and 90 days ([lib.rs:164-172](../../crates/hark-store/src/lib.rs#L164-L172), [hark-config lib.rs:286-295](../../crates/hark-config/src/lib.rs#L286-L295), [hark-config history.rs:29-39](../../crates/hark-config/src/history.rs#L29-L39)).
 
 `Store::prune` applies both rules in one transaction:
 
@@ -224,7 +224,7 @@ It also deletes suggested terms left unanswered past the age limit. Answered one
 
 The return value includes deleted history rows, expired suggestions and expired numeric Insight events. Pruning never changes lifetime stats, even when both rules remove history in the same call ([lib.rs:338-361](../../crates/hark-store/src/lib.rs#L338-L361), [store.rs:318-401](../../crates/hark-store/tests/store.rs#L318-L401)). Undelivered rows are ordinary history rows to retention: they count toward `max_entries` and age out like any other.
 
-The storage worker prunes after each delivered or undelivered record. Starting the dictation worker also queues a prune so saved limits take effect even before the next dictation ([storage/mod.rs:342-364](../../crates/hark-app/src/storage/mod.rs#L342-L364), [pipeline.rs:318-331](../../crates/hark-app/src/pipeline.rs#L318-L331)).
+The storage worker prunes after each delivered or undelivered record. Starting the dictation worker also queues a prune so saved limits take effect even before the next dictation ([storage/mod.rs:342-364](../../crates/hark-app/src/storage/mod.rs#L342-L364), [pipeline.rs:325-338](../../crates/hark-app/src/pipeline.rs#L325-L338)).
 
 Numeric Insights have a separate fixed 366-day retention. Events older than `now_ms - 366 × 86,400,000` are physically pruned when opening the database or applying retention after a recording/pipeline start. Insights queries exclude expired rows even before that pruning; lifetime counters are unaffected. Transcript retention and capture settings do not remove these numeric rows. Calendar grouping follows local dates even though expiry is a fixed elapsed-time cutoff ([persistence](../../crates/hark-store/src/insights/persistence.rs), [query](../../crates/hark-store/src/insights/query.rs)).
 
@@ -244,7 +244,7 @@ Hark derives separate database and audio keys from the master key in the OS keyc
 
 The `hark-search` thread opens its own encrypted connection on the first search. It decrypts rows as it scans and keeps no decrypted index. Changing the query cancels the old scan at the next row. Writes during a scan lead to one follow-up search, so a stream of new meeting lines cannot keep restarting the search before it returns results ([search.rs:189-233](../../crates/hark-app/src/storage/search.rs#L189-L233), [live_search.rs:38-76](../../crates/hark-app/src/ui/live_search.rs#L38-L76), [lib.rs:414-423](../../crates/hark-store/src/lib.rs#L414-L423)).
 
-The dictation event pump keeps sending eligible records to storage even if the UI receiver closes first. If storage is unavailable, the History banner still offers **Copy text** or **Try again** from memory ([pipeline.rs:695-749](../../crates/hark-app/src/pipeline.rs#L695-L749), [History](../../crates/hark-app/src/ui/history/mod.rs#L102-L121), [recovery.rs:151-193](../../crates/hark-app/src/ui/history/recovery.rs#L151-L193)).
+The dictation event pump keeps sending eligible records to storage even if the UI receiver closes first. If storage is unavailable, the History banner still offers **Copy text** or **Try again** from memory ([pipeline.rs:722-776](../../crates/hark-app/src/pipeline.rs#L722-L776), [History](../../crates/hark-app/src/ui/history/mod.rs#L102-L121), [recovery.rs:151-193](../../crates/hark-app/src/ui/history/recovery.rs#L151-L193)).
 
 | Pipeline event | With storage available |
 |---|---|
@@ -286,7 +286,7 @@ For a **Gemini final pass**, the writer checks the saved SQLite lines even after
 
 Meeting deletion has an explicit reply channel. The worker deletes the recording directory before the database row, treating only an already-absent recording directory as benign. Filesystem failure preserves the meeting row and its relation to any remaining audio, permitting a retry instead of leaving unknown orphaned audio. Filesystem removal and the database write are not one transaction: partial audio removal cannot be undone, and a later database failure is reported separately so a retry can finish the row deletion. The worker wakes the root viewport even when deletion fails without changing the generation; the detail view waits for acknowledgement before claiming success ([deletion implementation and fixtures](../../crates/hark-app/src/storage/meetings.rs), [worker wakeup](../../crates/hark-app/src/storage/mod.rs), [UI reply handling](../../crates/hark-app/src/ui/meetings/detail.rs)).
 
-Sources: [Storage commands](../../crates/hark-app/src/storage/mod.rs#L59-L102), [meeting changes](../../crates/hark-app/src/storage/meetings.rs#L170-L304), [deletion tests](../../crates/hark-app/src/storage/meetings.rs#L767-L821), [event routing](../../crates/hark-app/src/pipeline.rs#L695-L749), [pipeline events](../../crates/hark-pipeline/src/events.rs#L93-L144)
+Sources: [Storage commands](../../crates/hark-app/src/storage/mod.rs#L59-L102), [meeting changes](../../crates/hark-app/src/storage/meetings.rs#L170-L304), [deletion tests](../../crates/hark-app/src/storage/meetings.rs#L767-L821), [event routing](../../crates/hark-app/src/pipeline.rs#L722-L776), [pipeline events](../../crates/hark-pipeline/src/events.rs#L100-L155)
 <!-- END:AUTOGEN hark_05_data_storage_integration -->
 
 ---

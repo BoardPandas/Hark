@@ -32,11 +32,16 @@ pub enum PipelineStatus {
     Errored { detail: String, key_related: bool },
     /// Running, and the last dictation ended in something worth saying out
     /// loud but which is not a failure: we captured nothing loud enough to be
-    /// speech. Distinct from `Errored` because nothing is broken and the tray
+    /// speech, or an edit was asked for with no text selected. Distinct from `Errored` because nothing is broken and the tray
     /// must not go red — but distinct from `Idle` because silently doing
     /// nothing is precisely the experience that leaves users convinced the app
     /// cannot hear them. Sticky until the next dictation starts.
-    Hint { detail: String },
+    Hint {
+        detail: String,
+        /// The fix is a microphone setting, so say so with an icon and offer
+        /// Settings.
+        microphone: bool,
+    },
     /// Not running (no key, startup failure, or config error).
     Stopped {
         detail: String,
@@ -292,6 +297,7 @@ impl PipelineController {
         let paste_last = settings
             .effective_paste_last_chord()
             .map_err(|e| e.to_string())?;
+        let edit = settings.effective_edit_chord().map_err(|e| e.to_string())?;
         let chord =
             hark_hotkey::PttChord::parse(&settings.hotkey.ptt_key).map_err(|e| e.to_string())?;
         let meeting = meeting_chord(settings)?;
@@ -307,6 +313,7 @@ impl PipelineController {
                     swallow_locks: settings.hotkey.swallow_lock_keys && self.handle.is_some(),
                     meeting,
                     paste_last: paste_last.filter(|_| self.handle.is_some()),
+                    edit: edit.filter(|_| self.handle.is_some()),
                     escape: settings.hotkey.hands_free && self.handle.is_some(),
                 },
                 shortcut_tx,
@@ -459,6 +466,7 @@ impl PipelineController {
                 {
                     self.last_text = Some(record.final_text.clone());
                 }
+                PipelineEvent::Edited { text } => self.last_text = Some(text.clone()),
                 _ => {}
             }
             if matches!(
@@ -605,6 +613,9 @@ fn spawn_shortcut_pump(
                     hark_hotkey::ShortcutEvent::Dictation(event) => {
                         let _ = dictation.send(DictationInput::Ptt(event));
                     }
+                    hark_hotkey::ShortcutEvent::Edit(event) => {
+                        let _ = dictation.send(DictationInput::Edit(event));
+                    }
                     hark_hotkey::ShortcutEvent::PasteLast => {
                         let _ = dictation.send(DictationInput::PasteLast);
                     }
@@ -647,9 +658,10 @@ fn next_status(event: PipelineEvent) -> Option<PipelineStatus> {
         PipelineEvent::HandsFree => PipelineStatus::HandsFree,
         PipelineEvent::Processing => PipelineStatus::Processing,
         PipelineEvent::LoadingLocalModel => PipelineStatus::LoadingModel,
-        PipelineEvent::Injected(_) | PipelineEvent::PastedLast | PipelineEvent::Cancelled => {
-            PipelineStatus::Idle
-        }
+        PipelineEvent::Injected(_)
+        | PipelineEvent::PastedLast
+        | PipelineEvent::Edited { .. }
+        | PipelineEvent::Cancelled => PipelineStatus::Idle,
         PipelineEvent::ShortcutIntercepted { .. } => return None,
         // The words exist; only the paste failed. The detail stays out of the
         // line: it is an OS error summary, and the useful part is where the
@@ -677,6 +689,21 @@ fn next_status(event: PipelineEvent) -> Option<PipelineStatus> {
             // is the wrong input device selected, or one turned down.
             FailStage::GatedTooQuiet => PipelineStatus::Hint {
                 detail: "Didn't catch that. Check your microphone.".to_string(),
+                microphone: true,
+            },
+            FailStage::NothingSelected => PipelineStatus::Hint {
+                detail: "No text was selected. Select some, then hold the edit shortcut."
+                    .to_string(),
+                microphone: false,
+            },
+            // Nothing is held for a retry, so unlike a failed transcription
+            // this must not point at History.
+            FailStage::Edit => PipelineStatus::Errored {
+                key_related: false,
+                detail: format!(
+                    "Couldn't edit the selected text: {}.",
+                    detail.trim_end_matches('.')
+                ),
             },
             // Both failures retain the clip. Only a rejected credential
             // should offer the Settings shortcut and change the tray icon.

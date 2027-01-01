@@ -151,3 +151,10 @@
   Command+V from binding and consult native Mac shortcut warnings.
 - Input Monitoring controls the listener; Accessibility controls injection.
   Both grants and live keyboard/secure-input behavior require hardware checks.
+- **The edit chord may not hold a key that touches the selection.** Keys are
+  observed, never swallowed, so the focused app gets every key of the chord
+  while the text is still selected: a letter replaces it, an arrow drops it.
+  `PttChord::edit_rejection` allows modifiers and F-keys only. The hold ends
+  when **every** key is up, not the first, because Hark presses the copy chord
+  next and a modifier still held would change it. An edit and a dictation never
+  overlap: one recording at a time.

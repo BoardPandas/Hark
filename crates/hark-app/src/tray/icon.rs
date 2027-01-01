@@ -68,7 +68,7 @@ pub fn tooltip(status: &PipelineStatus, chord: &str) -> String {
         PipelineStatus::Errored { detail, .. } => {
             format!("Hark: last dictation failed. {detail}")
         }
-        PipelineStatus::Hint { detail } => format!("Hark: {detail}"),
+        PipelineStatus::Hint { detail, .. } => format!("Hark: {detail}"),
         PipelineStatus::Stopped {
             key_issue: Some(issue),
             ..

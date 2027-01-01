@@ -7,6 +7,8 @@
 //! - The paste-last chord arms on engage and emits `PasteLast` once EVERY key
 //!   of that chord has been released, so held modifiers (`LWin`, `LAlt`, ...)
 //!   cannot bleed into Hark's synthesized `Ctrl+V`.
+//! - The edit chord reports its own hold. Its release is sent once EVERY key is
+//!   up, for the same reason: Hark copies the selection right after it.
 //! - Esc on its own is reported when asked for, so it can discard a hands-free
 //!   recording. It is never part of a chord and never swallowed.
 
@@ -19,6 +21,9 @@ pub enum ShortcutEvent {
     Dictation(PttEvent),
     MeetingToggle,
     PasteLast,
+    /// A hold of the edit chord: `Down`, then `Up` or `UpMissed` once no key
+    /// of it is held any more. Never overlaps a [`Self::Dictation`] hold.
+    Edit(PttEvent),
     /// Esc went down with no modifier held. Sent only when
     /// [`Shortcuts::escape`] asks for it.
     Escape,
@@ -33,6 +38,8 @@ pub struct Shortcuts {
     pub swallow_locks: bool,
     pub meeting: Option<PttChord>,
     pub paste_last: Option<PttChord>,
+    /// Held to say what to do with the selected text.
+    pub edit: Option<PttChord>,
     /// Report Esc as [`ShortcutEvent::Escape`]. Off unless hands-free
     /// dictation is on: nothing else has a use for the key.
     pub escape: bool,
@@ -45,6 +52,7 @@ impl Shortcuts {
             swallow_locks,
             meeting: None,
             paste_last: None,
+            edit: None,
             escape: false,
         }
     }
@@ -54,9 +62,14 @@ impl Shortcuts {
     pub(crate) fn conflict(&self) -> bool {
         let meeting = self.meeting.as_ref();
         let paste = self.paste_last.as_ref();
+        let edit = self.edit.as_ref();
         meeting.is_some_and(|m| self.dictation.conflicts_with(m))
             || paste.is_some_and(|p| p.conflicts_as_paste_last(&self.dictation))
             || meeting.zip(paste).is_some_and(|(m, p)| m.conflicts_with(p))
+            || [Some(&self.dictation), meeting, paste]
+                .into_iter()
+                .flatten()
+                .any(|other| edit.is_some_and(|e| e.conflicts_with(other)))
     }
 }
 
@@ -64,6 +77,9 @@ pub(crate) struct ShortcutTracker {
     ptt: ChordTracker,
     meeting: Option<ChordTracker>,
     paste_last: Option<ChordTracker>,
+    edit: Option<ChordTracker>,
+    /// An edit's `Down` was sent and its release was not yet.
+    edit_open: bool,
     /// Only a strict superset can take over an active dictation.
     paste_extends_ptt: bool,
     /// An accepted paste waits for all its members to release. Starting a
@@ -75,6 +91,7 @@ pub(crate) struct ShortcutTracker {
     /// Continue suppressing repeats of the same make after a modifier
     /// comes up. A real break or a gap beyond auto-repeat ends the hold.
     swallowed_trigger: Option<(PttKeyCode, Instant)>,
+    /// Its `Down` was withheld or cancelled for another shortcut.
     /// Suppression implies push-to-talk is still engaged. Its first release
     /// clears suppression without sending a trailing `PttEvent::Up`.
     ptt_suppressed: bool,
@@ -89,6 +106,7 @@ impl ShortcutTracker {
             shortcuts.meeting,
             shortcuts.paste_last,
         );
+        tracker.edit = shortcuts.edit.map(ChordTracker::new);
         tracker.escape = shortcuts.escape;
         tracker
     }
@@ -115,6 +133,8 @@ impl ShortcutTracker {
             ptt: ChordTracker::with_lock_suppression(ptt, swallow_locks),
             meeting: meeting.map(ChordTracker::new),
             paste_last: paste_tracker,
+            edit: None,
+            edit_open: false,
             paste_extends_ptt,
             paste_pending: false,
             swallowed_lock: None,
@@ -145,7 +165,7 @@ impl ShortcutTracker {
         injected: bool,
         mut physical: impl FnMut(PttKeyCode) -> bool,
         now: Instant,
-    ) -> [Option<ShortcutEvent>; 3] {
+    ) -> [Option<ShortcutEvent>; 4] {
         let mut ptt_event = self
             .ptt
             .on_event_verified(key, down, injected, &mut physical, now);
@@ -183,6 +203,7 @@ impl ShortcutTracker {
                 now,
             );
             if paste_edge == Some(PttEvent::Down)
+                && !self.edit_open
                 && (self.paste_extends_ptt || !self.ptt.is_engaged())
             {
                 self.paste_pending = true;
@@ -217,6 +238,28 @@ impl ShortcutTracker {
             }
         }
 
+        let mut edit_out = None;
+        if let Some(edit) = &mut self.edit {
+            let edge = edit.on_event_verified(key, down, injected, &mut physical, now);
+            if edge == Some(PttEvent::Down)
+                && !self.edit_open
+                && !self.paste_pending
+                && !self.ptt.is_engaged()
+            {
+                self.edit_open = true;
+                edit_out = Some(ShortcutEvent::Edit(PttEvent::Down));
+            } else if self.edit_open && edit.none_down() {
+                self.edit_open = false;
+                edit_out = Some(ShortcutEvent::Edit(PttEvent::Up));
+            }
+        }
+        // One recording at a time: push-to-talk engaged during an edit waits
+        // for its next hold.
+        if self.edit_open && ptt_event == Some(PttEvent::Down) {
+            ptt_event = None;
+            self.ptt_suppressed = true;
+        }
+
         // Drop trailing PTT release for a hold superseded by paste-last, and
         // clear suppression once PTT has disengaged so the next hold works.
         if self.ptt_suppressed && ptt_event == Some(PttEvent::Up) {
@@ -228,6 +271,7 @@ impl ShortcutTracker {
             ptt_event.map(ShortcutEvent::Dictation),
             (meeting == Some(PttEvent::Down)).then_some(ShortcutEvent::MeetingToggle),
             paste_fire,
+            edit_out,
         ]
     }
 
@@ -244,7 +288,7 @@ impl ShortcutTracker {
         remaining: &[(PttKeyCode, bool)],
         mut physical: impl FnMut(PttKeyCode) -> bool,
         now: Instant,
-    ) -> [Option<ShortcutEvent>; 3] {
+    ) -> [Option<ShortcutEvent>; 4] {
         self.on_event(
             key,
             down,
@@ -259,8 +303,9 @@ impl ShortcutTracker {
         )
     }
 
-    /// Heal releases for every tracker, but only an unsuppressed dictation
-    /// hold emits an outgoing release event. Never manufacture a meeting
+    /// Heal releases for every tracker, but only an unsuppressed dictation or
+    /// edit hold emits an outgoing release event; never both, since an open
+    /// edit suppresses dictation. Never manufacture a meeting
     /// toggle or a paste-last action from a watchdog poll.
     pub(crate) fn resync(
         &mut self,
@@ -296,33 +341,42 @@ impl ShortcutTracker {
                 self.swallowed_trigger = None;
             }
         }
-        ptt.map(ShortcutEvent::Dictation)
+        let mut edit_out = None;
+        if let Some(edit) = &mut self.edit {
+            if (self.edit_open || edit.is_engaged())
+                && edit.resync_held_members(&mut physical, now)
+                && self.edit_open
+            {
+                self.edit_open = false;
+                edit_out = Some(ShortcutEvent::Edit(PttEvent::UpMissed));
+            }
+        }
+        ptt.map(ShortcutEvent::Dictation).or(edit_out)
     }
 
     /// Drop any held keys when a tap is disabled or capture mode starts
-    /// (macOS): emits `Dictation(Up)` for an unsuppressed dictation hold,
+    /// (macOS): emits the `Up` of an unsuppressed dictation or edit hold,
     /// without firing `MeetingToggle` or `PasteLast`.
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn release_all(&mut self, now: Instant) -> Option<ShortcutEvent> {
         self.paste_pending = false;
-        let mut ptt_out = None;
+        let mut released = None;
         for key in crate::ALL_KEYS {
-            let [ptt, _, _] = self.on_event(key, false, false, |_| false, now);
-            if ptt.is_some() {
-                ptt_out = ptt;
-            }
+            let [ptt, _, _, edit] = self.on_event(key, false, false, |_| false, now);
+            released = ptt.or(edit).or(released);
         }
-        ptt_out
+        released
     }
 
     pub(crate) fn engaged(&self) -> bool {
         self.ptt.is_engaged()
             || self.meeting.as_ref().is_some_and(ChordTracker::is_engaged)
             || self.paste_pending
-            || self
-                .paste_last
-                .as_ref()
-                .is_some_and(ChordTracker::is_engaged)
+            || self.edit_open
+            || [&self.paste_last, &self.edit]
+                .into_iter()
+                .flatten()
+                .any(ChordTracker::is_engaged)
     }
 
     // Windows-only: the Linux hook cannot swallow a key without grabbing the
@@ -552,17 +606,14 @@ mod tests {
         for key in [K::LCtrl, K::F11] {
             assert_eq!(
                 t.on_event(key, true, true, |_| true, Instant::now()),
-                [None, None, None]
+                [None; 4]
             );
         }
         press(&mut t, K::LCtrl, true);
         // After held-evidence expires, a missed modifier release cannot turn
         // the meeting shortcut into a bare F11 key.
         let later = Instant::now() + crate::edges::HELD_EVIDENCE * 2;
-        assert_eq!(
-            t.on_event(K::F11, true, false, |_| false, later),
-            [None, None, None]
-        );
+        assert_eq!(t.on_event(K::F11, true, false, |_| false, later), [None; 4]);
         assert!(!t.engaged());
     }
 
@@ -692,7 +743,12 @@ mod tests {
             let held = |k| k == K::LCtrl;
             assert_eq!(
                 t.on_event(K::V, true, false, held, now),
-                [Some(ShortcutEvent::Dictation(PttEvent::Cancel)), None, None]
+                [
+                    Some(ShortcutEvent::Dictation(PttEvent::Cancel)),
+                    None,
+                    None,
+                    None
+                ]
             );
             assert_eq!(t.resync(held, now), None);
             assert!(press(&mut t, K::V, false).is_empty());
@@ -733,7 +789,7 @@ mod tests {
         press(&mut t, K::LCtrl, true);
         assert_eq!(
             t.on_event(K::V, true, false, |k| k == K::LCtrl, Instant::now()),
-            [None; 3]
+            [None; 4]
         );
         assert!(!t.swallow(K::V, true, false));
         assert_eq!(
@@ -793,6 +849,101 @@ mod tests {
             press(&mut t, K::LWin, true),
             [ShortcutEvent::Dictation(PttEvent::Down)]
         );
+    }
+
+    fn tracker_with_edit(ptt: &str, edit: &str) -> ShortcutTracker {
+        let mut shortcuts = Shortcuts::dictation(PttChord::parse(ptt).unwrap(), true);
+        shortcuts.edit = Some(PttChord::parse(edit).unwrap());
+        assert!(!shortcuts.conflict());
+        ShortcutTracker::watching(shortcuts)
+    }
+
+    const EDIT_DOWN: ShortcutEvent = ShortcutEvent::Edit(PttEvent::Down);
+    const EDIT_UP: ShortcutEvent = ShortcutEvent::Edit(PttEvent::Up);
+
+    #[test]
+    fn an_edit_ends_only_when_no_key_of_it_is_held() {
+        let mut t = tracker_with_edit("LCtrl+LWin", "LCtrl+F9");
+        assert!(press(&mut t, K::LCtrl, true).is_empty());
+        assert_eq!(press(&mut t, K::F9, true), [EDIT_DOWN]);
+        assert!(press(&mut t, K::F9, true).is_empty(), "auto-repeat");
+        // Ctrl is still down: a copy chord sent now would carry it.
+        assert!(press(&mut t, K::F9, false).is_empty());
+        assert!(t.engaged(), "the watchdog has to see Ctrl come up");
+        assert!(press(&mut t, K::F9, true).is_empty(), "still the same edit");
+        assert!(press(&mut t, K::LCtrl, false).is_empty());
+        assert_eq!(press(&mut t, K::F9, false), [EDIT_UP]);
+        assert!(!t.engaged());
+        // Keys that are not part of it neither start nor end one.
+        for key in [K::F9, K::A] {
+            assert!(press(&mut t, key, true).is_empty());
+            assert!(press(&mut t, key, false).is_empty());
+        }
+    }
+
+    #[test]
+    fn dictation_and_edit_holds_never_overlap() {
+        let mut t = tracker_with_edit("LCtrl+LWin", "LCtrl+F9");
+        press(&mut t, K::LCtrl, true);
+        assert_eq!(press(&mut t, K::F9, true), [EDIT_DOWN]);
+        assert!(press(&mut t, K::LWin, true).is_empty());
+        assert!(press(&mut t, K::LWin, false).is_empty());
+        assert!(press(&mut t, K::F9, false).is_empty());
+        assert_eq!(press(&mut t, K::LCtrl, false), [EDIT_UP]);
+
+        press(&mut t, K::LCtrl, true);
+        assert_eq!(
+            press(&mut t, K::LWin, true),
+            [ShortcutEvent::Dictation(PttEvent::Down)],
+            "the withheld hold must not cost the next one"
+        );
+        assert!(press(&mut t, K::F9, true).is_empty());
+        assert!(press(&mut t, K::F9, false).is_empty());
+        assert_eq!(
+            press(&mut t, K::LWin, false),
+            [ShortcutEvent::Dictation(PttEvent::Up)]
+        );
+        assert!(press(&mut t, K::LCtrl, false).is_empty());
+        assert!(!t.engaged());
+    }
+
+    #[test]
+    fn a_lost_edit_release_is_healed_and_never_invents_a_press() {
+        let mut t = tracker_with_edit("LCtrl+LWin", "LCtrl+F9");
+        press(&mut t, K::LCtrl, true);
+        assert_eq!(press(&mut t, K::F9, true), [EDIT_DOWN]);
+        let now = Instant::now();
+        assert_eq!(t.resync(|_| true, now), None);
+        assert_eq!(t.resync(|key| key == K::LCtrl, now), None, "Ctrl is held");
+        let missed = Some(ShortcutEvent::Edit(PttEvent::UpMissed));
+        assert_eq!(t.resync(|_| false, now), missed);
+        assert_eq!(t.resync(|_| true, now), None);
+        assert!(!t.engaged());
+
+        press(&mut t, K::LCtrl, true);
+        press(&mut t, K::F9, true);
+        assert_eq!(t.release_all(Instant::now()), Some(EDIT_UP));
+        assert!(!t.engaged());
+    }
+
+    #[test]
+    fn an_edit_chord_may_not_overlap_any_other() {
+        let mut shortcuts = Shortcuts::dictation(PttChord::parse("LCtrl+LWin").unwrap(), true);
+        shortcuts.meeting = PttChord::parse("LCtrl+F11").ok();
+        shortcuts.paste_last = PttChord::parse("LCtrl+LWin+V").ok();
+        for (edit, conflict) in [
+            ("LCtrl+F9", false),
+            ("LWin+LCtrl", true),
+            ("LCtrl+LWin+F9", true),
+            ("F11", true),
+            ("LCtrl+LShift+F11", true),
+        ] {
+            shortcuts.edit = PttChord::parse(edit).ok();
+            assert_eq!(shortcuts.conflict(), conflict, "{edit}");
+        }
+        shortcuts.paste_last = PttChord::parse("LAlt+F9").ok();
+        shortcuts.edit = PttChord::parse("F9").ok();
+        assert!(shortcuts.conflict());
     }
 
     #[test]

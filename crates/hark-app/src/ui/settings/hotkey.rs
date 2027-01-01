@@ -1,4 +1,5 @@
-//! The push-to-talk and paste-last shortcut controls. Lives beside
+//! The push-to-talk and paste-last shortcut controls, and the recording box
+//! and chord field every shortcut shares. Lives beside
 //! `capture.rs` (which owns the recording state) rather than in `form.rs`,
 //! because shortcut recording is a small interaction of its own rather than a
 //! row of fields.
@@ -16,7 +17,7 @@ fn default_ptt_key() -> String {
     hark_config::Hotkey::default().ptt_key
 }
 
-/// Push-to-talk and Paste-last-dictation shortcuts. Chords are *recorded*, not
+/// Push-to-talk, paste-last and edit shortcuts. Chords are *recorded*, not
 /// typed: clicking a field captures held keys through the same low-level hook
 /// the pipeline uses (egui's own input can't tell left from right modifiers or
 /// reliably see the Win key), and the combination is committed once every key
@@ -33,11 +34,15 @@ pub fn section(
     ui.separator();
     ui.add_space(theme::GAP);
     let paste_action = paste_last_section(ui, draft, capture, pipeline);
+    ui.add_space(theme::GAP);
+    ui.separator();
+    ui.add_space(theme::GAP);
+    let edit_action = super::edit_shortcut::section(ui, draft, capture, pipeline);
     // A frame that finishes a push-to-talk recording cannot also start another.
     if recording_ptt && capture.recording_target().is_none() {
         None
     } else {
-        ptt_action.or(paste_action)
+        ptt_action.or(paste_action).or(edit_action)
     }
 }
 
@@ -322,7 +327,7 @@ fn paste_last_section(
 /// The live prompt shown while the hook is capturing. Escape cancels, matching
 /// every other shortcut recorder; the button is there for anyone who does not
 /// know that.
-fn recording_box(
+pub(super) fn recording_box(
     ui: &mut Ui,
     capture: &mut HotkeyCapture,
     pipeline: &mut PipelineController,
@@ -386,7 +391,7 @@ fn recording_box(
 
 /// The current chord rendered as a clickable field. Looks like the read-only
 /// value it is, but senses clicks so the whole control is the record affordance.
-fn chord_display(ui: &mut Ui, shortcut: &str, weak: bool) -> egui::Response {
+pub(super) fn chord_display(ui: &mut Ui, shortcut: &str, weak: bool) -> egui::Response {
     let text = if weak {
         RichText::new(shortcut).weak()
     } else {

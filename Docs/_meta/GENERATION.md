@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Editing selected text by voice (0.79.0, 2026-12-31)
+
+- Reviewed over the suggested terms change: `crates/hark-inject/src/{clipboard,clipboard_arboard,keys,lib,selection,uinput_linux}.rs`, `crates/hark-hotkey/src/{capture,hook_linux,hook_win,shortcuts}.rs`, `crates/hark-hotkey/src/edges/chord.rs`, `crates/hark-config/src/{hotkey,lib}.rs`, `crates/hark-voice/src/{edit,json_list,lib}.rs`, `crates/hark-pipeline/src/{events,foreground,input,lib,plan,worker}.rs`, `crates/hark-pipeline/src/worker/{edit,hear}.rs` and `crates/hark-app/src/pipeline.rs` with its overlay, tray, footer, Home and shortcut settings.
+- Updated `OVERVIEW.md`, `GETTING_STARTED.md`, `GLOSSARY.md`, `core/ARCHITECTURE.md`, `core/CONFIGURATION.md`, `features/AUDIO_CAPTURE.md`, `features/DESKTOP_UI.md`, `features/TEXT_INJECTION.md` and `features/VOICE_CLEANUP.md`. Moved line citations with the source; those into code that left `worker.rs` now point at `worker/hear.rs`. The global baseline remains `784272c`.
+
 ## Suggested Spellbook terms (0.78.0, 2026-12-31)
 
 - Reviewed over the hands-free change: `crates/hark-store/src/{crypto,lib,suggestions}.rs`, migration 010 and its tests, `crates/hark-spellbook/src/{known,lib,route}.rs`, `crates/hark-voice/src/{json_list,lib,misheard,speaker_names}.rs`, `crates/hark-config/src/history.rs`, `crates/hark-pipeline/src/{lib,plan}.rs`, `crates/hark-pipeline/src/meeting/{finish,notes_refresh,speakers}.rs` and `crates/hark-app/src/{app,storage/{mod,suggestions},ui/{home,pages,settings/{onboarding,preferences},spellbook/*}}.rs`.

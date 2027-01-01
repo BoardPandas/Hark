@@ -36,6 +36,7 @@ built moves through a plan in `tasks/` like any other work, and this file links 
 | F-009 | Voice per app | Dictation | Complete (0.76.0) |
 | F-010 | Hands-free dictation | Dictation | Complete (0.77.0) |
 | F-011 | Suggested Spellbook terms | Spellbook | Complete (0.78.0) |
+| F-012 | Edit selected text by voice | Dictation | Complete (0.79.0) |
 
 ## Meetings
 
@@ -198,6 +199,15 @@ built moves through a plan in `tasks/` like any other work, and this file links 
 - **Idea:** Double-tap the shortcut to start, tap to stop, Esc to discard.
 - **Plan:** [long-dictation-means-holding-keys-plan.md](long-dictation-means-holding-keys-plan.md),
   spec in `intent/long-dictation-means-holding-keys/`.
+
+### F-012 Edit selected text by voice
+
+- **Status:** Complete (0.79.0)
+- **Raised by:** Claude, approved by Chaz, 2026-12-31
+- **Idea:** Select text in any app, hold a shortcut and say what to change. The new text replaces
+  the selection. Off until a shortcut is set.
+- **Plan:** [fixing-text-means-retyping-it-plan.md](fixing-text-means-retyping-it-plan.md),
+  spec in `intent/fixing-text-means-retyping-it/`.
 
 ### F-011 Suggested Spellbook terms
 
