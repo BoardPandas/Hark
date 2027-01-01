@@ -14,8 +14,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { devNull, tmpdir } from "node:os";
-import { gitFixtureEnv } from "./git-fixture-env.mjs";
+import { tmpdir } from "node:os";
+import { gitFixtureEnv, NULL_DEVICE } from "./git-fixture-env.mjs";
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "..", ".claude", "scripts", "post-push-cleanup.sh");
 const PUSH = "git push origin main";
@@ -107,7 +107,7 @@ describe("post-push-cleanup.sh (PostToolUse)", () => {
       GIT_CONFIG_GLOBAL: "user-config", GIT_CONFIG_NOSYSTEM: "0", GIT_ALLOW_PROTOCOL: "https",
       GIT_COMMON_DIR: "parent", GIT_OBJECT_DIRECTORY: "parent", GIT_TEMPLATE_DIR: "parent",
       GIT_CONFIG_PARAMETERS: "'commit.gpgsign=true'", git_dir: "lowercase", SKIP_CHANGELOG: "1",
-    }), { PATH: "fixture-bin", GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file" });
+    }), { PATH: "fixture-bin", GIT_CONFIG_GLOBAL: NULL_DEVICE, GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file" });
   });
 
   test("lists merged branches and clean worktrees, and leaves the rest alone", () => {
