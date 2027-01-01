@@ -34,6 +34,7 @@ built moves through a plan in `tasks/` like any other work, and this file links 
 | F-007 | Wizard level setting: Full Wizard, Half-Wizard, Non-Wizard | Whole app | Incomplete |
 | F-008 | Recovery key for encrypted history and recordings | Privacy | Complete (0.75.0) |
 | F-009 | Voice per app | Dictation | Complete (0.76.0) |
+| F-010 | Hands-free dictation | Dictation | Complete (0.77.0) |
 
 ## Meetings
 
@@ -188,3 +189,11 @@ built moves through a plan in `tasks/` like any other work, and this file links 
 - **Idea:** Use a different voice in each app, such as Casual in Slack and Professional in Outlook.
 - **Plan:** [one-voice-does-not-fit-every-app-plan.md](one-voice-does-not-fit-every-app-plan.md),
   spec in `intent/one-voice-does-not-fit-every-app/`.
+
+### F-010 Hands-free dictation
+
+- **Status:** Complete (0.77.0)
+- **Raised by:** Claude, approved by Chaz, 2026-12-31
+- **Idea:** Double-tap the shortcut to start, tap to stop, Esc to discard.
+- **Plan:** [long-dictation-means-holding-keys-plan.md](long-dictation-means-holding-keys-plan.md),
+  spec in `intent/long-dictation-means-holding-keys/`.

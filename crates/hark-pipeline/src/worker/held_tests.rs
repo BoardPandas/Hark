@@ -355,8 +355,13 @@ fn dismiss_and_retry_arrive_over_the_worker_input_channel() {
     rig.worker.set_held(Some(clip()));
     let control = rig.worker.control.clone();
     let (tx, raw) = mpsc::channel::<crate::DictationInput>();
-    let (routed, commands) =
-        crate::input::route(raw, rig.worker.consumer.reader(), control).unwrap();
+    let (routed, commands) = crate::input::route(
+        raw,
+        rig.worker.consumer.reader(),
+        crate::hands_free::HandsFree::new(false, 120),
+        control,
+    )
+    .unwrap();
     let events = rig.events;
     let thread = std::thread::spawn(move || run(rig.worker, routed));
     let receive = || {
@@ -389,8 +394,13 @@ fn a_dismissed_clip_cannot_be_retried() {
     }));
     let control = rig.worker.control.clone();
     let (tx, raw) = mpsc::channel::<crate::DictationInput>();
-    let (routed, commands) =
-        crate::input::route(raw, rig.worker.consumer.reader(), control.clone()).unwrap();
+    let (routed, commands) = crate::input::route(
+        raw,
+        rig.worker.consumer.reader(),
+        crate::hands_free::HandsFree::new(false, 120),
+        control.clone(),
+    )
+    .unwrap();
     let events = rig.events;
     let calls = rig.provider_calls.clone();
     let thread = std::thread::spawn(move || run(rig.worker, routed));

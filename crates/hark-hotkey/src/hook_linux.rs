@@ -37,7 +37,7 @@
 use crate::edges::{PttChord, PttEvent};
 use crate::evdev_nodes::{self, Nodes};
 use crate::keycode::{PttKeyCode, ALL_KEYS};
-use crate::shortcuts::{ShortcutEvent, ShortcutTracker};
+use crate::shortcuts::{ShortcutEvent, ShortcutTracker, Shortcuts};
 use crate::{AliveGuard, CaptureTap, HotkeyError, ListenerHandle};
 use evdev::{AttributeSetRef, Device, EventType, KeyCode};
 use std::io::{ErrorKind, PipeReader, PipeWriter, Write};
@@ -351,45 +351,30 @@ impl Mode {
 }
 
 pub(crate) fn spawn_listener(
-    chord: PttChord,
-    swallow_locks: bool,
+    shortcuts: Shortcuts,
     tx: Sender<PttEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(chord, swallow_locks, None, None, EventSink::Dictation(tx))
+    spawn_routed(shortcuts, EventSink::Dictation(tx))
 }
 
 pub(crate) fn spawn_shared_listener(
-    chord: PttChord,
-    swallow_locks: bool,
-    meeting: Option<PttChord>,
-    paste_last: Option<PttChord>,
+    shortcuts: Shortcuts,
     tx: Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(
-        chord,
-        swallow_locks,
-        meeting,
-        paste_last,
-        EventSink::Shared(tx),
-    )
+    spawn_routed(shortcuts, EventSink::Shared(tx))
 }
 
-fn observed_shortcuts(
-    chord: PttChord,
-    swallow_locks: bool,
-    meeting: Option<PttChord>,
-    paste_last: Option<PttChord>,
-) -> ShortcutTracker {
-    if swallow_locks {
+fn observed_shortcuts(mut shortcuts: Shortcuts) -> ShortcutTracker {
+    if shortcuts.swallow_locks {
         log::info!(
             "hark-hotkey: hotkey.swallow_lock_keys has no effect on Linux; the kernel \
              offers no way to suppress one key without grabbing the whole device"
         );
     }
-    for (label, chord) in [("push-to-talk", &chord)]
+    for (label, chord) in [("push-to-talk", &shortcuts.dictation)]
         .into_iter()
-        .chain(meeting.as_ref().map(|c| ("meeting", c)))
-        .chain(paste_last.as_ref().map(|c| ("paste-last", c)))
+        .chain(shortcuts.meeting.as_ref().map(|c| ("meeting", c)))
+        .chain(shortcuts.paste_last.as_ref().map(|c| ("paste-last", c)))
     {
         for key in unmappable(chord) {
             log::warn!(
@@ -399,27 +384,17 @@ fn observed_shortcuts(
         }
     }
     // Every lock press reaches the kernel, so the watchdog must check it too.
-    ShortcutTracker::new(chord, false, meeting, paste_last)
+    shortcuts.swallow_locks = false;
+    ShortcutTracker::watching(shortcuts)
 }
 
-fn spawn_routed(
-    chord: PttChord,
-    swallow_locks: bool,
-    meeting: Option<PttChord>,
-    paste_last: Option<PttChord>,
-    tx: EventSink,
-) -> Result<ListenerHandle, HotkeyError> {
+fn spawn_routed(shortcuts: Shortcuts, tx: EventSink) -> Result<ListenerHandle, HotkeyError> {
     let (capture_tx, capture_rx) = mpsc::channel();
     let shared: Arc<std::sync::OnceLock<Arc<CaptureTap>>> = Arc::new(std::sync::OnceLock::new());
     let mut handle = spawn_loop(
         "hark-hotkey",
         Mode::Shortcuts {
-            tracker: Box::new(observed_shortcuts(
-                chord,
-                swallow_locks,
-                meeting,
-                paste_last,
-            )),
+            tracker: Box::new(observed_shortcuts(shortcuts)),
             tx,
             tap: shared.clone(),
         },
@@ -547,6 +522,7 @@ fn run(
         // key-state query may already include their releases. Device borrows
         // also end before dispatch needs the kernel state of other members.
         let mut edges: Vec<(PttKeyCode, bool)> = Vec::new();
+        let mut escaped = false;
         // Skip index 0: that is the stop pipe, and the flag check above is the
         // only thing that reads it.
         read_ready(name, &mut nodes, &mut devices, &fds[1..], |device| {
@@ -560,13 +536,18 @@ fn run(
                     1 => true,
                     _ => continue,
                 };
-                if let Some(key) = evdev_to_key(KeyCode::new(event.code())) {
+                let code = KeyCode::new(event.code());
+                if let Some(key) = evdev_to_key(code) {
                     edges.push((key, down));
                 }
+                // Not a chord key. One poll's events are milliseconds apart,
+                // so acting on it after their edges changes nothing.
+                escaped |= down && code == KeyCode::KEY_ESC;
             }
             Ok(())
         });
-        if dispatch_batch(&mut mode, &edges, |key| physically_down(&devices, key)) {
+        let held = |key| physically_down(&devices, key);
+        if dispatch_batch(&mut mode, &edges, held) || (escaped && dispatch_escape(&mode, held)) {
             // Same contract as the Windows hook: no receiver, no reason to
             // keep reading keys for the rest of the session.
             log::warn!("{name}: listener receiver is gone; stopping");
@@ -647,6 +628,16 @@ fn dispatch_batch(
     };
     log::warn!("push-to-talk release never arrived; ending the recording");
     tx.disconnected_after(event)
+}
+
+/// Report Esc, if anyone asked for it. Returns true when the receiver is gone.
+fn dispatch_escape(mode: &Mode, held: impl FnMut(PttKeyCode) -> bool) -> bool {
+    match mode {
+        Mode::Shortcuts { tracker, tx, tap } if !tap.get().is_some_and(|t| t.armed()) => tracker
+            .on_escape(held)
+            .is_some_and(|event| tx.disconnected_after(event)),
+        _ => false,
+    }
 }
 
 fn key_is_down(state: &AttributeSetRef<KeyCode>, key: PttKeyCode) -> bool {
@@ -745,12 +736,13 @@ mod tests {
 
     fn mode(ptt: &str, meeting: Option<&str>, paste: Option<&str>, tx: EventSink) -> Mode {
         Mode::Shortcuts {
-            tracker: Box::new(observed_shortcuts(
-                PttChord::parse(ptt).unwrap(),
-                true,
-                meeting.map(|m| PttChord::parse(m).unwrap()),
-                paste.map(|p| PttChord::parse(p).unwrap()),
-            )),
+            tracker: Box::new(observed_shortcuts(Shortcuts {
+                dictation: PttChord::parse(ptt).unwrap(),
+                swallow_locks: true,
+                meeting: meeting.map(|m| PttChord::parse(m).unwrap()),
+                paste_last: paste.map(|p| PttChord::parse(p).unwrap()),
+                escape: true,
+            })),
             tx,
             tap: Arc::new(std::sync::OnceLock::new()),
         }
@@ -780,6 +772,24 @@ mod tests {
         );
         assert!(!mode.engaged());
         assert!(!dispatch_batch(&mut mode, &[], |_| false));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn escape_reaches_the_shared_listener_but_not_a_recorder() {
+        let (tx, rx) = mpsc::channel();
+        let shared = mode("LCtrl+F12", None, None, EventSink::Shared(tx));
+        assert!(!dispatch_escape(&shared, |_| false));
+        assert_eq!(rx.try_recv(), Ok(ShortcutEvent::Escape));
+        assert!(!dispatch_escape(&shared, |key| key == K::LCtrl));
+        assert!(rx.try_recv().is_err());
+
+        let Mode::Shortcuts { tap, .. } = &shared else {
+            unreachable!()
+        };
+        let (capture_tx, _capture_rx) = mpsc::channel();
+        assert!(tap.set(CaptureTap::standalone(capture_tx)).is_ok());
+        assert!(!dispatch_escape(&shared, |_| false));
         assert!(rx.try_recv().is_err());
     }
 

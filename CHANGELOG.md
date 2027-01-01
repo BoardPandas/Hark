@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.77.0] - 2026-12-31
+
+### Added
+
+- **Dictate without holding the keys.** Turn on **Double-tap to talk hands-free** under
+  Settings → Audio & shortcut, then double-tap your push-to-talk shortcut to start. Tap it once
+  more to stop and insert the text, or press Esc to throw the recording away. Holding the
+  shortcut works as before.
+- While you record hands-free, the pill, footer, Home and tray tooltip say how to stop. The
+  recording stops by itself at the limit set by `max_hold_s` (2 minutes unless you changed it).
+
 ## [0.76.0] - 2026-12-31
 
 ### Added

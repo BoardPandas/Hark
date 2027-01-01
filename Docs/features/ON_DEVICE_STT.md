@@ -37,7 +37,7 @@ and discards the cancelled dictation ([recovery_tests.rs:100-132](../../crates/h
 Only `primary` allows startup without a speech API key. If Hark cannot
 initialize the local plan, it reports an on-device error and keeps the failed
 clip in memory for retry. It never switches to cloud recognition
-([pipeline.rs:267-278](../../crates/hark-app/src/pipeline.rs#L267-L278),
+([pipeline.rs:272-283](../../crates/hark-app/src/pipeline.rs#L272-L283),
 [engines.rs:23-36](../../crates/hark-pipeline/src/worker/engines.rs#L23-L36),
 [recovery_tests.rs:134-177](../../crates/hark-pipeline/src/worker/recovery_tests.rs#L134-L177)).
 
@@ -159,7 +159,7 @@ load is next (`LocalPlan::needs_load_wait`). A preload that has already finished
 costs the dictation nothing, so the status bar never says "loading model" for
 it. When the wait is real, the event goes out before the worker blocks, so the
 app does not look frozen
-([events.rs:98-102](../../crates/hark-pipeline/src/events.rs#L98-L102),
+([events.rs:101-105](../../crates/hark-pipeline/src/events.rs#L101-L105),
 [worker/engines.rs:84-103](../../crates/hark-pipeline/src/worker/engines.rs#L84-L103),
 [local.rs:156-163](../../crates/hark-pipeline/src/local.rs#L156-L163)).
 

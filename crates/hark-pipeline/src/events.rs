@@ -93,6 +93,9 @@ impl FailStage {
 pub enum PipelineEvent {
     /// The chord went down; audio is being captured.
     Recording,
+    /// The recording in progress is hands-free: it goes on with the keys up
+    /// until the chord is tapped, Esc is pressed, or `max_hold_s` runs out.
+    HandsFree,
     /// The chord released; encode + STT request are in flight.
     Processing,
     /// The on-device model is being read into RAM. Emitted only when a
@@ -107,8 +110,9 @@ pub enum PipelineEvent {
     /// history row or inflating stats.
     PastedLast,
     /// An in-progress hold was cancelled because a longer shortcut sharing
-    /// push-to-talk's keys took over (e.g. `LCtrl+LWin+V`). Returns status and
-    /// overlay to idle silently.
+    /// push-to-talk's keys took over (e.g. `LCtrl+LWin+V`), or a hands-free
+    /// recording was discarded with Esc. Returns status and overlay to idle
+    /// silently.
     Cancelled,
     /// The dictation ended without injecting.
     Failed { stage: FailStage, detail: String },

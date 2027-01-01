@@ -450,6 +450,7 @@ fn updates_wait_for_unfinished_or_unrecovered_dictation() {
     assert!(controller.restart_blocker().is_none());
     for event in [
         PipelineEvent::Recording,
+        PipelineEvent::HandsFree,
         PipelineEvent::Processing,
         not_pasted(),
     ] {

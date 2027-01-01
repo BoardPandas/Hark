@@ -77,6 +77,7 @@
 - **Edge semantics live in `edges.rs` only** (pure, exhaustively tested):
   engage on last chord member down, disengage on first up, auto-repeat
   filtered, non-chord keys ignored.
+- **Esc is observed, never swallowed and never bindable.** It has no `PttKeyCode`; each hook reports it through `ShortcutTracker::on_escape`, only when `Shortcuts::escape` is set (hands-free dictation on), never while a recorder is armed and never with a modifier held. What it means is decided in `hark-pipeline/src/hands_free.rs`, which also owns every double-tap rule. Do not put timers or a latch in the hook.
 - **Platform seam:** `spawn_listener(chord, swallow_locks, tx)` retains the dictation-only entry point; the desktop app owns `spawn_shared_listener` to multiplex dictation and the optional meeting toggle through one native Windows or macOS hook.
   `hook_mac.rs` (CGEventTap) implements the same
   signature and feed the same `edges.rs` tracker; the tap thread owns its own

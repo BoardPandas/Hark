@@ -216,6 +216,12 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
         }
         let edge = match input {
             WorkerInput::Edge(edge) => edge,
+            WorkerInput::HandsFree => {
+                if matches!(state, PipelineState::Recording { .. }) {
+                    let _ = worker.events.send(PipelineEvent::HandsFree);
+                }
+                continue;
+            }
             WorkerInput::PasteLast => {
                 paste_last_requested(&mut worker, state, hark_inject::inject);
                 continue;
@@ -263,7 +269,7 @@ pub(crate) fn run(mut worker: Worker, rx: Receiver<WorkerInput>) {
             PttEvent::UpMissed => Event::PttUp { at_abs },
             PttEvent::Cancel => {
                 if matches!(state, PipelineState::Recording { .. }) {
-                    log::debug!("push-to-talk hold cancelled by superseding shortcut");
+                    log::debug!("recording cancelled by another shortcut or Esc");
                     let (next, _) = advance(state, Event::Aborted);
                     state = next;
                     worker.recording.store(false, Ordering::Relaxed);

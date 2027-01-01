@@ -1,5 +1,10 @@
 # Generation Metadata
 
+## Hands-free dictation (0.77.0, 2026-12-31)
+
+- Reviewed over the voice per app change: `crates/hark-hotkey/src/{hook_linux,hook_mac,hook_win,lib,shortcuts}.rs`, `crates/hark-config/src/hotkey.rs`, `crates/hark-pipeline/src/{events,hands_free,input,lib,worker}.rs` and `crates/hark-app/src/{app,pipeline}.rs` with its overlay, tray, footer, Home and shortcut settings.
+- Updated `OVERVIEW.md`, `GETTING_STARTED.md`, `GLOSSARY.md`, `core/ARCHITECTURE.md`, `core/CONFIGURATION.md`, `features/AUDIO_CAPTURE.md` and `features/DESKTOP_UI.md`. Moved line citations with the source. The global baseline remains `784272c`.
+
 ## Voice per app (0.76.0, 2026-12-31)
 
 - Reviewed over the recovery key change: `crates/hark-config/src/{lib,voice}.rs`, `crates/hark-pipeline/src/{foreground,lib,plan,tests,worker}.rs`, `crates/hark-pipeline/src/worker/{held,held_tests,prewarm_tests,record,recovery_tests,shape}.rs` and `crates/hark-app/src/ui/{footer.rs,settings/{app_voices,cleanup,form,mod,sections}.rs}`.

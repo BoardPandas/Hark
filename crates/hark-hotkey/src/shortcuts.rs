@@ -7,6 +7,8 @@
 //! - The paste-last chord arms on engage and emits `PasteLast` once EVERY key
 //!   of that chord has been released, so held modifiers (`LWin`, `LAlt`, ...)
 //!   cannot bleed into Hark's synthesized `Ctrl+V`.
+//! - Esc on its own is reported when asked for, so it can discard a hands-free
+//!   recording. It is never part of a chord and never swallowed.
 
 use crate::edges::{swallowable_paste_trigger, HELD_EVIDENCE};
 use crate::{ChordTracker, PttChord, PttEvent, PttKeyCode};
@@ -17,6 +19,45 @@ pub enum ShortcutEvent {
     Dictation(PttEvent),
     MeetingToggle,
     PasteLast,
+    /// Esc went down with no modifier held. Sent only when
+    /// [`Shortcuts::escape`] asks for it.
+    Escape,
+}
+
+/// What one native listener watches for.
+#[derive(Debug, Clone)]
+pub struct Shortcuts {
+    pub dictation: PttChord,
+    /// Suppress the Caps/Scroll Lock toggle when the lock key is part of the
+    /// dictation chord. Windows only; see [`crate::spawn_listener`].
+    pub swallow_locks: bool,
+    pub meeting: Option<PttChord>,
+    pub paste_last: Option<PttChord>,
+    /// Report Esc as [`ShortcutEvent::Escape`]. Off unless hands-free
+    /// dictation is on: nothing else has a use for the key.
+    pub escape: bool,
+}
+
+impl Shortcuts {
+    pub fn dictation(chord: PttChord, swallow_locks: bool) -> Self {
+        Self {
+            dictation: chord,
+            swallow_locks,
+            meeting: None,
+            paste_last: None,
+            escape: false,
+        }
+    }
+
+    /// Two chords that overlap cannot both be told apart. Paste-last may
+    /// extend the dictation chord, and then takes over from it.
+    pub(crate) fn conflict(&self) -> bool {
+        let meeting = self.meeting.as_ref();
+        let paste = self.paste_last.as_ref();
+        meeting.is_some_and(|m| self.dictation.conflicts_with(m))
+            || paste.is_some_and(|p| p.conflicts_as_paste_last(&self.dictation))
+            || meeting.zip(paste).is_some_and(|(m, p)| m.conflicts_with(p))
+    }
 }
 
 pub(crate) struct ShortcutTracker {
@@ -37,9 +78,21 @@ pub(crate) struct ShortcutTracker {
     /// Suppression implies push-to-talk is still engaged. Its first release
     /// clears suppression without sending a trailing `PttEvent::Up`.
     ptt_suppressed: bool,
+    escape: bool,
 }
 
 impl ShortcutTracker {
+    pub(crate) fn watching(shortcuts: Shortcuts) -> Self {
+        let mut tracker = Self::new(
+            shortcuts.dictation,
+            shortcuts.swallow_locks,
+            shortcuts.meeting,
+            shortcuts.paste_last,
+        );
+        tracker.escape = shortcuts.escape;
+        tracker
+    }
+
     pub(crate) fn new(
         ptt: PttChord,
         swallow_locks: bool,
@@ -67,7 +120,22 @@ impl ShortcutTracker {
             swallowed_lock: None,
             swallowed_trigger: None,
             ptt_suppressed: false,
+            escape: false,
         }
+    }
+
+    /// A physical Esc press. With a modifier held it belongs to the system or
+    /// the app (Ctrl+Shift+Esc is Task Manager) and says nothing to Hark. The
+    /// key state is read only when somebody asked for Esc.
+    pub(crate) fn on_escape(
+        &self,
+        mut physical: impl FnMut(PttKeyCode) -> bool,
+    ) -> Option<ShortcutEvent> {
+        (self.escape
+            && !crate::ALL_KEYS
+                .iter()
+                .any(|key| key.is_modifier() && physical(*key)))
+        .then_some(ShortcutEvent::Escape)
     }
 
     pub(crate) fn on_event(
@@ -311,6 +379,25 @@ mod tests {
                     .flatten()
             })
             .collect()
+    }
+
+    #[test]
+    fn escape_is_reported_alone_and_only_when_asked_for() {
+        let mut shortcuts = Shortcuts::dictation(PttChord::parse("LCtrl+F12").unwrap(), true);
+        let quiet = ShortcutTracker::watching(shortcuts.clone());
+        assert_eq!(quiet.on_escape(|_| panic!("no key state needed")), None);
+
+        shortcuts.escape = true;
+        let watching = ShortcutTracker::watching(shortcuts);
+        assert_eq!(watching.on_escape(|_| false), Some(ShortcutEvent::Escape));
+        // A held letter is someone typing; a held modifier is another shortcut.
+        assert_eq!(
+            watching.on_escape(|key| key == K::A),
+            Some(ShortcutEvent::Escape)
+        );
+        for modifier in [K::LCtrl, K::RShift, K::LAlt, K::RWin] {
+            assert_eq!(watching.on_escape(|key| key == modifier), None);
+        }
     }
 
     #[test]

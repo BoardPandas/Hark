@@ -37,7 +37,7 @@ pub enum TrayState {
 pub fn state(status: &PipelineStatus) -> TrayState {
     match status {
         PipelineStatus::Idle => TrayState::Idle,
-        PipelineStatus::Recording => TrayState::Recording,
+        PipelineStatus::Recording | PipelineStatus::HandsFree => TrayState::Recording,
         // Loading the model is work in flight, same as a request: the tray
         // shows the processing state rather than inventing a fourth icon.
         PipelineStatus::Processing | PipelineStatus::LoadingModel => TrayState::Processing,
@@ -59,6 +59,10 @@ pub fn tooltip(status: &PipelineStatus, chord: &str) -> String {
     let line = match status {
         PipelineStatus::Idle => format!("Hark: listening for {}", hark_hotkey::pretty_chord(chord)),
         PipelineStatus::Recording => "Hark: recording".to_string(),
+        PipelineStatus::HandsFree => format!(
+            "Hark: recording hands-free. Tap {} to stop",
+            hark_hotkey::pretty_chord(chord)
+        ),
         PipelineStatus::Processing => "Hark: processing".to_string(),
         PipelineStatus::LoadingModel => "Hark: loading the on-device model".to_string(),
         PipelineStatus::Errored { detail, .. } => {
@@ -200,6 +204,7 @@ mod tests {
         let cases = [
             (PipelineStatus::Idle, TrayState::Idle),
             (PipelineStatus::Recording, TrayState::Recording),
+            (PipelineStatus::HandsFree, TrayState::Recording),
             (PipelineStatus::Processing, TrayState::Processing),
             (
                 PipelineStatus::Errored {

@@ -5,7 +5,7 @@ use crate::mac_keycode::{from_code, modifier_down, to_code};
 use crate::shortcuts::ShortcutTracker;
 use crate::{
     AliveGuard, CaptureTap, HotkeyError, ListenerHandle, PttChord, PttEvent, PttKeyCode,
-    ShortcutEvent,
+    ShortcutEvent, Shortcuts,
 };
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +19,8 @@ const DISABLED_TIMEOUT: u32 = 0xffff_fffe;
 const DISABLED_USER: u32 = 0xffff_ffff;
 const KEYCODE: u32 = 9;
 const SOURCE_PID: u32 = 41;
+/// `kVK_Escape`. Not a chord key, so `mac_keycode` has no entry for it.
+const ESCAPE: i64 = 0x35;
 
 fn physically_down(key: PttKeyCode) -> bool {
     // HIDSystemState (1) avoids the private state of synthesized input.
@@ -91,6 +93,20 @@ impl State {
         }
     }
 
+    fn escape(&mut self) {
+        self.sync_capture();
+        if self.capturing {
+            return;
+        }
+        if let Some(event) = self
+            .tracker
+            .as_ref()
+            .and_then(|tracker| tracker.on_escape(physically_down))
+        {
+            self.disconnected |= !self.sink.send(event);
+        }
+    }
+
     fn watchdog(&mut self) {
         self.sync_capture();
         if let Some(tracker) = &mut self.tracker {
@@ -122,6 +138,9 @@ unsafe extern "C" fn callback(_proxy: Ref, kind: u32, event: Ref, info: Ref) -> 
         return event;
     }
     let code = unsafe { CGEventGetIntegerValueField(event, KEYCODE) };
+    if code == ESCAPE && kind == KEY_DOWN {
+        state.escape();
+    }
     if let Ok(code) = u16::try_from(code) {
         if let Some(key) = from_code(code) {
             let down = match kind {
@@ -146,45 +165,35 @@ fn validate_chord(chord: &PttChord) -> Result<(), HotkeyError> {
 }
 
 pub(crate) fn spawn_listener(
-    chord: PttChord,
-    swallow_locks: bool,
+    shortcuts: Shortcuts,
     tx: mpsc::Sender<PttEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(chord, swallow_locks, None, None, Sink::Dictation(tx))
+    spawn_routed(shortcuts, Sink::Dictation(tx))
 }
 
 pub(crate) fn spawn_shared_listener(
-    chord: PttChord,
-    swallow_locks: bool,
-    meeting: Option<PttChord>,
-    paste_last: Option<PttChord>,
+    shortcuts: Shortcuts,
     tx: mpsc::Sender<ShortcutEvent>,
 ) -> Result<ListenerHandle, HotkeyError> {
-    spawn_routed(chord, swallow_locks, meeting, paste_last, Sink::Shared(tx))
+    spawn_routed(shortcuts, Sink::Shared(tx))
 }
 
-fn spawn_routed(
-    chord: PttChord,
-    swallow_locks: bool,
-    meeting: Option<PttChord>,
-    paste_last: Option<PttChord>,
-    sink: Sink,
-) -> Result<ListenerHandle, HotkeyError> {
-    validate_chord(&chord)?;
-    if let Some(meeting) = &meeting {
-        validate_chord(meeting)?;
+fn spawn_routed(mut shortcuts: Shortcuts, sink: Sink) -> Result<ListenerHandle, HotkeyError> {
+    validate_chord(&shortcuts.dictation)?;
+    for chord in [&shortcuts.meeting, &shortcuts.paste_last]
+        .into_iter()
+        .flatten()
+    {
+        validate_chord(chord)?;
     }
-    if let Some(paste_last) = &paste_last {
-        validate_chord(paste_last)?;
-    }
-    if swallow_locks {
+    if std::mem::take(&mut shortcuts.swallow_locks) {
         log::debug!("macOS observes shortcuts without changing system lock-key behavior");
     }
     let alive = Arc::new(AtomicBool::new(true));
     let (capture_tx, capture_rx) = mpsc::channel();
     let tap = Arc::new(CaptureTap::new(capture_tx, alive.clone()));
     let mut handle = spawn_hook(
-        Some(ShortcutTracker::new(chord, false, meeting, paste_last)),
+        Some(ShortcutTracker::watching(shortcuts)),
         sink,
         Some(tap.clone()),
         alive,

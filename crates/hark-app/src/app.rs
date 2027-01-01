@@ -418,7 +418,10 @@ impl HarkApp {
         // A hidden overlay sleeps, so the pill's first frame of a dictation has
         // to be asked for from here. Harmless once it is up: it then drives its
         // own ~30 fps repaints.
-        if matches!(self.pipeline.status(), PipelineStatus::Recording) {
+        if matches!(
+            self.pipeline.status(),
+            PipelineStatus::Recording | PipelineStatus::HandsFree
+        ) {
             ctx.request_repaint_of(crate::overlay::viewport_id());
         }
     }

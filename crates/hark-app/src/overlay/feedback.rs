@@ -20,6 +20,8 @@ pub(super) enum State {
     NotPasted,
     /// Transcription failed and the audio is held for a retry from History.
     TranscriptionHeld,
+    /// Recording with the keys up; they stop it.
+    HandsFree,
 }
 
 impl State {
@@ -39,6 +41,7 @@ impl State {
             // transcribe. Try again from History."; the footer says it in full.
             Self::NotPasted => "Not pasted: History",
             Self::TranscriptionHeld => "Retry from History",
+            Self::HandsFree => "Tap keys to stop",
         }
     }
 
@@ -75,6 +78,7 @@ impl Feedback {
             // Not about the dictation on screen; the footer carries it.
             PipelineEvent::ShortcutIntercepted { .. } => return,
             PipelineEvent::Recording => State::Listening,
+            PipelineEvent::HandsFree => State::HandsFree,
             PipelineEvent::Processing => State::Processing,
             PipelineEvent::LoadingLocalModel => State::LoadingModel,
             PipelineEvent::Injected(_) | PipelineEvent::PastedLast => State::Inserted,
@@ -132,7 +136,13 @@ impl Feedback {
             return State::Hidden;
         }
         if recording {
-            return State::Listening;
+            // Every recording publishes `Listening` as it starts, so a hands-free
+            // one cannot lend its words to the next.
+            return if value as u8 == State::HandsFree as u8 {
+                State::HandsFree
+            } else {
+                State::Listening
+            };
         }
         let state = match value as u8 {
             2 => State::Processing,
@@ -183,6 +193,19 @@ mod tests {
         assert_eq!(feedback.state_at(false, 21), State::Hidden);
         feedback.publish_at(State::Processing, 22);
         assert_eq!(feedback.state_at(false, 60_000), State::Processing);
+    }
+
+    #[test]
+    fn a_hands_free_recording_says_how_to_stop_until_it_does() {
+        let feedback = Feedback::new();
+        feedback.publish(&PipelineEvent::Recording);
+        assert_eq!(feedback.state(true), State::Listening);
+        feedback.publish(&PipelineEvent::HandsFree);
+        assert_eq!(feedback.state(true), State::HandsFree);
+        assert!(State::HandsFree.label().contains("stop"));
+        assert_eq!(feedback.state(false), State::Hidden);
+        feedback.publish(&PipelineEvent::Recording);
+        assert_eq!(feedback.state(true), State::Listening);
     }
 
     #[test]

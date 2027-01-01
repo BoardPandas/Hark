@@ -1,10 +1,12 @@
 //! Observe hotkey edges while transcription blocks on another worker.
 //! Admission covers the entire hold and completion, including queued edges.
+use crate::hands_free::{HandsFree, Step};
 use crate::lifecycle::RunControl;
 use hark_audio::ring::Consumer;
 use hark_hotkey::PttEvent;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
+use std::time::Instant;
 
 /// Ordered inputs arriving from the hotkey listener for the dictation worker.
 /// Keeping push-to-talk edges and `PasteLast` on one FIFO channel guarantees
@@ -14,6 +16,8 @@ use std::sync::Arc;
 pub enum DictationInput {
     Ptt(PttEvent),
     PasteLast,
+    /// Esc, which discards a hands-free recording and is otherwise ignored.
+    Escape,
 }
 
 pub(crate) struct Edge {
@@ -27,6 +31,8 @@ pub(crate) struct Edge {
 /// select and the worker must wake for either.
 pub(crate) enum WorkerInput {
     Edge(Edge),
+    /// The recording in progress no longer needs its keys held.
+    HandsFree,
     /// Re-inject the last dictated transcript (honoured only while idle).
     PasteLast,
     /// Forget any cached last dictation text (e.g. after clearing History).
@@ -69,6 +75,35 @@ impl Admission {
         accepted.then_some(Edge { event, at_abs })
     }
 
+    /// Esc, unlike a superseding shortcut, has no key-up of its own to fire on.
+    fn discard(&mut self, at_abs: u64) -> Option<Edge> {
+        (self.held.take() == Some(true)).then_some(Edge {
+            event: PttEvent::Cancel,
+            at_abs,
+        })
+    }
+
+    fn apply(
+        &mut self,
+        step: Step,
+        at_abs: u64,
+        hands_free: &mut HandsFree,
+        run: &RunControl,
+    ) -> Option<WorkerInput> {
+        match step {
+            Step::Nothing => None,
+            Step::Latched => Some(WorkerInput::HandsFree),
+            Step::Discard => self.discard(at_abs).map(WorkerInput::Edge),
+            Step::Edge(event, at_abs) => {
+                let admitted = self.observe(event, at_abs, run);
+                if admitted.is_none() {
+                    hands_free.refused();
+                }
+                admitted.map(WorkerInput::Edge)
+            }
+        }
+    }
+
     fn paste_last(&mut self, run: &RunControl) -> Option<WorkerInput> {
         // The worker is blocked during transcription. If we queue a busy
         // shortcut it will look idle on receipt and paste the result twice.
@@ -86,6 +121,7 @@ impl Admission {
 pub(crate) fn route(
     input: Receiver<DictationInput>,
     clock: Consumer,
+    mut hands_free: HandsFree,
     run: Arc<RunControl>,
 ) -> std::io::Result<(Receiver<WorkerInput>, Sender<WorkerInput>)> {
     let (tx, rx) = mpsc::channel();
@@ -94,20 +130,37 @@ pub(crate) fn route(
         .name("hark-dictation-input".into())
         .spawn(move || {
             let mut admission = Admission::default();
-            for item in input {
-                if run.is_cancelled() {
+            loop {
+                let item = match hands_free.deadline() {
+                    None => input.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    Some(due) => input.recv_timeout(due.saturating_duration_since(Instant::now())),
+                };
+                if run.is_cancelled() || item == Err(RecvTimeoutError::Disconnected) {
                     break;
                 }
+                let (at_abs, now) = (clock.total_written(), Instant::now());
+                // A release that came due goes first: the press that follows
+                // it belongs to the next dictation.
+                let due = hands_free.expire(at_abs, now);
+                let due = admission.apply(due, at_abs, &mut hands_free, &run);
                 let out = match item {
-                    DictationInput::Ptt(event) => admission
-                        .observe(event, clock.total_written(), &run)
-                        .map(WorkerInput::Edge),
-                    DictationInput::PasteLast => admission.paste_last(&run),
-                };
-                if let Some(msg) = out {
-                    if tx.send(msg).is_err() {
-                        break;
+                    Ok(DictationInput::Ptt(event)) => {
+                        let step = hands_free.on_event(event, at_abs, now);
+                        admission.apply(step, at_abs, &mut hands_free, &run)
                     }
+                    Ok(DictationInput::Escape) => {
+                        let step = hands_free.on_escape();
+                        admission.apply(step, at_abs, &mut hands_free, &run)
+                    }
+                    Ok(DictationInput::PasteLast) => admission.paste_last(&run),
+                    Err(_) => None,
+                };
+                if due
+                    .into_iter()
+                    .chain(out)
+                    .any(|message| tx.send(message).is_err())
+                {
+                    break;
                 }
             }
         })?;
@@ -194,7 +247,8 @@ mod tests {
         let (_, consumer) = hark_audio::ring::ring(1_000);
         let run = Arc::new(RunControl::default());
         let (tx, input) = mpsc::channel();
-        let (output, commands) = route(input, consumer, run.clone()).unwrap();
+        let (output, commands) =
+            route(input, consumer, HandsFree::new(false, 120), run.clone()).unwrap();
         let barrier = DictationInput::Ptt(PttEvent::Intercepted(hark_hotkey::PttKeyCode::LCtrl));
         for event in [PttEvent::Down, PttEvent::Up] {
             tx.send(DictationInput::Ptt(event)).unwrap();
@@ -226,7 +280,8 @@ mod tests {
         let (producer, consumer) = hark_audio::ring::ring(1_000);
         let run = Arc::new(RunControl::default());
         let (tx, input) = mpsc::channel();
-        let (output, commands) = route(input, consumer, run.clone()).unwrap();
+        let (output, commands) =
+            route(input, consumer, HandsFree::new(false, 120), run.clone()).unwrap();
         let edge = |input: WorkerInput| match input {
             WorkerInput::Edge(edge) => edge,
             _ => panic!("expected an edge"),
@@ -263,6 +318,81 @@ mod tests {
         assert!(matches!(output.recv().unwrap(), WorkerInput::RetryHeld));
         drop(tx);
         drop(commands);
+        assert!(output.recv().is_err());
+    }
+
+    fn hands_free_route() -> (
+        hark_audio::ring::Producer,
+        Sender<DictationInput>,
+        Receiver<WorkerInput>,
+        Arc<RunControl>,
+    ) {
+        let (producer, consumer) = hark_audio::ring::ring(1_000);
+        let run = Arc::new(RunControl::default());
+        let (tx, input) = mpsc::channel();
+        let (output, _) = route(input, consumer, HandsFree::new(true, 120), run.clone()).unwrap();
+        (producer, tx, output, run)
+    }
+
+    fn tap(tx: &Sender<DictationInput>) {
+        tx.send(DictationInput::Ptt(PttEvent::Down)).unwrap();
+        tx.send(DictationInput::Ptt(PttEvent::Up)).unwrap();
+    }
+
+    #[test]
+    fn a_double_tap_is_one_cycle_that_a_third_tap_ends() {
+        let (producer, tx, output, run) = hands_free_route();
+        tap(&tx);
+        tap(&tx);
+        assert!(matches!(output.recv(), Ok(WorkerInput::Edge(e)) if e.event == PttEvent::Down));
+        assert!(matches!(output.recv(), Ok(WorkerInput::HandsFree)));
+        assert!(run.has_active_cycle());
+        // Paste-last has nothing to paste over a recording in progress.
+        tx.send(DictationInput::PasteLast).unwrap();
+        producer.push(&[0.2; 500]);
+        tap(&tx);
+        assert!(
+            matches!(output.recv(), Ok(WorkerInput::Edge(e)) if e.event == PttEvent::Up && e.at_abs == 500)
+        );
+        drop(tx);
+        assert!(output.recv().is_err(), "nothing else reached the worker");
+    }
+
+    #[test]
+    fn escape_cancels_a_hands_free_recording_and_the_next_press_starts_afresh() {
+        let (_producer, tx, output, run) = hands_free_route();
+        tx.send(DictationInput::Escape).unwrap();
+        tap(&tx);
+        tap(&tx);
+        tx.send(DictationInput::Escape).unwrap();
+        tx.send(DictationInput::Escape).unwrap();
+        assert!(matches!(output.recv(), Ok(WorkerInput::Edge(e)) if e.event == PttEvent::Down));
+        assert!(matches!(output.recv(), Ok(WorkerInput::HandsFree)));
+        assert!(matches!(output.recv(), Ok(WorkerInput::Edge(e)) if e.event == PttEvent::Cancel));
+        run.finish_cycle();
+        tx.send(DictationInput::Ptt(PttEvent::Down)).unwrap();
+        assert!(matches!(output.recv(), Ok(WorkerInput::Edge(e)) if e.event == PttEvent::Down));
+    }
+
+    #[test]
+    fn a_lone_tap_is_released_without_another_key_press() {
+        let (_producer, tx, output, _run) = hands_free_route();
+        tap(&tx);
+        assert!(matches!(output.recv(), Ok(WorkerInput::Edge(e)) if e.event == PttEvent::Down));
+        // Only the router's own timer can deliver this.
+        assert!(matches!(output.recv(), Ok(WorkerInput::Edge(e)) if e.event == PttEvent::Up));
+        drop(tx);
+        assert!(output.recv().is_err());
+    }
+
+    #[test]
+    fn a_double_tap_while_busy_starts_nothing() {
+        let (_producer, tx, output, run) = hands_free_route();
+        assert!(run.start_cycle());
+        tap(&tx);
+        tap(&tx);
+        tx.send(DictationInput::Escape).unwrap();
+        drop(tx);
         assert!(output.recv().is_err());
     }
 }

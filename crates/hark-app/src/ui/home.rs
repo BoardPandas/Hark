@@ -68,7 +68,12 @@ impl HomePage {
                         ui.add_space(theme::SECTION_GAP);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(hark_hotkey::pretty_chord(&settings.hotkey.ptt_key)).monospace().strong());
-                            ui.label(RichText::new("Hold to talk · release to insert").small().weak());
+                            let hint = if settings.hotkey.hands_free {
+                                "Hold to talk, or double-tap to talk hands-free"
+                            } else {
+                                "Hold to talk · release to insert"
+                            };
+                            ui.label(RichText::new(hint).small().weak());
                             if ui.button("Edit shortcut").clicked() {
                                 target = Some(Page::Settings);
                             }
@@ -190,6 +195,11 @@ fn status_line(ui: &mut Ui, status: &PipelineStatus) {
     let (icon, color, text) = match status {
         PipelineStatus::Idle => (theme::icons::CHECK, theme::success(v), "Ready to dictate"),
         PipelineStatus::Recording => (theme::icons::MICROPHONE, theme::accent(v), "Listening…"),
+        PipelineStatus::HandsFree => (
+            theme::icons::MICROPHONE,
+            theme::accent(v),
+            "Listening… Tap your shortcut to stop, or press Esc to discard",
+        ),
         PipelineStatus::Processing => (
             theme::icons::CIRCLE_NOTCH,
             theme::accent(v),

@@ -10,6 +10,7 @@
 
 mod events;
 mod foreground;
+mod hands_free;
 mod input;
 mod lifecycle;
 mod local;
@@ -32,6 +33,7 @@ pub use retry::should_retry;
 pub use route::{batch_stt_route, meeting_chunk_config, provider_config, stt_route};
 pub use state::{advance, Action, Event, PipelineState};
 
+use hands_free::HandsFree;
 use hark_config::Settings;
 use hark_stt::SttError;
 use plan::{
@@ -319,10 +321,13 @@ fn run_inner(
                 .map_err(|e| PipelineError::Config(e.to_string()))?;
             let (shortcut_tx, shortcut_rx) = mpsc::channel();
             let listener = hark_hotkey::spawn_shared_listener(
-                chord,
-                settings.hotkey.swallow_lock_keys,
-                None,
-                paste_last,
+                hark_hotkey::Shortcuts {
+                    dictation: chord,
+                    swallow_locks: settings.hotkey.swallow_lock_keys,
+                    meeting: None,
+                    paste_last,
+                    escape: settings.hotkey.hands_free,
+                },
                 shortcut_tx,
             )?;
             let (dict_tx, dict_rx) = mpsc::channel();
@@ -333,6 +338,7 @@ fn run_inner(
                         let mapped = match ev {
                             hark_hotkey::ShortcutEvent::Dictation(e) => DictationInput::Ptt(e),
                             hark_hotkey::ShortcutEvent::PasteLast => DictationInput::PasteLast,
+                            hark_hotkey::ShortcutEvent::Escape => DictationInput::Escape,
                             hark_hotkey::ShortcutEvent::MeetingToggle => continue,
                         };
                         if dict_tx.send(mapped).is_err() {
@@ -349,8 +355,10 @@ fn run_inner(
     let control = Arc::new(lifecycle::RunControl::default());
     let last_text = lifecycle::LastText::default();
     last_text.set(initial_last_text.filter(|t| !t.is_empty()));
-    let (ptt_rx, commands) = input::route(ptt_rx, consumer.reader(), control.clone())
-        .map_err(|e| PipelineError::Config(format!("cannot start dictation input: {e}")))?;
+    let hands_free = HandsFree::new(settings.hotkey.hands_free, window.max_hold_s);
+    let (ptt_rx, commands) =
+        input::route(ptt_rx, consumer.reader(), hands_free, control.clone())
+            .map_err(|e| PipelineError::Config(format!("cannot start dictation input: {e}")))?;
     let w = worker::Worker {
         consumer,
         sample_rate,

@@ -11,6 +11,10 @@ pub struct Hotkey {
     /// exists because none of the suppression can be verified without real
     /// Windows hardware — a config line beats waiting for a build.
     pub swallow_lock_keys: bool,
+    /// Double-tap the chord to record with the keys up; tap it again to stop,
+    /// Esc to discard. Holding still works as before. Off by default because
+    /// a tap too short to be speech then waits for a possible second one.
+    pub hands_free: bool,
     /// Optional shortcut to re-paste the last dictated transcript without
     /// overwriting the user's clipboard.
     ///
@@ -48,6 +52,7 @@ impl Default for Hotkey {
         Hotkey {
             ptt_key: "LCtrl+LWin".to_string(),
             swallow_lock_keys: true,
+            hands_free: false,
             paste_last_key: None,
         }
     }
@@ -62,6 +67,16 @@ mod tests {
         let err = Settings::from_toml("[hotkey]\nptt_key = \"  \"")
             .expect_err("blank chord must be rejected");
         assert!(matches!(err, ConfigError::Invalid(_)));
+    }
+
+    #[test]
+    fn hands_free_is_opt_in_and_round_trips() {
+        assert!(!Settings::from_toml("").unwrap().hotkey.hands_free);
+        let on = Settings::from_toml("[hotkey]\nhands_free = true").unwrap();
+        assert!(on.hotkey.hands_free);
+        assert_eq!(on.hotkey.ptt_key, Hotkey::default().ptt_key);
+        let reloaded = Settings::from_toml(&on.to_toml().unwrap()).unwrap();
+        assert!(reloaded.hotkey.hands_free);
     }
 
     #[test]
