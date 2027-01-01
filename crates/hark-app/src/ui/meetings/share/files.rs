@@ -13,7 +13,7 @@ pub(super) fn meeting_dir(id: &str) -> Option<PathBuf> {
 /// Linux tries `zenity`, then `kdialog` if zenity is absent. This supports
 /// desktops with only kdialog and no working portal. Missing both helpers
 /// counts as cancellation.
-pub(super) fn ask_path(file_name: &str, filter: &str, ext: &str) -> Option<PathBuf> {
+pub(in crate::ui) fn ask_path(file_name: &str, filter: &str, ext: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         let dialog = rfd::FileDialog::new()
@@ -169,6 +169,23 @@ pub(super) fn check_export_path(path: &Path) -> std::io::Result<()> {
 /// Encode fully before this boundary; failed writes leave an existing export
 /// untouched. The unique temporary file is ours alone, never a user's .tmp.
 pub(super) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_with(path, bytes, &mut std::fs::OpenOptions::new())
+}
+
+/// As [`write_file`], readable only by this user where the OS has file modes.
+/// On Windows the file takes its folder's permissions.
+pub(crate) fn write_private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    write_with(path, bytes, &mut options)
+}
+
+fn write_with(
+    path: &Path,
+    bytes: &[u8],
+    options: &mut std::fs::OpenOptions,
+) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -180,10 +197,7 @@ pub(super) fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let tmp = path.with_file_name(name);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?;
+    let mut file = options.write(true).create_new(true).open(&tmp)?;
     let result = (|| {
         file.write_all(bytes)?;
         file.sync_all()?;

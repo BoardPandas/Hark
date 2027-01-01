@@ -108,6 +108,28 @@ fn read_meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     .optional()
 }
 
+/// The key-check value of an encrypted database, or `None` for one that was
+/// never encrypted (including schemas older than `store_meta`).
+pub(crate) fn sentinel(conn: &Connection) -> Result<Option<String>, StoreError> {
+    let has_meta: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_meta')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_meta || read_meta(conn, META_ENCRYPTION_VERSION)?.is_none() {
+        return Ok(None);
+    }
+    read_meta(conn, META_KEY_VERIFY)?
+        .map(Some)
+        .ok_or(StoreError::Crypto(hark_crypto::CryptoError::InvalidFormat(
+            "missing store key verification sentinel",
+        )))
+}
+
+pub(crate) fn opens(ring: &KeyRing, sentinel: &str) -> Result<bool, StoreError> {
+    Ok(ring.decrypt_str(sentinel, AAD_META_VERIFY)?.0 == KEY_CHECK_SENTINEL)
+}
+
 /// Reject an unkeyed `Store::open` on a database that has already been
 /// encrypted at rest.
 pub(crate) fn ensure_unencrypted_open_allowed(conn: &Connection) -> Result<(), StoreError> {

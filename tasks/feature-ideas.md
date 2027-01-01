@@ -32,6 +32,7 @@ built moves through a plan in `tasks/` like any other work, and this file links 
 | F-005 | Font toggle: wizard pen or modern app font | Look and feel | Complete (0.67.0) |
 | F-006 | "Book" view for the Spellbook and Invocations | Spellbook | Complete (0.67.0) |
 | F-007 | Wizard level setting: Full Wizard, Half-Wizard, Non-Wizard | Whole app | Incomplete |
+| F-008 | Recovery key for encrypted history and recordings | Privacy | Complete (0.75.0) |
 
 ## Meetings
 
@@ -165,3 +166,14 @@ built moves through a plan in `tasks/` like any other work, and this file links 
   - Only the words on screen change. Settings files and storage keep their current names, so
     switching levels never loses data.
   - Non-Wizard needs a Grid view, which does not exist yet.
+
+## Privacy
+
+### F-008 Recovery key for encrypted history and recordings
+
+- **Status:** Complete (0.75.0)
+- **Raised by:** Claude, approved by Chaz, 2026-12-31
+- **Idea:** The key that encrypts history and recordings exists only on one computer. Let people
+  save a copy and use it after a reset or on a new computer.
+- **Plan:** [a-computer-reset-loses-all-history-plan.md](a-computer-reset-loses-all-history-plan.md),
+  spec in `intent/a-computer-reset-loses-all-history/`.

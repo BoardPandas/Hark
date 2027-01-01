@@ -249,7 +249,11 @@ pub(super) fn deepgram_pass(
 fn key_failure(error: hark_keychain::KeyError) -> Failure {
     use hark_keychain::KeyError;
     match error {
-        KeyError::Backend { .. } => Failure::Keychain,
+        // The storage errors never come from a provider key lookup; if one did,
+        // the keychain is the thing to look at, not a missing provider key.
+        KeyError::Backend { .. } | KeyError::StorageKeyMissing | KeyError::StorageKeyOverridden => {
+            Failure::Keychain
+        }
         KeyError::Missing { .. } | KeyError::EmptyKey { .. } => Failure::NoKey,
     }
 }

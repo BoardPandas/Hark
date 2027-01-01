@@ -78,6 +78,15 @@ pub enum KeyError {
 
     #[error("refusing to store an empty API key for \"{account}\"")]
     EmptyKey { account: String },
+
+    #[error("the key for Hark's encrypted storage is missing from the OS keychain")]
+    StorageKeyMissing,
+
+    #[error(
+        "{STORAGE_KEY_ENV_OVERRIDE} is set and overrides the stored key. Remove it, \
+         then restore the recovery key"
+    )]
+    StorageKeyOverridden,
 }
 
 /// Non-destructive presence check result for a stored key. Carries backend
@@ -306,19 +315,66 @@ fn read_keyring(account: &str) -> Result<Option<String>, String> {
 /// Fails closed on any keychain backend or decoding error — never falls back
 /// to plaintext and never overwrites a corrupt stored key.
 pub fn resolve_or_create_storage_keys() -> Result<hark_crypto::StorageKeys, KeyError> {
-    let env = std::env::var(STORAGE_KEY_ENV_OVERRIDE).ok();
-    let legacy_env = std::env::var(STORAGE_LEGACY_KEYS_ENV).ok();
-    let primary = resolve_storage_master_with(
-        env,
+    bundle(resolve_storage_master_with(
+        std::env::var(STORAGE_KEY_ENV_OVERRIDE).ok(),
         || read_keyring(STORAGE_KEY_ACCOUNT),
         |encoded| store_secret(STORAGE_KEY_ACCOUNT, encoded),
-        hark_crypto::MasterKey::generate,
-    )?;
-    let legacy = parse_legacy_master_keys(legacy_env.as_deref())?;
-    hark_crypto::StorageKeys::from_master(&primary, &legacy).map_err(|e| KeyError::Backend {
+        || hark_crypto::MasterKey::generate().map_err(storage_backend),
+    )?)
+}
+
+/// Resolve the storage keys for data that is already encrypted. A new key
+/// could never open it, so a missing one is [`KeyError::StorageKeyMissing`]
+/// and nothing is written to the keychain.
+pub fn resolve_existing_storage_keys() -> Result<hark_crypto::StorageKeys, KeyError> {
+    bundle(storage_master_key()?)
+}
+
+/// The key that protects local storage, for the recovery key the user saves.
+/// Never creates one.
+pub fn storage_master_key() -> Result<hark_crypto::MasterKey, KeyError> {
+    resolve_storage_master_with(
+        std::env::var(STORAGE_KEY_ENV_OVERRIDE).ok(),
+        || read_keyring(STORAGE_KEY_ACCOUNT),
+        |_| Err(KeyError::StorageKeyMissing),
+        || Err(KeyError::StorageKeyMissing),
+    )
+}
+
+/// Replace the stored storage key with one the user restored. The caller has
+/// already proven that `key` opens the database; the key it replaces cannot.
+pub fn restore_storage_master_key(key: &hark_crypto::MasterKey) -> Result<(), KeyError> {
+    restore_with(
+        std::env::var(STORAGE_KEY_ENV_OVERRIDE).ok(),
+        key,
+        |encoded| store_secret(STORAGE_KEY_ACCOUNT, encoded),
+    )
+}
+
+fn restore_with(
+    env: Option<String>,
+    key: &hark_crypto::MasterKey,
+    write: impl FnOnce(&str) -> Result<(), KeyError>,
+) -> Result<(), KeyError> {
+    // The override would still win at the next launch, so the restore would
+    // look done and the history would stay locked.
+    if env.is_some_and(|v| !v.trim().is_empty()) {
+        return Err(KeyError::StorageKeyOverridden);
+    }
+    write(&key.to_base64())
+}
+
+fn storage_backend(e: hark_crypto::CryptoError) -> KeyError {
+    KeyError::Backend {
         account: STORAGE_KEY_ACCOUNT.to_string(),
         detail: e.to_string(),
-    })
+    }
+}
+
+fn bundle(primary: hark_crypto::MasterKey) -> Result<hark_crypto::StorageKeys, KeyError> {
+    let legacy_env = std::env::var(STORAGE_LEGACY_KEYS_ENV).ok();
+    let legacy = parse_legacy_master_keys(legacy_env.as_deref())?;
+    hark_crypto::StorageKeys::from_master(&primary, &legacy).map_err(storage_backend)
 }
 
 /// Pure storage-key resolution logic, unit-testable without process env or a
@@ -327,7 +383,7 @@ fn resolve_storage_master_with(
     env: Option<String>,
     read: impl FnOnce() -> Result<Option<String>, String>,
     write: impl FnOnce(&str) -> Result<(), KeyError>,
-    generate: impl FnOnce() -> Result<hark_crypto::MasterKey, hark_crypto::CryptoError>,
+    generate: impl FnOnce() -> Result<hark_crypto::MasterKey, KeyError>,
 ) -> Result<hark_crypto::MasterKey, KeyError> {
     let backend = |detail: String| KeyError::Backend {
         account: STORAGE_KEY_ACCOUNT.to_string(),
@@ -349,7 +405,7 @@ fn resolve_storage_master_with(
             })
         }
         Ok(_) => {
-            let fresh = generate().map_err(|e| backend(e.to_string()))?;
+            let fresh = generate()?;
             let encoded = fresh.to_base64();
             write(&encoded)?;
             Ok(fresh)
@@ -750,7 +806,7 @@ mod tests {
                 stored = Some(encoded.to_string());
                 Ok(())
             },
-            hark_crypto::MasterKey::generate,
+            || hark_crypto::MasterKey::generate().map_err(storage_backend),
         )
         .unwrap();
         let persisted = stored.expect("fresh key must be stored");
@@ -765,6 +821,39 @@ mod tests {
             *key.derive_subkey(b"s", b"i").unwrap(),
             *reloaded.derive_subkey(b"s", b"i").unwrap()
         );
+    }
+
+    #[test]
+    fn a_missing_key_for_encrypted_data_is_reported_and_never_replaced() {
+        for stored in [None, Some("  ".to_string())] {
+            let err = resolve_storage_master_with(
+                None,
+                || Ok(stored),
+                |_| panic!("a new key must not be stored over locked data"),
+                || Err(KeyError::StorageKeyMissing),
+            )
+            .err()
+            .expect("missing key");
+            assert!(matches!(err, KeyError::StorageKeyMissing));
+        }
+    }
+
+    #[test]
+    fn restoring_stores_the_key_unless_the_environment_overrides_it() {
+        let key = hark_crypto::MasterKey::generate().unwrap();
+        let mut stored = None;
+        restore_with(Some(" ".into()), &key, |encoded| {
+            stored = Some(encoded.to_string());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(stored.as_deref(), Some(key.to_base64().as_str()));
+        let err = restore_with(Some(SENTINEL.into()), &key, |_| {
+            panic!("an overridden key must not be replaced")
+        })
+        .unwrap_err();
+        assert!(matches!(err, KeyError::StorageKeyOverridden));
+        assert!(!err.to_string().contains(SENTINEL));
     }
 
     #[test]

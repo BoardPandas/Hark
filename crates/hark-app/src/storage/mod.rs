@@ -10,6 +10,7 @@
 //! Meeting writes (`meetings.rs`) run here too, including the audio storage
 //! cap, so database rows and meeting folders change on one thread.
 
+pub mod access;
 mod commits;
 #[cfg(test)]
 pub(crate) mod insights_tests;

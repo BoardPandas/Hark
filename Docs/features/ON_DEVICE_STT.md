@@ -37,7 +37,7 @@ and discards the cancelled dictation ([recovery_tests.rs:100-132](../../crates/h
 Only `primary` allows startup without a speech API key. If Hark cannot
 initialize the local plan, it reports an on-device error and keeps the failed
 clip in memory for retry. It never switches to cloud recognition
-([pipeline.rs:259-270](../../crates/hark-app/src/pipeline.rs#L259-L270),
+([pipeline.rs:267-278](../../crates/hark-app/src/pipeline.rs#L267-L278),
 [engines.rs:23-36](../../crates/hark-pipeline/src/worker/engines.rs#L23-L36),
 [recovery_tests.rs:134-177](../../crates/hark-pipeline/src/worker/recovery_tests.rs#L134-L177)).
 
@@ -181,7 +181,7 @@ Gemini and OpenAI's Live transcribe; add `--features live-stt` to keep them
 ([hark-app/Cargo.toml](../../crates/hark-app/Cargo.toml)).
 
 `hark-app/local-engine` → `hark-local-stt/engine` + `hark-pipeline/engine`
-([hark-app/Cargo.toml:196-202](../../crates/hark-app/Cargo.toml#L196-L202),
+([hark-app/Cargo.toml:197-203](../../crates/hark-app/Cargo.toml#L197-L203),
 [hark-local-stt/Cargo.toml:33-34](../../crates/hark-local-stt/Cargo.toml#L33-L34)).
 
 Without the feature, the model-management half still compiles and tests

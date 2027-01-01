@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-31
+
+### Added
+
+- **Save recovery key…** in Settings → Privacy writes a copy of the key that encrypts your history, meetings and recordings. Until now that key existed only on one computer, so a reset or a new computer made the data unreadable. Keep the file private: anyone with it and your Hark data can read both.
+- When Hark's history is locked, Settings → Privacy shows **Unlock your history**. Paste the recovery key and your history and meetings come back without a restart. A key that does not fit is refused and changes nothing.
+
+### Fixed
+
+- Hark no longer creates a new encryption key when the key for your existing history is missing. That key could never open the history and hid why it was locked. **History** now says the key is missing or does not match, and where to enter your recovery key.
+
 ## [0.74.73] - 2026-12-31
 
 ### Fixed

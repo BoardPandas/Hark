@@ -145,6 +145,14 @@ impl PipelineController {
         }
     }
 
+    /// Storage opened after startup. Takes effect at the next [`Self::start`].
+    pub fn attach_storage(&mut self, storage: Sender<StorageCmd>, last_text: Option<String>) {
+        self.storage = Some(storage);
+        if self.last_text.is_none() {
+            self.last_text = last_text.filter(|t| !t.is_empty());
+        }
+    }
+
     /// Clear any cached last dictation text (e.g. after clearing History).
     pub fn clear_last_text(&mut self) {
         self.last_text = None;

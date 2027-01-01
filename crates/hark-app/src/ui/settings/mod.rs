@@ -16,6 +16,7 @@ pub mod meetings;
 mod onboarding;
 mod preferences;
 mod provider_help;
+mod recovery_key;
 mod sections;
 mod stt_card;
 pub mod test;
@@ -63,6 +64,7 @@ pub struct SettingsPage {
     /// Consumed by the app root, which shares the tray's clean shutdown path.
     close_requested: bool,
     meetings: meetings::MeetingsSettings,
+    recovery_key: recovery_key::RecoveryKey,
 }
 
 impl SettingsPage {
@@ -91,6 +93,7 @@ impl SettingsPage {
             voice_secret_clicks: 0,
             close_requested: false,
             meetings: meetings::MeetingsSettings::new(settings),
+            recovery_key: recovery_key::RecoveryKey::default(),
         }
     }
 
@@ -131,6 +134,16 @@ impl SettingsPage {
         self.download.poll();
         self.cleanup_test.poll();
         self.test.poll();
+        self.recovery_key.poll();
+    }
+
+    /// A verified recovery key was stored; the app root reopens storage.
+    pub(crate) fn take_unlock_request(&mut self) -> bool {
+        self.recovery_key.take_unlock_request()
+    }
+
+    pub(crate) fn storage_unlocked(&mut self, error: Option<&str>) {
+        self.recovery_key.unlocked(error);
     }
 
     pub(crate) fn take_close_request(&mut self) -> bool {

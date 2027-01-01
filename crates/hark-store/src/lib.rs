@@ -24,11 +24,13 @@ use thiserror::Error;
 mod crypto;
 mod meetings;
 mod search;
+mod unlock;
 pub use meetings::{
     MeetingDetail, MeetingSegment, MeetingSummary, NameSource, NewMeeting, SpeakerName,
     StoredSegment,
 };
 pub use search::EntrySearch;
+pub use unlock::{is_encrypted, key_fit, KeyFit};
 mod insights;
 pub use insights::{
     DailyActivity, InsightCoverage, InsightSummary, Insights, InsightsRequest, PhraseCount,
@@ -64,6 +66,12 @@ pub enum StoreError {
         path: String,
         #[source]
         source: rusqlite::Error,
+    },
+    #[error("cannot check for a database at {path}: {source}")]
+    Inspect {
+        path: String,
+        #[source]
+        source: std::io::Error,
     },
     #[error("database error: {0}")]
     Db(#[from] rusqlite::Error),
